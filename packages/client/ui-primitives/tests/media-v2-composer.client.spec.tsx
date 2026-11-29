@@ -99,7 +99,7 @@ describe('fresh native intent selection', () => {
     const candidate: MediaV2Model = { ...source, kind, intents: [{ id: intent, label: `Native ${intent}`, requires_assets: true }] }
     const api = backend([candidate]); await opened(api.transport, kind)
     expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', intent)
-    expect(screen.queryByRole('option', { name: '文本生成', exact: true })).toBeNull()
+    expect(screen.queryByRole('option', { name: /^文本生成$/u })).toBeNull()
     expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
     expect(sessionStorage.length).toBe(0)
     expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
