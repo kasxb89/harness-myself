@@ -226,7 +226,7 @@ export function mediaV2FormIssues(model: MediaV2Model, intent: MediaV2Intent, va
   assets: readonly MediaV2SelectedAsset[], now: number, nativeVideoBatch = false): readonly MediaV2FormIssue[] {
   const issues: MediaV2FormIssue[] = [...mediaV2MaterialIssues(model, values, assets, now), ...mediaV2ParameterIssues(model, values),
     ...mediaV2QuantityIssues(model, values, nativeVideoBatch), ...mediaV2SelectionIssues(model, values, assets, now)]
-  if (readMediaV2SpecificationPricing(model.pricing) === null) issues.push({ field: 'parameters', reason: 'unsupported' })
+  if (readMediaV2SpecificationPricing(model.pricing, model.kind) === null) issues.push({ field: 'parameters', reason: 'unsupported' })
   if (['$ref', 'oneOf', 'allOf', 'anyOf', 'not', 'if', 'then', 'else', 'dependentSchemas', 'patternProperties', 'unevaluatedProperties']
     .some(key => model.parameters_schema[key] !== undefined)) issues.push({ field: 'parameters', reason: 'unsupported' })
   const generation = assets.filter(asset => asset.role === 'generation')

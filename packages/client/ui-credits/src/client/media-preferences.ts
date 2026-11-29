@@ -6,8 +6,22 @@ import { publicPointsDecimal } from './price-comparisons.ts'
 export type PreferenceKind = 'image' | 'video'
 /** A supported static generation parameter. */
 export type PreferenceScalar = string | number | boolean
+/** Bounded JSON parameters retain native field names, nested controls and array order. */
+export type NativePreferenceValue = string | number | boolean | null | readonly NativePreferenceValue[]
+  | { readonly [name: string]: NativePreferenceValue }
+/** Native static settings are candidates for a future request, never a quote or material binding. */
+export interface NativePreferenceSelection {
+  readonly schema_version: 1
+  readonly model_version: string
+  readonly intent?: 'text' | 'reference' | 'frames' | 'transform'
+  readonly parameters: Readonly<Record<string, NativePreferenceValue>>
+}
 /** A personal model choice; absence of parameters follows that model's ordinary specification resolution. */
-export interface MediaSelection { readonly model: string; readonly parameters: Readonly<Record<string, PreferenceScalar>> }
+export interface MediaSelection {
+  readonly model: string
+  readonly parameters: Readonly<Record<string, PreferenceScalar>>
+  readonly native?: NativePreferenceSelection
+}
 /** Verified metadata and selections returned by the private Host store. */
 export interface MediaPreferences {
   readonly schema_version: 1
@@ -49,6 +63,8 @@ export interface PreferenceModel {
   readonly kind: PreferenceKind
   readonly displayName: string
   readonly params: PreferenceParams
+  /** Opaque public native metadata is validated by the shared parameter editor. */
+  readonly native?: Readonly<Record<string, unknown>>
   readonly verified: boolean
   readonly source: string
   readonly notes: readonly string[]
@@ -68,7 +84,7 @@ export interface PreferencePricing {
   readonly status: 'available' | 'unavailable'
   readonly basis: 'default'
   readonly source: 'public-retail'
-  readonly unit: 'points/image' | 'points/second' | 'points/video'
+  readonly unit: 'points/image' | 'points/second' | 'points/video' | 'points/call'
   readonly credits_per_yuan?: string
   readonly coverage: 'complete' | 'partial' | 'none'
   readonly rows: readonly PreferencePricingRow[]
@@ -97,17 +113,55 @@ export type PreferenceResult = { readonly ok: true; readonly reply: PreferenceRe
 const hash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value)
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const scalar = (value: unknown): value is PreferenceScalar => typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)
+const nativeIntents = ['text', 'reference', 'frames', 'transform'] as const
+const privateField = new RegExp('^(?:prompt|negative_prompt|assets?|asset_ids?|client_asset_id|client_operation_id|quote_id|task_id|'
+  + 'token|password|authorization|api_key|secret|file_path|local_path|reference_images?|reference_videos?|reference_audios?)$', 'iu')
+const privateText = /\b(?:https?|file|data|blob):|^(?:\/|\\\\|[a-z]:[\\/]|~[\\/]|\.{1,2}[\\/])/iu
+function nativeParameters(value: unknown): value is Readonly<Record<string, NativePreferenceValue>> {
+  let nodes = 0
+  const visit = (entry: unknown, depth: number): boolean => {
+    if (++nodes > 2048 || depth > 8) return false
+    if (entry === null || typeof entry === 'boolean' || typeof entry === 'number' && Number.isFinite(entry)) return true
+    if (typeof entry === 'string') return entry.length <= 4096 && !privateText.test(entry)
+      && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(entry)
+    if (Array.isArray(entry)) return entry.length <= 128 && entry.every(item => visit(item, depth + 1))
+    return record(entry) && Object.keys(entry).length <= 64 && Object.entries(entry).every(([key, item]) =>
+      /^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(key) && !['constructor', 'prototype', '__proto__'].includes(key) && !privateField.test(key) && visit(item, depth + 1))
+  }
+  return record(value) && visit(value, 0) && new TextEncoder().encode(JSON.stringify(value)).byteLength <= 16384
+}
+function nativeSelection(value: unknown): value is NativePreferenceSelection {
+  return record(value) && value.schema_version === 1 && typeof value.model_version === 'string'
+    && value.model_version.length > 0 && value.model_version.length <= 256
+    && (value.intent === undefined || nativeIntents.some(intent => intent === value.intent)) && nativeParameters(value.parameters)
+}
 function selection(value: unknown): value is MediaSelection | null {
   return value === null || record(value) && typeof value.model === 'string' && value.model.length > 0 && record(value.parameters)
     && Object.values(value.parameters).every(scalar)
+    && (value.native === undefined || Object.keys(value.parameters).length === 0 && nativeSelection(value.native))
 }
 function preferences(value: unknown): value is MediaPreferences {
   return record(value) && value.schema_version === 1 && hash(value.scope) && hash(value.revision)
     && selection(value.image) && selection(value.video)
 }
+function nativeMetadata(value: unknown): value is Readonly<Record<string, unknown>> {
+  let nodes = 0
+  const visit = (entry: unknown, depth: number): boolean => {
+    if (++nodes > 20000 || depth > 16) return false
+    if (entry === null || typeof entry === 'boolean' || typeof entry === 'number' && Number.isFinite(entry)) return true
+    if (typeof entry === 'string') return entry.length <= 100000
+    if (Array.isArray(entry)) return entry.length <= 4096 && entry.every(item => visit(item, depth + 1))
+    return record(entry) && Object.getPrototypeOf(entry) === Object.prototype && Object.keys(entry).length <= 256
+      && Object.entries(entry).every(([key, item]) => !['__proto__', 'constructor', 'prototype'].includes(key) && visit(item, depth + 1))
+  }
+  return record(value) && visit(value, 0) && new TextEncoder().encode(JSON.stringify(value)).byteLength <= 1048576
+}
 function model(value: unknown, kind: PreferenceKind): value is PreferenceModel {
   if (!record(value) || value.kind !== kind || typeof value.id !== 'string' || value.id === '' || typeof value.displayName !== 'string'
     || typeof value.verified !== 'boolean' || typeof value.source !== 'string' || !Array.isArray(value.notes) || !value.notes.every(item => typeof item === 'string') || !record(value.params)) return false
+  if (value.native !== undefined && (!nativeMetadata(value.native) || value.native.id !== value.id || value.native.kind !== kind
+    || typeof value.native.model_version !== 'string' || !Array.isArray(value.native.intents)
+    || !record(value.native.parameters_schema))) return false
   const params = value.params
   for (const key of ['sizes', 'resolutions', 'qualities', 'backgrounds', 'formats', 'moderations', 'ratios', 'modes']) {
     if (params[key] !== undefined && (!Array.isArray(params[key]) || !params[key].every(item => typeof item === 'string'))) return false
@@ -124,7 +178,7 @@ function defaults(value: unknown): value is PreferenceDefault {
 }
 
 function pricingUnit(value: unknown, kind: PreferenceKind): value is PreferencePricing['unit'] {
-  return kind === 'image' ? value === 'points/image' : value === 'points/second' || value === 'points/video'
+  return value === 'points/call' || (kind === 'image' ? value === 'points/image' : value === 'points/second' || value === 'points/video')
 }
 function pricing(value: unknown, kind: PreferenceKind): PreferencePricing | undefined {
   const unit = record(value) ? value.unit : undefined
@@ -156,7 +210,8 @@ function pricing(value: unknown, kind: PreferenceKind): PreferencePricing | unde
 function publicModel(value: PreferenceModel): PreferenceModel {
   const price = pricing(value.pricing, value.kind)
   return { id: value.id, kind: value.kind, displayName: value.displayName, params: value.params,
-    verified: value.verified, source: value.source, notes: value.notes, ...price === undefined ? {} : { pricing: price } }
+    verified: value.verified, source: value.source, notes: value.notes,
+    ...value.native === undefined ? {} : { native: value.native }, ...price === undefined ? {} : { pricing: price } }
 }
 
 /**
@@ -254,6 +309,18 @@ export function preferenceFields(currentModel: PreferenceModel, selected: MediaS
 export function validPreferenceSelection(currentModel: PreferenceModel | undefined, selected: MediaSelection | null): boolean {
   if (selected === null) return true
   if (currentModel === undefined) return false
+  if (selected.native !== undefined) {
+    const native = currentModel.native
+    if (native === undefined || !nativeSelection(selected.native) || Object.keys(selected.parameters).length !== 0) return false
+    const properties = record(native.parameters_schema) && record(native.parameters_schema.properties)
+      ? native.parameters_schema.properties : {}
+    const assetNames = Array.isArray(native.asset_fields) ? native.asset_fields.flatMap(field =>
+      record(field) && typeof field.name === 'string' ? [field.name] : []) : []
+    return Object.keys(selected.native.parameters).every(name => Object.hasOwn(properties, name)
+      && name !== 'prompt' && name !== 'negative_prompt' && !assetNames.includes(name))
+      && (selected.native.intent === undefined || Array.isArray(native.intents)
+        && native.intents.some(intent => record(intent) && intent.id === selected.native?.intent))
+  }
   const fields = preferenceFields(currentModel, selected.parameters)
   return Object.entries(selected.parameters).every(([key, value]) => key === 'seed' ? currentModel.params.seed === true && typeof value === 'number' && Number.isSafeInteger(value)
     : key === 'count' ? currentModel.kind === 'image' && typeof value === 'number' && Number.isSafeInteger(value)

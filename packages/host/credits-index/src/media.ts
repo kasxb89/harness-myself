@@ -26,6 +26,7 @@
 
 import { imageSpec, videoSpec, type ImageSpec, type VideoSpec } from './model-parameters.ts'
 import { readModelConfigVersion, type ModelConfigVersion } from './model-config-version.ts'
+import type { MediaV2Model } from './media-v2-protocol.ts'
 
 /** Deliverable kinds separated from conversational models. */
 export type MediaKind = 'image' | 'video' | 'audio'
@@ -144,6 +145,8 @@ export interface ModelCapability {
   readonly execution?: 'media-v2'
   /** Native catalog version; never substituted for a legacy published configuration hash. */
   readonly nativeModelVersion?: string
+  /** Complete native controls; legacy capability limits never grant permission for these requests. */
+  readonly native?: MediaV2Model
   /** Published configuration pinned independently from account authority and personal preferences. */
   readonly modelConfigVersion?: ModelConfigVersion
   readonly kind: MediaKind

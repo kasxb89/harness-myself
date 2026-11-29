@@ -1,39 +1,16 @@
 {
   "models": [
     {
-      "audio_output": "unknown",
-      "audio_toggle": false,
       "display_name": "Native exact video",
-      "durations": [
-        30,
-      ],
-      "durations_by_resolution": {
-        "1080p": [
-          30,
-        ],
-      },
       "execution": "media-v2",
-      "frame_slots": 0,
       "id": "ycapi-seedance-2-0-official",
-      "max_reference_audios": 0,
-      "max_reference_images": 0,
-      "max_reference_videos": 0,
-      "mix_frames_and_references": false,
-      "modes": [],
-      "qualities": [
-        "standard",
-      ],
-      "ratios": [
-        "16:9",
+      "native_intents": [
+        "text",
       ],
       "read_details": {
         "model": "ycapi-seedance-2-0-official",
         "tool": "list_media_models_v2",
       },
-      "resolutions": [
-        "1080p",
-      ],
-      "seed": false,
     },
   ],
   "result": {

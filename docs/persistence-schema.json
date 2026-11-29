@@ -10862,7 +10862,7 @@
       "kind": "event",
       "event": "media/request-selection",
       "surface": false,
-      "digest": "398f876feef88e9156a9fb896dacf0c9fa6e6ed6fefa43ad532377b10440dd96",
+      "digest": "4d821b09a29cb8d8d51c271afeac6a04a0520651a15bb5847d887a10f53e20ac",
       "schema": {
         "root": 0,
         "nodes": [
@@ -10876,22 +10876,22 @@
               },
               {
                 "name": "ignorable",
-                "type": 19,
+                "type": 30,
                 "optional": true
               },
               {
                 "name": "seq",
-                "type": 16,
+                "type": 26,
                 "optional": false
               },
               {
                 "name": "time",
-                "type": 16,
+                "type": 26,
                 "optional": false
               },
               {
                 "name": "type",
-                "type": 20,
+                "type": 31,
                 "optional": false
               }
             ],
@@ -10901,7 +10901,7 @@
             "kind": "union",
             "types": [
               2,
-              10
+              12
             ]
           },
           {
@@ -10924,7 +10924,7 @@
               },
               {
                 "name": "state",
-                "type": 9,
+                "type": 11,
                 "optional": false
               }
             ],
@@ -10944,19 +10944,30 @@
           },
           {
             "kind": "literal",
-            "value": "MEDIA_PREFERENCES_CONFLICT"
+            "value": "MEDIA_PREFERENCES_UNAVAILABLE"
           },
           {
             "kind": "literal",
-            "value": "MEDIA_PREFERENCES_UNAVAILABLE"
+            "value": "MEDIA_PREFERENCES_CONFLICT"
           },
           {
             "kind": "primitive",
             "type": "string"
           },
           {
+            "kind": "union",
+            "types": [
+              9,
+              10
+            ]
+          },
+          {
             "kind": "literal",
             "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": 2
           },
           {
             "kind": "literal",
@@ -10967,7 +10978,7 @@
             "properties": [
               {
                 "name": "image",
-                "type": 11,
+                "type": 13,
                 "optional": false
               },
               {
@@ -10992,12 +11003,12 @@
               },
               {
                 "name": "state",
-                "type": 18,
+                "type": 29,
                 "optional": false
               },
               {
                 "name": "video",
-                "type": 11,
+                "type": 13,
                 "optional": false
               }
             ],
@@ -11006,8 +11017,8 @@
           {
             "kind": "union",
             "types": [
-              12,
-              17
+              14,
+              25
             ]
           },
           {
@@ -11019,8 +11030,13 @@
                 "optional": false
               },
               {
+                "name": "native",
+                "type": 15,
+                "optional": true
+              },
+              {
                 "name": "parameters",
-                "type": 13,
+                "type": 27,
                 "optional": false
               }
             ],
@@ -11028,11 +11044,62 @@
           },
           {
             "kind": "object",
+            "properties": [
+              {
+                "name": "intent",
+                "type": 16,
+                "optional": true
+              },
+              {
+                "name": "model_version",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "parameters",
+                "type": 21,
+                "optional": false
+              },
+              {
+                "name": "schema_version",
+                "type": 9,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              17,
+              18,
+              19,
+              20
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "frames"
+          },
+          {
+            "kind": "literal",
+            "value": "reference"
+          },
+          {
+            "kind": "literal",
+            "value": "text"
+          },
+          {
+            "kind": "literal",
+            "value": "transform"
+          },
+          {
+            "kind": "object",
             "properties": [],
             "indices": [
               {
                 "key": 7,
-                "value": 14
+                "value": 22
               }
             ]
           },
@@ -11040,9 +11107,16 @@
             "kind": "union",
             "types": [
               7,
-              15,
-              16
+              21,
+              23,
+              24,
+              25,
+              26
             ]
+          },
+          {
+            "kind": "array",
+            "element": 22
           },
           {
             "kind": "primitive",
@@ -11050,11 +11124,29 @@
           },
           {
             "kind": "primitive",
-            "type": "number"
+            "type": "null"
           },
           {
             "kind": "primitive",
-            "type": "null"
+            "type": "number"
+          },
+          {
+            "kind": "object",
+            "properties": [],
+            "indices": [
+              {
+                "key": 7,
+                "value": 28
+              }
+            ]
+          },
+          {
+            "kind": "union",
+            "types": [
+              7,
+              24,
+              26
+            ]
           },
           {
             "kind": "literal",
@@ -22616,6 +22708,11 @@
       ]
     },
     {
+      "digest": "0a010ecef52e6f3d200c4fe5659463594a67f6de23133dc0a90d87ddc5b461b6",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "0a30c3be336cdd4f8f34e66543a3d46d611c43986edd9b3ce6cbb9b721d3b5d3",
       "names": [],
       "sources": [
@@ -22776,6 +22873,11 @@
     },
     {
       "digest": "142c37d302aa22a0a57915b5255939d3ca91c1811ca13fddcf84cf76ea00758a",
+      "names": [],
+      "sources": []
+    },
+    {
+      "digest": "146d13ce240a24eb9567a775c225066841da0a224ee4d65657b4b5f098d9127b",
       "names": [],
       "sources": []
     },
@@ -23286,6 +23388,11 @@
       "sources": []
     },
     {
+      "digest": "36c40f2ee345e089a0b5be057381a174f1d97923a0d364d962f97a647e01468b",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "36d6a9a871d949ea4f3edd919d81d66aa69218bebef38899d2a1282c39420a1f",
       "names": [],
       "sources": []
@@ -23332,11 +23439,6 @@
       "sources": [
         "packages/feedback/message-feedback/src/types.ts:17"
       ]
-    },
-    {
-      "digest": "398f876feef88e9156a9fb896dacf0c9fa6e6ed6fefa43ad532377b10440dd96",
-      "names": [],
-      "sources": []
     },
     {
       "digest": "3b04790e08b35241ffa0d38f6d7e4f8788aa921341f6c0d7574a329397c59408",
@@ -23500,15 +23602,6 @@
       ]
     },
     {
-      "digest": "4715df2e2ba3075ab5a1e9d6c99cb5cda264f6d20ff5fc9c0ab3535f7003be5c",
-      "names": [
-        "packages/host/credits-index/src/media-preferences-types.ts#MediaPreferenceSelection"
-      ],
-      "sources": [
-        "packages/host/credits-index/src/media-preferences-types.ts:7"
-      ]
-    },
-    {
       "digest": "477614bca595a9e7adb5a1870be446b9a8684f3ba8950259d6289f2d3b74f028",
       "names": [],
       "sources": [
@@ -23648,6 +23741,11 @@
       ]
     },
     {
+      "digest": "4d821b09a29cb8d8d51c271afeac6a04a0520651a15bb5847d887a10f53e20ac",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "4e011753f8263f436efaabfbb3b4db53a98fc55342c5ded2daf7208b217be159",
       "names": [],
       "sources": []
@@ -23726,6 +23824,7 @@
       "digest": "529e0ccd0e34079ab4ff21ed87f810cee0388246263bf22e8aba5986b56fae05",
       "names": [],
       "sources": [
+        "packages/host/credits-index/src/media-v2-protocol.ts:6",
         "packages/util/values/src/index.ts:4"
       ]
     },
@@ -23893,11 +23992,6 @@
       "sources": []
     },
     {
-      "digest": "5d315208b71e4c6e580f932da1ac27492bec9ce872ede2892031ba7d22e435fb",
-      "names": [],
-      "sources": []
-    },
-    {
       "digest": "5d542ac7bdf13310c46e1a884dec9fb18ad8c6e153cff207e639cd7bf9d7e694",
       "names": [],
       "sources": []
@@ -23936,15 +24030,6 @@
       ],
       "sources": [
         "packages/subagent/subagent/src/descriptor.ts:61"
-      ]
-    },
-    {
-      "digest": "5fa6e2d8a20ab274b9beb2a91241fc3dc10c73999f6c85195c2221d66b23f6ce",
-      "names": [
-        "packages/host/credits-index/src/media-preferences-types.ts#MediaRequestSelection"
-      ],
-      "sources": [
-        "packages/host/credits-index/src/media-preferences-types.ts:60"
       ]
     },
     {
@@ -24207,11 +24292,6 @@
       "sources": []
     },
     {
-      "digest": "7139daa53604fc4a3bdd73b7e600a6af5554e1d37cc23ffc6a13fdb25b98df4d",
-      "names": [],
-      "sources": []
-    },
-    {
       "digest": "7180844e1066230c5e891f1b9ccd942423b0fe48aac6ded7eef2a285b288a732",
       "names": [],
       "sources": []
@@ -24289,6 +24369,11 @@
       ]
     },
     {
+      "digest": "7a081f020fbeaba5d1ef23b52b7ec03c7483912c1e07784ded997355a8a05888",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "7a651f3b672c52fb615f22c0ce9cb3cc5b22aad92e6bbeefb0808fd7b9233a50",
       "names": [],
       "sources": []
@@ -24350,6 +24435,11 @@
       "sources": [
         "packages/llm/llm/src/types.ts:165"
       ]
+    },
+    {
+      "digest": "7dc48c51940f8a9884bc64881d36aad4a9eb046104719f66eeec95cbf20025f2",
+      "names": [],
+      "sources": []
     },
     {
       "digest": "7df62978a2b7de8540e714152297743e0a622209a46a5ac9513fc0fad73ca23b",
@@ -24504,6 +24594,11 @@
     },
     {
       "digest": "854db3efdfb0cd39d30953b28703e519c121f1115cebfffc40369fe86c406dd1",
+      "names": [],
+      "sources": []
+    },
+    {
+      "digest": "859f37ce38cbdaa588c39e83990ffaffd432b76c55addc51d932bf6a7025d877",
       "names": [],
       "sources": []
     },
@@ -24732,6 +24827,15 @@
       "sources": []
     },
     {
+      "digest": "945a3dd3c685883f815f51377d5aac6442a6646518f44268a16592505e0bc8a0",
+      "names": [
+        "packages/host/credits-index/src/media-preferences-types.ts#NativeMediaPreferenceSelection"
+      ],
+      "sources": [
+        "packages/host/credits-index/src/media-preferences-types.ts:8"
+      ]
+    },
+    {
       "digest": "94c56aeb1564ad735eb773d88636b40761d063efa1610f1308004d32923f5378",
       "names": [],
       "sources": []
@@ -24766,6 +24870,20 @@
       "sources": [
         "packages/core/agent/src/types.ts:39"
       ]
+    },
+    {
+      "digest": "9784ba6fd8b8cda3cdd2c45eba21d0828fa0ba008835b062e64d4ba1541a306d",
+      "names": [
+        "packages/host/credits-index/src/media-preferences-types.ts#MediaRequestSelection"
+      ],
+      "sources": [
+        "packages/host/credits-index/src/media-preferences-types.ts:72"
+      ]
+    },
+    {
+      "digest": "9834deebcd25a9dca140c520c5c79dcdd006b1d7111a3a3506cbbbadb531f9e2",
+      "names": [],
+      "sources": []
     },
     {
       "digest": "9890113e97dd3541787bfe6704f2b223d3a890b5325ca0acae2b0398909b413e",
@@ -25065,6 +25183,15 @@
       "digest": "aa93010d0e521ad7c42273f58d5c9b8bf1dfc94edf1b805a3971b364a35c1877",
       "names": [],
       "sources": []
+    },
+    {
+      "digest": "aaa0a0d9d3f34cef4e4116ff18800b54b879e208400e7160ede9ec63448aaf22",
+      "names": [
+        "packages/host/credits-index/src/media-preferences-types.ts#MediaPreferenceSelection"
+      ],
+      "sources": [
+        "packages/host/credits-index/src/media-preferences-types.ts:16"
+      ]
     },
     {
       "digest": "aacda84a69739238aa782eea902d3073017d9d74b9808de2bf5a83c9738cbdc6",
@@ -25524,9 +25651,11 @@
     {
       "digest": "c592ce75aab73fcab19c1d7845684c72cf402b78d2e1f2833a58ecf9f3598ed6",
       "names": [
+        "packages/host/credits-index/src/media-v2-protocol.ts#MediaV2Value",
         "packages/util/values/src/index.ts#JsonValue"
       ],
       "sources": [
+        "packages/host/credits-index/src/media-v2-protocol.ts:6",
         "packages/util/values/src/index.ts:4"
       ]
     },
@@ -26095,6 +26224,11 @@
       ]
     },
     {
+      "digest": "f5bbfc0db6452a783410ed0efed6a516f69a9e2deae69a764cc2f9cfcfe802ef",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "f6329fb30c7ea8013e8975ca5e78284fb7685cc6bd620e8aa4e9a99bc81d45eb",
       "names": [],
       "sources": []
@@ -26230,11 +26364,6 @@
     },
     {
       "digest": "fd0d91a1f9dd2efb8959bdf5e07f8f0a98b1cdfa38ce8d4732ebde0b44c3abd4",
-      "names": [],
-      "sources": []
-    },
-    {
-      "digest": "fd1dd70a18c17a0db677a3798436e41edb61254fd6388e97bceaee02f7f75b4c",
       "names": [],
       "sources": []
     },

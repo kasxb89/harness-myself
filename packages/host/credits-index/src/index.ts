@@ -64,7 +64,7 @@ import { readCustomerSupport } from './customer-support.ts'
 import { createDemandProxy, type DemandProxyOptions } from './demand-proxy.ts'
 import { MediaV2Client, MediaV2Error } from './media-v2-client.ts'
 import type { MediaV2Catalog } from './media-v2-protocol.ts'
-import { projectNativeMediaPreferences, nativeMediaPreferencePrices } from './media-native-preferences.ts'
+import { projectNativeMediaDirectory, nativeMediaPreferencePrices } from './media-native-preferences.ts'
 import { createMediaV2Proxy } from './media-v2-proxy.ts'
 import { registerMediaV2Tools } from './media-v2-tools.ts'
 import { readMediaV2File } from './media-v2-file.ts'
@@ -361,7 +361,7 @@ type ResolvedConfig = Omit<Required<Config>, 'videoProjectConcurrency' | 'imageC
 
 /** The single prefix this plugin owns. */
 const ROUTE_PREFIX = '/credits'
-const NATIVE_MEDIA_GUIDANCE = ' Native media-generation-v2 models and processors use list_media_models_v2 with explicit intent, typed parameters and ordered assets, then quote_media_operation, generate_media_operation and query_media_operation. A listed execution=media-v2 or read_details selects that native tool path, including when the exact same ID previously used a legacy generator. Read its native schema before mapping saved scalar preferences; never reuse old clip lengths, silently shorten duration or drop reference material. Models absent from this legacy catalog cannot fall back to this tool or text generation; preserve their original V2 operation rather than using a legacy route.'
+const NATIVE_MEDIA_GUIDANCE = ' Native media-generation-v2 models and processors use list_media_models_v2 with explicit intent, typed parameters and ordered assets, then quote_media_operation, generate_media_operation and query_media_operation. A listed execution=media-v2 or read_details selects that native tool path, including when the exact same ID previously used a legacy generator. Native summary rows expose native_intents and read_details; omitted legacy menus and reference limits do not describe native capabilities. Read its native schema before mapping saved scalar preferences; never reuse old clip lengths, silently shorten duration or drop reference material. Models absent from this legacy catalog cannot fall back to this tool or text generation; preserve their original V2 operation rather than using a legacy route.'
 
 /**
  * Credential address holding the session token. The store only accepts
@@ -1430,7 +1430,8 @@ export function apply(ctx: Context, config: Config): void {
           default_available: models.some(model => model.kind === kind && model.id === choice.model),
           default_source: choice.source, selected_parameters: { ...choice.parameters } }
         if (models.some(model => model.kind === kind && model.id === choice.model && model.execution === 'media-v2')) {
-          validateMediaPreference(kind, { model: choice.model, parameters: { ...choice.parameters } }, models)
+          validateMediaPreference(kind, { model: choice.model, parameters: choice.native === undefined ? { ...choice.parameters } : {},
+            ...choice.native === undefined ? {} : { native: choice.native } }, models)
           return metadata
         }
         const { model: _model, ...parameters } = resolveMediaRequestSelection(exec, kind, {}, models, scope,
@@ -1543,7 +1544,7 @@ export function apply(ctx: Context, config: Config): void {
       return [original]
     })
     const projected = native.models.filter(model => confirmed.has(model.id)).flatMap((model) => {
-      const projection = projectNativeMediaPreferences(model)
+      const projection = projectNativeMediaDirectory(model)
       return projection === undefined ? [] : [projection]
     })
     for (const id of confirmed) publicUnitPrices?.delete(id)
@@ -4554,6 +4555,7 @@ export function apply(ctx: Context, config: Config): void {
                 verified: model.verified, source: model.source, notes: model.notes,
                 ...model.modelConfigVersion === undefined ? {} : { modelConfigVersion: model.modelConfigVersion },
                 ...pricing === undefined ? {} : { pricing },
+                ...model.native === undefined ? {} : { native: model.native },
                 ...model.kind === 'image' ? { kind: 'image', params: model.params as ImageParams }
                   : { kind: 'video', params: model.params as VideoParams } }
             }
@@ -5695,6 +5697,7 @@ export function apply(ctx: Context, config: Config): void {
       models: { type: 'array', items: { type: 'object', properties: {
         id: { type: 'string' }, display_name: { type: 'string' }, parameters_verified: { type: 'boolean' },
         execution: { type: 'string' }, read_details: { type: 'object', additionalProperties: true },
+        native_intents: { type: 'array', items: { type: 'string' } },
         sizes: { type: 'array', items: { type: 'string' } },
         resolutions: { type: 'array', items: { type: 'string' } },
         max_count: { type: 'number' }, max_reference_images: { type: 'number' },
@@ -5738,6 +5741,10 @@ export function apply(ctx: Context, config: Config): void {
         const effective = (session?.token === undefined ? candidates
           : await nativePreferenceModels(session, candidates, signal, undefined, allowed)).filter(model => model.kind === 'image')
         const models = effective.map((model) => {
+          if (model.execution === 'media-v2' && model.native !== undefined) return {
+            id: model.id, display_name: model.displayName, parameters_verified: true, execution: model.execution,
+            native_intents: model.native.intents.map(intent => intent.id),
+            read_details: { tool: 'list_media_models_v2', model: model.id } }
           const params = model.params as ImageParams
           const generationModes = imageGenerationModes(model)
           const editing = generationModes.includes('image-to-image')
@@ -6099,6 +6106,10 @@ export function apply(ctx: Context, config: Config): void {
         const effective = (session?.token === undefined ? candidates
           : await nativePreferenceModels(session, candidates, exec.signal, undefined, allowed)).filter(model => model.kind === 'video')
         const models = effective.map((model) => {
+          if (model.execution === 'media-v2' && model.native !== undefined) return {
+            id: model.id, display_name: model.displayName, execution: model.execution,
+            native_intents: model.native.intents.map(intent => intent.id),
+            read_details: { tool: 'list_media_models_v2', model: model.id } }
           const params = model.params as VideoParams
           return { id: model.id, display_name: model.displayName, durations: [...params.durations],
             ...model.execution === undefined ? {} : { execution: model.execution,

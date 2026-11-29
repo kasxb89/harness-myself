@@ -195,7 +195,7 @@ it('saves both reviewed kinds with one CAS and publishes them only after acknowl
   expect(root.promptHint()).toBeUndefined()
   expect(transport.mock.calls.filter(([operation]) => operation === 'save')).toHaveLength(1)
   expect(transport.mock.calls.find(([operation]) => operation === 'save')?.[2]).toMatchObject({
-    schema_version: 1, expected_account_owner: owner, expected_revision: initial.preferences.revision, ...choices,
+    schema_version: 2, expected_account_owner: owner, expected_revision: initial.preferences.revision, ...choices,
   })
   finish?.({ ok: true, reply: { ...initial, preferences: { ...initial.preferences, revision: 'f'.repeat(64), ...choices } } })
   expect(await pending).toBe(true)

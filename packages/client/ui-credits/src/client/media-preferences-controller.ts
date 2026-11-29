@@ -116,7 +116,7 @@ export function createMediaPreferences(source: ObservableSnapshot<CreditsSnapsho
     write = controller
     const key = generation
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)])
-    const body = { schema_version: 1, expected_account_owner: login.owner, expected_revision: state.saved.revision,
+    const body = { schema_version: 2, expected_account_owner: login.owner, expected_revision: state.saved.revision,
       image: choices.image, video: choices.video }
     publish({ saving: true, loading: false, failure: null })
     try { return accept(await request('save', signal, body), key, controller.signal, false) }

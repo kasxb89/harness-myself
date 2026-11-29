@@ -179,3 +179,21 @@ it('generic per-video pricing: retains a whole-work points unit without converti
   expect(result.reply.catalog?.video[0]?.pricing?.unit).toBe('points/video')
   expect(result.price).toEqual({ kind: 'range', points: { minimum: '137.5', maximum: '387.500000000000000001' } })
 })
+
+
+it('keeps native image and whole-operation unit prices separate from quantity and ordered static settings', () => {
+  const native = { id: 'native-array-image', kind: 'image', model_version: 'v1', intents: [{ id: 'reference' }], asset_fields: [],
+    parameters_schema: { type: 'object', properties: { count: { type: 'integer' }, size: { type: 'string' },
+      aspect_ratio: { type: 'string' }, voices: { type: 'array' } } } }
+  const parameters = { size: '4K', aspect_ratio: '16:9', count: 3 }
+  const model: PreferenceModel = { id: native.id, kind: 'image', displayName: 'Native', verified: true, source: 'native', notes: [],
+    params: {}, native, pricing: { schema_version: 1, status: 'available', basis: 'default', source: 'public-retail',
+      credits_per_yuan: '1000', coverage: 'partial', unit: 'points/image', rows: [{ parameters, points: '100', input: 'reference' }] } }
+  const selection = { schema_version: 1 as const, model_version: 'v1', intent: 'reference' as const,
+    parameters: { ...parameters, voices: ['second', 'first'] } }
+  expect(mediaPreferencePrice(model, {}, selection)).toEqual({ kind: 'from', points: { minimum: '100', maximum: '100' } })
+  const perCall: PreferenceModel = { ...model, pricing: { ...model.pricing!, unit: 'points/call',
+    rows: [{ parameters, points: '275', input: 'reference' }] } }
+  expect(mediaPreferencePrice(perCall, {}, selection)).toEqual({ kind: 'from', points: { minimum: '275', maximum: '275' } })
+  expect(selection.parameters.voices).toEqual(['second', 'first'])
+})

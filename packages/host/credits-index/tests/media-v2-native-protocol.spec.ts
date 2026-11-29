@@ -11,6 +11,21 @@ const syntheticAudio = { id: 'synthetic-audio', display_name: 'Synthetic audio',
   intents: [{ id: 'text', label: 'Text', requires_assets: false }], enabled: true,
   pricing: { display: 'Synthetic quote only', credits_per_yuan: 1000, quote_required: true as const } }
 
+describe('reviewed indicative material examples', () => {
+  const policy = 'c'.repeat(64)
+  const row = { id: 'reference-image-2', parameters: { mode: 'multi-reference', count: 1 }, billing_unit: 'per_image',
+    quantity: 1, unit_price_cny: '0.25', total_cny: '0.25', quote_required: true, policy_revision: policy,
+    material_quantities: { image_count: 2, video_count: 1, video_seconds: 4.5 } }
+  const pricing = { ...syntheticAudio.pricing, currency: 'CNY', policy_revision: policy, specification_rows: [row] }
+  it('preserves bounded example identities and numeric measurements without another multiplication', () => {
+    expect(readMediaV2SpecificationPricing(pricing, 'image')?.specification_rows).toEqual([row])
+  })
+  it.each([{ source_url: 'https://example.invalid/private' }, { image_count: -1 }, { image_count: 1.5 },
+    { image_count: 129 }, { video_seconds: 3601 }, { image_count: '2' }, null, []])('rejects invalid measurements: %j', (value) => {
+    expect(readMediaV2SpecificationPricing({ ...pricing, specification_rows: [{ ...row, material_quantities: value }] }, 'image')).toBeNull()
+  })
+})
+
 describe('selection constraint catalog carrier', () => {
   const selection = { schema_version: 1, combinations: [{ parameters: { text: { allowed_values: ['verse', 'chorus'] } },
     required_parameters: ['text'] }] }
@@ -63,7 +78,7 @@ describe('exact specification price metadata', () => {
   })
   it('preserves malformed exact metadata locally but refuses to trust it, without breaking unrelated models', () => {
     const invalid = [{ ...row, total_cny: '1e3' }, { ...row, unit_price_cny: '-1' }, { ...row, quantity: 0 },
-      { ...row, quantity: 30 }, { ...row, policy_revision: 'e'.repeat(64) }, { ...row, id: 'D'.repeat(64) },
+      { ...row, quantity: 0.5 }, { ...row, policy_revision: 'e'.repeat(64) }, { ...row, id: 'invalid id/path' },
       { ...row, quote_required: false }, { ...row, parameters: { duration: ['30'] } },
       { ...row, parameters: { prompt: 'private text' } }, { ...row, parameters: { duration: null } }]
     for (const value of invalid) {
@@ -78,6 +93,44 @@ describe('exact specification price metadata', () => {
         pricing: { ...pricing, specification_rows: rows } }] })
       expect(readMediaV2SpecificationPricing(parsed.models[0]!.pricing)).toBeNull()
     }
+  })
+
+  it.each([
+    { kind: 'image' as const, unit: 'per_image', quantity: 3, count: 3, each: '0.10', total: '0.30' },
+    { kind: 'image' as const, unit: 'per_call', quantity: 1, count: 5, each: '0.20', total: '0.20' },
+    { kind: 'video' as const, unit: 'per_video', quantity: 2, count: 2, each: '1.37', total: '2.74' },
+    { kind: 'video' as const, unit: 'per_video', quantity: 4, count: 1, each: '1.37', total: '5.48' },
+    { kind: 'video' as const, unit: 'per_second', quantity: 30, count: 1, each: '0.0456666666666667', total: '1.37' },
+  ])('reads typed $unit without multiplying or dividing the authoritative total', (input) => {
+    const value = { ...row, parameters: { count: input.count }, billing_unit: input.unit, quantity: input.quantity,
+      unit_price_cny: input.each, total_cny: input.total }
+    const original = { ...pricing, specification_rows: [value] }, before = structuredClone(original)
+    expect(readMediaV2SpecificationPricing(original, input.kind)?.specification_rows).toEqual([value])
+    expect(original).toEqual(before)
+  })
+
+  it.each([
+    { kind: 'image' as const, unit: 'per_video', quantity: 1, count: 1 },
+    { kind: 'image' as const, unit: 'per_second', quantity: 30, count: 1 },
+    { kind: 'video' as const, unit: 'per_image', quantity: 1, count: 1 },
+    { kind: 'audio' as const, unit: 'per_call', quantity: 1, count: 1 },
+    { kind: 'image' as const, unit: 'per_call', quantity: 2, count: 2 },
+    { kind: 'image' as const, unit: 'per_image', quantity: 1.5, count: 1.5 },
+    { kind: 'video' as const, unit: 'per_video', quantity: 0.5, count: 1 },
+  ])('rejects mismatched kind or billable quantity: %j', (input) => {
+    expect(readMediaV2SpecificationPricing({ ...pricing, specification_rows: [{ ...row,
+      parameters: { count: input.count }, billing_unit: input.unit, quantity: input.quantity }] }, input.kind)).toBeNull()
+  })
+
+  it('retains pricing-v2 capabilities and unknown future capability names without accepting malformed row identities', () => {
+    const parsed = parseMediaV2Catalog({ ...catalog, capabilities: { ...catalog.capabilities, specification_pricing_v2: true,
+      pricing_units_v2: ['per_image', 'per_call', 'per_video', 'per_second', 'future_unit'], future_capability: { version: 3 } } })
+    expect(parsed.capabilities).toMatchObject({ specification_pricing_v2: true,
+      pricing_units_v2: ['per_image', 'per_call', 'per_video', 'per_second', 'future_unit'] })
+    expect(readMediaV2SpecificationPricing({ ...pricing, specification_rows: [{ ...row, id: 'invalid helper/path',
+      billing_unit: 'per_image', quantity: 1 }] }, 'image')).toBeNull()
+    expect(readMediaV2SpecificationPricing({ display: pricing.display, credits_per_yuan: pricing.credits_per_yuan,
+      quote_required: true, currency: 'CNY', specification_rows: [{ ...row, billing_unit: 'per_call' }] }, 'image')).toBeNull()
   })
 })
 

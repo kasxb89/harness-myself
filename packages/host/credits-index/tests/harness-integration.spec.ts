@@ -247,6 +247,13 @@ async function boot(
         answer({ server_time: Math.floor(Date.now() / 1000), heartbeat_interval_seconds: 30, online_timeout_seconds: 90 }); return
       }
       if (url.pathname === '/harness/api/pricing') { answer(pricingRows); return }
+      if (url.pathname === '/harness/v1/media-v2/models') {
+        expect(request.headers.authorization).toBe(`Bearer ${relayKey}`)
+        expect(request.headers['x-yunshu-media-batch-version']).toBe('1')
+        expect(request.headers['x-yunshu-media-pricing-version']).toBe('2')
+        // This fixture represents the deployed legacy API before the native endpoint existed.
+        response.writeHead(404); response.end('{}'); return
+      }
       if (url.pathname === '/harness/v1/uploads/images') {
         if (request.headers.authorization !== `Bearer ${relayKey}`) { response.writeHead(403); response.end('{}'); return }
         const match = internalUploadResponses.findIndex(reply => reply.matchFile === undefined || bytes.includes(reply.matchFile))
@@ -4823,6 +4830,7 @@ describe('deployed Harness API through the real product Loader', () => {
       const { base, stateDir } = await boot()
       await signIn(base)
       pricingRows = [{ model_name: model, supported_endpoint_types: ['openai-video'] }]
+      relayModels.push({ id: model, object: 'model', supported_endpoint_types: ['openai-video'] })
       const png = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#cc5522' } }).png().toBuffer()
       const image = await uploadImage(base, '', 'ark-reference.png', png)
       const response = await fetch(base + '/api/assets', { method: 'POST', headers: {
@@ -4861,6 +4869,7 @@ describe('deployed Harness API through the real product Loader', () => {
     await signIn(base)
     const model = 'doubao-seedance-2-0-260128'
     pricingRows = [{ model_name: model, supported_endpoint_types: ['openai-video'] }]
+    relayModels.push({ id: model, object: 'model', supported_endpoint_types: ['openai-video'] })
     const frames = []
     for (const [name, background] of [['first.png', '#cc5522'], ['last.png', '#2255cc']] as const) {
       frames.push(await uploadImage(base, '', name, await sharp({ create: { width: 4, height: 3, channels: 3, background } }).png().toBuffer()))

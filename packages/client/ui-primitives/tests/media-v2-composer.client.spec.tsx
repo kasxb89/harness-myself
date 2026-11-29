@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MediaV2Composer } from '../src/MediaV2Composer.tsx'
 import { mediaV2FormIssues } from '../src/media-v2-form.ts'
 import { mediaV2Data, mediaV2Object, parseMediaV2Catalog } from '../src/media-v2-types.ts'
-import type { MediaV2Asset, MediaV2Model, MediaV2Record, MediaV2Request, MediaV2Transport } from '../src/media-v2-types.ts'
+import type { MediaV2Asset, MediaV2Intent, MediaV2Model, MediaV2Record, MediaV2Request, MediaV2Transport, MediaV2Value } from '../src/media-v2-types.ts'
 
 const prefix = '/credits/api/media-v2'
 const envelope = (data: unknown): unknown => ({ success: true, data })
@@ -93,6 +93,99 @@ async function upload(transport: ReturnType<typeof backend>['transport'], names 
 beforeEach(() => { sessionStorage.clear(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined); vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined) })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers() })
 
+describe('controlled native preferences', () => {
+  it('edits reference-only parameters and ordered JSON without prompts, uploads or transport calls', async () => {
+    const model: MediaV2Model = { ...source, kind: 'video', intents: [{ id: 'transform', label: '素材处理', requires_assets: true }],
+      parameters_schema: { type: 'object', additionalProperties: false, required: ['prompt', 'images', 'mode'], properties: {
+        prompt: { type: 'string' }, negative_prompt: { type: 'string' }, images: { type: 'array' },
+        mode: { type: 'string', enum: ['edit'], default: 'edit',
+          'x-ycapi-contract': { options: [{ value: 'edit', ref_min: 1, ref_min_videos: 1 }] } },
+        duration: { type: 'string', enum: ['15', '30'], default: '30' },
+        generate_audio: { type: 'boolean', default: true },
+        voices: { type: 'array', items: { type: 'string' }, maxItems: 3,
+          'x-ycapi-contract': { type: 'multi_enum', enum: ['first', 'second'] } },
+        motion: { type: 'object', additionalProperties: false, required: ['strength'], properties: { strength: { type: 'number', minimum: 0, maximum: 1 } } },
+      } }, asset_fields: [{ ...source.asset_fields[0]!, min_items: 1 }],
+      conditions: { schema_version: 1, rules: [{ id: 'source', asset_field: 'images', disallowed_counts: [0], message: 'Generation requires a source' }] },
+      selection_constraints: { schema_version: 1, combinations: [{ parameters: { mode: { allowed_values: ['edit'] },
+        images: { min_items: 1, max_items: 1 } }, required_parameters: ['images'] }] } }
+    const api = backend([model]), onValidity = vi.fn<(value: boolean) => void>()
+    let parameters: Record<string, MediaV2Value> = {}, intent: MediaV2Intent | undefined
+    const onChange = vi.fn((next: Record<string, MediaV2Value>, nextIntent?: MediaV2Intent) => {
+      parameters = next; intent = nextIntent; view.rerender(editor())
+    })
+    const editor = () => <MediaV2Composer kind="video" accountKey="account-a" transport={api.transport} onExit={() => undefined}
+      preferences={{ model, parameters, ...intent === undefined ? {} : { intent }, disabled: false, onChange, onValidity }} />
+    const view = render(editor())
+    await waitFor(() => { expect(onValidity).toHaveBeenLastCalledWith(true) })
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.queryByRole('combobox', { name: '模型' })).toBeNull()
+    expect(screen.queryByLabelText('描述')).toBeNull(); expect(screen.queryByLabelText('negative prompt')).toBeNull()
+    expect(document.querySelector('input[type="file"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: '获取准确积分' })).toBeNull()
+    fireEvent.change(screen.getByRole('combobox', { name: '使用方式' }), { target: { value: 'transform' } })
+    fireEvent.change(screen.getByLabelText('mode'), { target: { value: 'edit' } })
+    fireEvent.change(screen.getByLabelText('duration'), { target: { value: '30' } })
+    expect(screen.getByLabelText('generate audio')).toHaveProperty('checked', true)
+    fireEvent.click(screen.getByLabelText('generate audio'))
+    fireEvent.click(screen.getByLabelText('second')); fireEvent.click(screen.getByLabelText('first'))
+    fireEvent.change(screen.getByLabelText('motion'), { target: { value: '{"strength":0.8}' } })
+    expect(parameters).toEqual({ mode: 'edit', duration: '30', generate_audio: false, voices: ['second', 'first'], motion: { strength: 0.8 } })
+    expect(intent).toBe('transform')
+    expect(onValidity).toHaveBeenLastCalledWith(true)
+    fireEvent.change(screen.getByLabelText('motion'), { target: { value: '{"strength":2}' } })
+    await waitFor(() => { expect(onValidity).toHaveBeenLastCalledWith(false) })
+    expect(parameters.motion).toEqual({ strength: 2 })
+    fireEvent.change(screen.getByLabelText('motion'), { target: { value: '{"strength":' } })
+    expect(parameters.motion).toEqual({ strength: 2 })
+    expect(screen.getByText('请输入有效的 JSON，原参数保留且不会提交')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('motion'), { target: { value: '{"strength":0.5}' } })
+    await waitFor(() => { expect(onValidity).toHaveBeenLastCalledWith(true) })
+    expect(api.transport).not.toHaveBeenCalled()
+    expect(sessionStorage.length).toBe(0)
+  })
+  it.each([
+    null,
+    { ...source, kind: 'video' },
+    { ...source, conditions: { schema_version: 99, rules: [] } },
+    { ...source, parameter_conditions: { schema_version: 99, rules: [] } },
+    { ...source, selection_constraints: { schema_version: 99, combinations: [] } },
+  ])('rejects malformed or unsupported preference metadata without network I/O', async (model) => {
+    const api = backend(), onValidity = vi.fn<(value: boolean) => void>()
+    render(<MediaV2Composer kind="image" accountKey="account-a" transport={api.transport} onExit={() => undefined}
+      preferences={{ model, parameters: {}, disabled: false, onChange: vi.fn(), onValidity }} />)
+    await waitFor(() => { expect(onValidity).toHaveBeenLastCalledWith(false) })
+    expect(screen.getByText('当前客户端尚不支持这项参数规则，已停止报价，请更新后再使用')).toBeTruthy()
+    expect(api.transport).not.toHaveBeenCalled()
+  })
+  it('keeps incompatible static selections visible and reports forbidden prompt or material preferences', async () => {
+    const api = backend(), onValidity = vi.fn<(value: boolean) => void>(), onChange = vi.fn()
+    const model: MediaV2Model = { ...source, parameters_schema: { properties: {
+      prompt: { type: 'string' }, images: { type: 'array' }, duration: { type: 'string', enum: ['15'], default: '15' },
+    } } }
+    const parameters = { duration: '30', prompt: 'Not a persistent preference', images: ['not-an-upload'] }
+    render(<MediaV2Composer kind="image" accountKey="account-a" transport={api.transport} onExit={() => undefined}
+      preferences={{ model, parameters, disabled: false, onChange, onValidity }} />)
+    expect(screen.getByLabelText('duration')).toHaveProperty('value', '30')
+    expect(screen.getByRole('option', { name: '30' })).toHaveProperty('disabled', true)
+    await waitFor(() => { expect(onValidity).toHaveBeenLastCalledWith(false) })
+    expect(screen.queryByText('Not a persistent preference')).toBeNull()
+    expect(screen.queryByText('not-an-upload')).toBeNull()
+    expect(onChange).not.toHaveBeenCalled(); expect(api.transport).not.toHaveBeenCalled()
+    expect(parameters).toEqual({ duration: '30', prompt: 'Not a persistent preference', images: ['not-an-upload'] })
+  })
+  it('does not change disabled preference controls or call their transport', () => {
+    const api = backend(), onChange = vi.fn()
+    render(<MediaV2Composer kind="image" accountKey="account-a" transport={api.transport} onExit={() => undefined}
+      preferences={{ model: source, intent: 'reference', parameters: {}, disabled: true, onChange, onValidity: vi.fn() }} />)
+    expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('disabled', true)
+    expect(screen.getByLabelText('质量模式')).toHaveProperty('disabled', true)
+    fireEvent.change(screen.getByRole('combobox', { name: '使用方式' }), { target: { value: 'text' } })
+    fireEvent.change(screen.getByLabelText('质量模式'), { target: { value: 'pro' } })
+    expect(onChange).not.toHaveBeenCalled(); expect(api.transport).not.toHaveBeenCalled()
+  })
+})
+
 describe('MediaV2Composer', () => {
   it('renders declared primitive controls and keeps vendor quality separate from input intent', async () => {
     const api = backend(); await opened(api.transport)
@@ -171,6 +264,65 @@ describe('MediaV2Composer', () => {
     expect(screen.getByText('one.png')).toBeTruthy()
     expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', 'reference')
     expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
+  })
+  it('retains prompt, duration and material intent when changing models until the user explicitly corrects the draft', async () => {
+    const video: MediaV2Model = { ...source, kind: 'video', parameters_schema: { properties: {
+      prompt: sourceProperties().prompt, negative_prompt: { type: 'string' }, images: sourceProperties().images,
+      duration: { type: 'string', enum: ['15', '30'], default: '30' },
+    } } }
+    const other: MediaV2Model = { ...video, id: 'short-text-video', display_name: 'Short text video',
+      asset_fields: [], intents: [video.intents[0]!], parameters_schema: { properties: {
+        prompt: sourceProperties().prompt, negative_prompt: { type: 'string' },
+        duration: { type: 'string', enum: ['15'], default: '15' }, new_control: { type: 'boolean', default: true },
+      } } }
+    const api = backend([video, other]); const first = await opened(api.transport, 'video')
+    fireEvent.change(screen.getByLabelText('描述'), { target: { value: 'Keep the original thirty-second scene' } })
+    fireEvent.change(screen.getByLabelText('negative prompt'), { target: { value: 'No captions' } })
+    await upload(api.transport)
+    fireEvent.change(screen.getByRole('combobox', { name: '使用方式' }), { target: { value: 'reference' } })
+    const retained = JSON.parse(sessionStorage.getItem('dsh:media-v2:draft-v1:video:account-a')!) as { assets: readonly unknown[] }
+    fireEvent.change(screen.getByRole('combobox', { name: '模型' }), { target: { value: other.id } })
+    expect(screen.getByLabelText('描述')).toHaveProperty('value', 'Keep the original thirty-second scene')
+    expect(screen.getByLabelText('negative prompt')).toHaveProperty('value', 'No captions')
+    expect(screen.getByLabelText('duration')).toHaveProperty('value', '30')
+    expect(screen.getByRole('option', { name: '30' })).toHaveProperty('disabled', true)
+    expect(screen.getByLabelText('new control')).toHaveProperty('checked', true)
+    expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', 'reference')
+    expect(screen.getByText('one.png')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
+    fireEvent.click(screen.getByRole('button', { name: '获取准确积分' }))
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+    const saved = JSON.parse(sessionStorage.getItem('dsh:media-v2:draft-v1:video:account-a')!) as { parameters: unknown; assets: unknown }
+    expect(saved).toMatchObject({ parameters: { prompt: 'Keep the original thirty-second scene', negative_prompt: 'No captions', duration: '30', new_control: true }, assets: retained.assets })
+    first.unmount(); await opened(api.transport, 'video')
+    expect(screen.getByLabelText('duration')).toHaveProperty('value', '30')
+    expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', 'reference')
+    expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
+    fireEvent.change(screen.getByLabelText('duration'), { target: { value: '15' } })
+    fireEvent.change(screen.getByRole('combobox', { name: '使用方式' }), { target: { value: 'text' } })
+    fireEvent.change(screen.getByLabelText('one.png: 使用方式'), { target: { value: 'writing' } })
+    expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', false)
+    fireEvent.click(screen.getByRole('button', { name: '获取准确积分' }))
+    await screen.findByText('本次费用: 250 积分')
+    expect(api.records()[0]?.request.parameters).toEqual({ prompt: 'Keep the original thirty-second scene', negative_prompt: 'No captions', duration: '15', new_control: true })
+    expect(api.records()[0]?.request.assets).toEqual({})
+    expect(screen.getByText('one.png')).toBeTruthy()
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(1); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+  })
+  it.each([
+    ['zh', { description: '按顺序上传，第一张为首帧，第二张为尾帧', localized_description: { en: 'The first image is the start frame; the second is the end frame' } }, '按顺序上传，第一张为首帧，第二张为尾帧'],
+    ['en', { description: '按顺序上传，第一张为首帧，第二张为尾帧', localized_description: { en: 'The first image is the start frame; the second is the end frame' } }, 'The first image is the start frame; the second is the end frame'],
+    ['en', { description: 'Original reviewed role description' }, 'Original reviewed role description'],
+    ['zh', {}, 'Schema-owned role description'],
+  ] as const)('shows only the reviewed localized material description in %s', async (language, constraints, description) => {
+    const model: MediaV2Model = { ...source, parameters_schema: { properties: { images: {
+      type: 'array', description: 'Schema-owned role description', 'x-ycapi-contract': { label: { zh: '参考图' } },
+    } } }, asset_fields: [{ ...source.asset_fields[0]!, constraints: { ...constraints, private_note: 'DO_NOT_RENDER_PRIVATE_METADATA' } }] }
+    const api = backend([model])
+    render(<MediaV2Composer kind="image" accountKey="account-a" language={language} transport={api.transport} onExit={() => undefined} />)
+    expect(await screen.findByText(description)).toBeTruthy()
+    expect(screen.queryByText('DO_NOT_RENDER_PRIVATE_METADATA')).toBeNull()
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
   })
   it('keeps writing-only media explicit and leaves it out of the frozen generation body', async () => {
     const api = backend(); await opened(api.transport); await upload(api.transport)
@@ -1345,5 +1497,93 @@ it('generic finite selections: blocks an unknown policy locally but still querie
   await waitFor(() => { expect(calls(api.transport, `${prefix}/operations/${original.request.client_operation_id}`)).toBe(1) })
   expect(screen.getByText('one.png')).toBeTruthy()
   expect(api.records()[0]?.request).toEqual(original.request)
+  expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+})
+
+it('keeps a missing saved model and its thirty-second draft until the user explicitly selects another model', async () => {
+  const video: MediaV2Model = { ...source, kind: 'video', parameters_schema: { properties: {
+    prompt: sourceProperties().prompt, negative_prompt: { type: 'string' }, images: sourceProperties().images,
+    duration: { type: 'string', enum: ['15', '30'], default: '30' },
+  } } }
+  const other: MediaV2Model = { ...video, id: 'replacement-video', display_name: 'Replacement video', asset_fields: [],
+    intents: [video.intents[0]!], parameters_schema: { properties: {
+      prompt: sourceProperties().prompt, negative_prompt: { type: 'string' },
+      duration: { type: 'string', enum: ['15'], default: '15' },
+    } } }
+  let published = [video]
+  const api = backend([video, other]), base = api.transport.getMockImplementation()!
+  api.transport.mockImplementation(async (path, init) => path === `${prefix}/models`
+    ? envelope({ models: published, credits_per_yuan: 1000 }) : await base(path, init))
+  const first = await opened(api.transport, 'video')
+  fireEvent.change(screen.getByLabelText('描述'), { target: { value: 'Keep this original thirty-second scene' } })
+  fireEvent.change(screen.getByLabelText('negative prompt'), { target: { value: 'No labels' } })
+  await upload(api.transport)
+  fireEvent.change(screen.getByRole('combobox', { name: '使用方式' }), { target: { value: 'reference' } })
+  const retained = sessionStorage.getItem('dsh:media-v2:draft-v1:video:account-a')
+  published = [other]
+  fireEvent.click(screen.getByRole('button', { name: '刷新模型' }))
+  await waitFor(() => { expect(screen.getByRole('combobox', { name: '模型' })).toHaveProperty('value', video.id) })
+  expect(screen.queryByRole('button', { name: '获取准确积分' })).toBeNull()
+  expect(screen.getByText('one.png')).toBeTruthy()
+  expect(sessionStorage.getItem('dsh:media-v2:draft-v1:video:account-a')).toBe(retained)
+  first.unmount(); await opened(api.transport, 'video')
+  expect(screen.getByRole('combobox', { name: '模型' })).toHaveProperty('value', video.id)
+  expect(screen.queryByRole('button', { name: '获取准确积分' })).toBeNull()
+  expect(screen.getByText('one.png')).toBeTruthy()
+  expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+  fireEvent.change(screen.getByRole('combobox', { name: '模型' }), { target: { value: other.id } })
+  expect(screen.getByLabelText('描述')).toHaveProperty('value', 'Keep this original thirty-second scene')
+  expect(screen.getByLabelText('negative prompt')).toHaveProperty('value', 'No labels')
+  expect(screen.getByLabelText('duration')).toHaveProperty('value', '30')
+  expect(screen.getByText('one.png')).toBeTruthy()
+  expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', 'reference')
+  expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
+  fireEvent.change(screen.getByLabelText('duration'), { target: { value: '15' } })
+  fireEvent.change(screen.getByRole('combobox', { name: '使用方式' }), { target: { value: 'text' } })
+  fireEvent.change(screen.getByLabelText('one.png: 使用方式'), { target: { value: 'writing' } })
+  fireEvent.click(screen.getByRole('button', { name: '获取准确积分' }))
+  await screen.findByText('本次费用: 250 积分')
+  expect(api.records()[0]?.request).toMatchObject({ model: other.id, intent: 'text',
+    parameters: { prompt: 'Keep this original thirty-second scene', negative_prompt: 'No labels', duration: '15' }, assets: {} })
+  expect(calls(api.transport, `${prefix}/quotes`)).toBe(1); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+})
+
+it('defaults only a new draft and keeps a missing model original accepted operation queryable', async () => {
+  const request: MediaV2Request = { client_operation_id: 'retained-missing-model-operation', model: 'retired-model',
+    model_version: 'original-v1', intent: 'text', parameters: { prompt: 'Original work' }, assets: {} }
+  const original: MediaV2Record = { ...quoted(request), state: 'accepted', task: { id: 'original-task', model: request.model,
+    kind: 'image', status: 'pending', is_final: false, artifacts: [] } }
+  const api = backend([source], [original])
+  const first = await opened(api.transport)
+  expect(screen.getByRole('combobox', { name: '模型' })).toHaveProperty('value', source.id)
+  expect(screen.getByLabelText('质量模式')).toHaveProperty('value', 'std')
+  first.unmount()
+  sessionStorage.setItem('dsh:media-v2:draft-v1:image:account-a', JSON.stringify({ modelId: request.model, intent: 'text',
+    parameters: request.parameters, assets: [], currentId: request.client_operation_id, originalIds: [request.client_operation_id] }))
+  await opened(api.transport)
+  expect(screen.getByRole('combobox', { name: '模型' })).toHaveProperty('value', request.model)
+  expect(screen.getByRole('combobox', { name: '模型' })).toHaveProperty('disabled', true)
+  expect(screen.getByText(`操作编号: ${request.client_operation_id}`)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '更新原任务' }))
+  await waitFor(() => { expect(calls(api.transport, `${prefix}/operations/${request.client_operation_id}`)).toBe(1) })
+  expect(api.records()[0]?.request).toEqual(request)
+  expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+})
+
+it.each([
+  [{ image_count: 1 }, false],
+  [{ video_count: 1, video_seconds: 8 }, false],
+  [{ audio_count: 1, audio_seconds: 3 }, false],
+  [{ image_count: 0, video_count: 0, audio_count: 0, video_seconds: 0, audio_seconds: 0 }, true],
+  [undefined, true],
+] as const)('does not display a no-material exact total for a price example with input measurements %j', async (materials, visible) => {
+  const model: MediaV2Model = { ...source, parameters_schema: { properties: {} }, asset_fields: [], pricing: {
+    ...source.pricing, currency: 'CNY', policy_revision: 'b'.repeat(64), specification_rows: [{ id: 'c'.repeat(64), parameters: {},
+      billing_unit: 'per_image', quantity: 1, unit_price_cny: '1.25', total_cny: '1.25', quote_required: true,
+      policy_revision: 'b'.repeat(64), ...materials === undefined ? {} : { material_quantities: materials } }],
+  } }
+  const api = backend([model]); await opened(api.transport)
+  expect(screen.queryByText('参考单价: ¥1.25/张 · 参考总额: ¥1.25') !== null).toBe(visible)
+  expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', false)
   expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
 })

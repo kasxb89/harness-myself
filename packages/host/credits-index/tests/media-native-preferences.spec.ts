@@ -2,7 +2,7 @@
 import { expect, it } from 'vitest'
 import type { ImageParams, VideoParams } from '../src/media.ts'
 import type { MediaV2Model, MediaV2Value } from '../src/media-v2-protocol.ts'
-import { nativeMediaPreferencePrices, projectNativeMediaPreferences } from '../src/media-native-preferences.ts'
+import { nativeMediaPreferencePrices, projectNativeMediaDirectory, projectNativeMediaPreferences } from '../src/media-native-preferences.ts'
 import { validateMediaPreference } from '../src/media-preferences.ts'
 
 function nativeModel(): MediaV2Model {
@@ -381,4 +381,67 @@ it.each([
   const row = (model.pricing.specification_rows as object[])[1]
   model.pricing.specification_rows = [{ ...row, ...changed }]
   expect(nativeMediaPreferencePrices([model], [projected]).has(model.id)).toBe(false)
+})
+
+it.each(['reference-only', 'independent-size-ratio', 'parameter-policy'] as const)(
+  'keeps the full %s native directory identity without inventing a legacy request', (variant) => {
+    const model = nativeModel()
+    if (variant === 'reference-only') model.intents = [{ id: 'reference', label: 'Reference', requires_assets: true }]
+    if (variant === 'independent-size-ratio') {
+      model.kind = 'image'
+      model.parameters_schema = { type: 'object', properties: { size: { type: 'string', enum: ['2k', '4k'] },
+        aspect_ratio: { type: 'string', enum: ['1:1', '16:9'] } } }
+    }
+    if (variant === 'parameter-policy') model.parameter_conditions = { schema_version: 2, profiles: [] }
+    const before = structuredClone(model)
+    expect(projectNativeMediaPreferences(model)).toBeUndefined()
+    const entry = projectNativeMediaDirectory(model)
+    expect(entry).toMatchObject({ id: model.id, execution: 'media-v2', route: '', nativeModelVersion: model.model_version,
+      native: before, params: model.kind === 'image' ? { maxEdits: 0, maxCount: 1 }
+        : { maxReferenceImages: 0, maxReferenceVideos: 0, maxReferenceAudios: 0, frameSlots: 0 } })
+    expect(model).toEqual(before)
+  },
+)
+
+it.each([
+  { kind: 'image' as const, unit: 'per_image', quantity: 3, count: 3, each: '0.1000001', total: '0.3000003', points: '125.000125' },
+  { kind: 'image' as const, unit: 'per_call', quantity: 1, count: 5, each: '0.9', total: '0.9', points: '1125' },
+  { kind: 'video' as const, unit: 'per_video', quantity: 2, count: 2, each: '1.37', total: '2.74', points: '1712.5' },
+  { kind: 'video' as const, unit: 'per_second', quantity: 30, count: 1, each: '0.05', total: '1.5', points: '62.5' },
+])('projects native $unit by its original fields with no legacy aliases or extra multiplier', (input) => {
+  const model = nativeModel(), revision = 'e'.repeat(64)
+  model.kind = input.kind
+  model.intents = [{ id: 'reference', label: 'Reference', requires_assets: true }]
+  model.parameters_schema = { type: 'object', properties: {
+    count: { type: 'integer', minimum: 1, maximum: 50 }, mode: { type: 'string', enum: ['multi-reference'] },
+    size: { type: 'string', enum: ['2k', '4k'] }, aspect_ratio: { type: 'string', enum: ['1:1', '16:9'] },
+    output_format: { type: 'string', enum: ['webp', 'png'] }, style_preset: { type: 'string', enum: ['none', 'cinematic'] },
+    duration: { type: 'string', enum: ['30'] },
+  } }
+  const parameters = { count: input.count, mode: 'multi-reference', size: '2k', aspect_ratio: '16:9',
+    output_format: 'webp', style_preset: 'cinematic', duration: '30' }
+  model.pricing = { ...model.pricing, currency: 'CNY', policy_revision: revision, specification_rows: [{
+    id: 'f'.repeat(64), parameters, billing_unit: input.unit, quantity: input.quantity, unit_price_cny: input.each,
+    total_cny: input.total, quote_required: true, policy_revision: revision,
+  }] }
+  const before = structuredClone(model), entry = projectNativeMediaDirectory(model)
+  if (entry === undefined) throw new Error('Expected full native directory entry')
+  const price = nativeMediaPreferencePrices([model], [entry]).get(model.id)
+  expect(price).toMatchObject({ status: 'available', coverage: 'partial',
+    unit: `points/${input.unit.slice(4)}`, rows: [{ parameters, points: input.points, input: 'unspecified' }] })
+  expect(price?.rows[0]?.parameters).not.toHaveProperty('ratio')
+  expect(price?.rows[0]?.parameters).not.toHaveProperty('format')
+  expect(model).toEqual(before)
+  expect(entry.params).toMatchObject(input.kind === 'image' ? { maxEdits: 0 } : { maxReferenceImages: 0 })
+})
+
+it('rejects a native unit from the wrong kind without hiding the model or changing its frozen metadata', () => {
+  const model = pricedModel()
+  model.kind = 'image'
+  model.parameters_schema = { type: 'object', properties: { count: { type: 'integer', minimum: 1, maximum: 1 } } }
+  const entry = projectNativeMediaDirectory(model), original = structuredClone(model)
+  if (entry === undefined) throw new Error('Expected the image directory independent from its malformed price')
+  expect(nativeMediaPreferencePrices([model], [entry]).has(model.id)).toBe(false)
+  expect(entry.id).toBe(model.id)
+  expect(model).toEqual(original)
 })

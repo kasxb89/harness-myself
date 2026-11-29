@@ -257,7 +257,7 @@ describe('compact chat media preferences', () => {
   it('allows model-only choices without a reliable price and discards the editor on sign-out', async () => {
     const f = fixture({}, true, false, false)
     const dialog = await open('video')
-    expect(within(dialog).getAllByText('积分待核价').length).toBeGreaterThan(0)
+    expect(within(dialog).getAllByText('按规格报价（积分）').length).toBeGreaterThan(0)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Video One video-one' }))
     expect(within(dialog).getByRole('button', { name: zh['media.save'] }).hasAttribute('disabled')).toBe(false)
     await act(async () => { f.signOut() })
@@ -280,4 +280,39 @@ it('generic per-video pricing: labels the backend whole-work unit without multip
   const dialog = await open('video')
   expect(within(dialog).getAllByText('约 125–250 积分/条').length).toBeGreaterThan(0)
   expect(within(dialog).queryByText(/积分\/秒/u)).toBeNull()
+})
+
+
+it('edits reference-only native settings through the shared controls and saves ordered values without generation I/O', async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => { throw new Error('Preferences must not create media operations') })
+  vi.stubGlobal('fetch', fetcher)
+  const native = { id: 'native-reference-image', kind: 'image', display_name: 'Native Reference Image', enabled: true, model_version: 'native-v1',
+    parameters_schema: { type: 'object', additionalProperties: false, properties: {
+      prompt: { type: 'string' }, images: { type: 'array' },
+      size: { type: 'string', enum: ['2K', '4K'], 'x-ycapi-contract': { label: { zh: '原生尺寸' } } },
+      aspect_ratio: { type: 'string', enum: ['1:1', '16:9'], 'x-ycapi-contract': { label: { zh: '原生比例' } } },
+      voices: { type: 'array', items: { type: 'string' }, 'x-ycapi-contract': { type: 'multi_enum', enum: ['first', 'second'], label: { zh: '音色列表' } } },
+    } },
+    asset_fields: [{ name: 'images', media_kind: 'image', native_shape: 'multiple', min_items: 1, max_items: 3, mime_types: ['image/png'], constraints: {} }],
+    intents: [{ id: 'reference', label: '参考图片', requires_assets: true }],
+    pricing: { display: '', credits_per_yuan: 1000, quote_required: true } }
+  const f = fixture({}, true, false, true, [{ ...image, id: native.id, displayName: native.display_name, params: {}, native }])
+  const dialog = await open()
+  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: `${native.display_name} ${native.id}` })) })
+  const editor = within(dialog).getByRole('region')
+  await act(async () => {
+    fireEvent.change(within(editor).getByRole('combobox', { name: '原生尺寸' }), { target: { value: '2K' } })
+    fireEvent.change(within(editor).getByRole('combobox', { name: '原生比例' }), { target: { value: '16:9' } })
+    fireEvent.click(within(editor).getByRole('checkbox', { name: 'second' }))
+  })
+  await act(async () => { fireEvent.click(within(editor).getByRole('checkbox', { name: 'first' })) })
+  const intent = within(editor).getAllByRole('combobox').find(input => [...input.querySelectorAll('option')].some(option => option.value === 'reference'))
+  if (intent === undefined) throw new Error('Native input selector is missing')
+  await act(async () => { fireEvent.change(intent, { target: { value: 'reference' } }) })
+  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: zh['media.save'] })) })
+  expect(saves(f.transport)).toHaveLength(1)
+  expect(saves(f.transport)[0]?.[2]).toMatchObject({ schema_version: 2,
+    image: { model: native.id, parameters: {}, native: { schema_version: 1, model_version: 'native-v1', intent: 'reference',
+      parameters: { size: '2K', aspect_ratio: '16:9', voices: ['second', 'first'] } } } })
+  expect(fetcher).not.toHaveBeenCalled()
 })

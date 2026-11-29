@@ -1,11 +1,11 @@
 /** One compact composer entry for the two saved media defaults. */
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Button, IconCloseOutlineRegular, IconSettingsOutlineRegular, Input, MenuSurface, SegmentedTabs, useAnchoredPosition } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, MediaV2Composer, IconCloseOutlineRegular, IconSettingsOutlineRegular, Input, MenuSurface, SegmentedTabs, useAnchoredPosition } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MediaPreferenceChoices, MediaPreferencesInjected } from './media-preferences-controller.ts'
-import { preferenceFields, validPreferenceSelection, type MediaSelection, type PreferenceFailure, type PreferenceFieldKey, type PreferenceKind, type PreferencePricing, type PreferenceScalar } from './media-preferences.ts'
+import { preferenceFields, validPreferenceSelection, type MediaSelection, type NativePreferenceSelection, type NativePreferenceValue, type PreferenceModel, type PreferenceFailure, type PreferenceFieldKey, type PreferenceKind, type PreferencePricing, type PreferenceScalar } from './media-preferences.ts'
 import type { CreditsKey } from './locales.ts'
 import { mediaPreferencePrice, type MediaPreferencePrice } from './media-preference-prices.ts'
 import { formatCreditUnitPrice } from './price-comparisons.ts'
@@ -15,6 +15,7 @@ import css from './ChatMediaPreferences.module.css'
 export interface ChatMediaPreferencesInjected extends MediaPreferencesInjected { readonly available: boolean }
 type Props = PropsRuntime<'conversation.input.right'> & InjectFace<ChatMediaPreferencesInjected> & PropsLocale<'credits'>
 type EditorProps = Pick<Props, 'useMediaPreferences' | 'loadCatalog' | 'savePreferences' | 't'>
+interface NativeValidity { readonly key: string; readonly valid: boolean }
 interface EditorDraft { readonly choices: MediaPreferenceChoices; readonly baseline: MediaPreferenceChoices; readonly revision: string }
 const kinds = ['image', 'video'] as const
 const names: Record<PreferenceKind, CreditsKey> = { image: 'media.image', video: 'media.video' }
@@ -25,11 +26,12 @@ function equalSelection(left: MediaSelection | null, right: MediaSelection | nul
   if (left === null || right === null) return left === right
   return left.model === right.model && Object.keys(left.parameters).length === Object.keys(right.parameters).length
     && Object.entries(left.parameters).every(([key, value]) => right.parameters[key] === value)
+    && JSON.stringify(left.native) === JSON.stringify(right.native)
 }
 
 function priceLabel(value: MediaPreferencePrice, priceUnit: PreferencePricing['unit'] | undefined, t: Props['t']): string {
   const unit = t(priceUnit === 'points/image' ? 'media.price.unit.image' : priceUnit === 'points/second'
-    ? 'media.price.unit.video' : priceUnit === 'points/video' ? 'media.price.unit.videoWork' : 'media.price.unit.unknown')
+    ? 'media.price.unit.video' : priceUnit === 'points/video' ? 'media.price.unit.videoWork' : priceUnit === 'points/call' ? 'media.price.unit.call' : 'media.price.unit.unknown')
   if (value.kind === 'unknown') return t('media.price.unknown', { unit })
   const minimum = formatCreditUnitPrice(value.points.minimum, t('media.price.locale'))
   const maximum = formatCreditUnitPrice(value.points.maximum, t('media.price.locale'))
@@ -55,6 +57,9 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
   const [open, setOpen] = useState(false)
   const [kind, setKind] = useState<PreferenceKind>('image')
   const [editor, setEditor] = useState<EditorDraft | null>(null)
+  const [nativeValidity, setNativeValidity] = useState<Readonly<Record<PreferenceKind, NativeValidity | null>>>({
+    image: null, video: null,
+  })
   const [search, setSearch] = useState({ image: '', video: '' })
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -64,8 +69,14 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
   const saved: MediaPreferenceChoices = { image: state.saved?.image ?? null, video: state.saved?.video ?? null }
   const choices = editor?.choices ?? saved
   const changed = { image: !equalSelection(choices.image, saved.image), video: !equalSelection(choices.video, saved.video) }
-  const valid = (target: PreferenceKind): boolean => choices[target] === null || state.catalog !== null
-    && validPreferenceSelection(state.catalog[target].find(model => model.id === choices[target]?.model), choices[target])
+  const nativeKey = (target: PreferenceKind): string => JSON.stringify([target, choices[target]])
+  const valid = (target: PreferenceKind): boolean => {
+    const selected = choices[target], directory = state.catalog, previous = nativeValidity[target]
+    if (selected === null) return true
+    if (directory === null
+      || !validPreferenceSelection(directory[target].find(model => model.id === selected.model), selected)) return false
+    return selected.native === undefined || previous !== null && previous.key === nativeKey(target) && previous.valid
+  }
   const invalid = { image: !valid('image'), video: !valid('video') }
   const blocked = kinds.find(target => changed[target] && invalid[target])
   const dirty = changed.image || changed.video
@@ -76,7 +87,7 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
   const defaultCapability = defaultModel?.available === true ? models.find(model => model.id === defaultModel.model) : undefined
   const defaultName = defaultCapability?.displayName ?? defaultModel?.model
   const priceModel = selection === null ? defaultCapability : currentModel
-  const currentPrice = priceLabel(mediaPreferencePrice(priceModel, selection?.parameters), priceModel?.pricing?.unit, t)
+  const currentPrice = priceLabel(mediaPreferencePrice(priceModel, selection?.parameters, selection?.native), priceModel?.pricing?.unit, t)
   const defaultPrice = priceLabel(mediaPreferencePrice(defaultCapability), defaultCapability?.pricing?.unit, t)
   const close = (): void => { setOpen(false); setEditor(null); triggerRef.current?.focus() }
   useEffect(() => {
@@ -110,6 +121,15 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
   const choose = (value: MediaSelection | null): void => {
     const baseline = editor?.baseline ?? saved
     setEditor({ revision: editor?.revision ?? state.saved?.revision ?? '', baseline, choices: { ...choices, [kind]: value } })
+  }
+  const modelChoice = (model: PreferenceModel): MediaSelection => ({ model: model.id, parameters: {},
+    ...model.native === undefined || typeof model.native.model_version !== 'string' ? {} : { native: {
+      schema_version: 1 as const, model_version: model.native.model_version, parameters: {},
+    } } })
+  const nativeChange = (parameters: Readonly<Record<string, NativePreferenceValue>>, intent?: NativePreferenceSelection['intent']): void => {
+    if (currentModel?.native === undefined || typeof currentModel.native.model_version !== 'string') return
+    choose({ model: currentModel.id, parameters: {}, native: { schema_version: 1,
+      model_version: currentModel.native.model_version, parameters, ...intent === undefined ? {} : { intent } } })
   }
   const change = (key: string, value: PreferenceScalar | undefined): void => {
     if (selection === null) return
@@ -152,9 +172,10 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
           {models.filter(model => `${model.displayName} ${model.id}`.toLowerCase().includes(search[kind].toLowerCase().trim())).map((model, index) =>
             <button key={model.id} type="button" className={css.model} aria-label={`${model.displayName} ${model.id}`}
               aria-describedby={`${titleId}-price-${index}`} aria-pressed={selection?.model === model.id} disabled={state.saving}
-              onClick={() => { if (selection?.model !== model.id) choose({ model: model.id, parameters: {} }) }}>
+              onClick={() => { if (selection?.model !== model.id) choose(modelChoice(model)) }}>
               <span className={css.modelLine}><span>{model.displayName}</span><span className={css.price} id={`${titleId}-price-${index}`}>
-                {priceLabel(mediaPreferencePrice(model, selection?.model === model.id ? selection.parameters : {}), model.pricing?.unit, t)}
+                {priceLabel(mediaPreferencePrice(model, selection?.model === model.id ? selection.parameters : {},
+                  selection?.model === model.id ? selection.native : undefined), model.pricing?.unit, t)}
               </span></span><small>{model.id}</small>
             </button>)}
           {models.length > 0 && !models.some(model => `${model.displayName} ${model.id}`.toLowerCase().includes(search[kind].toLowerCase().trim())) && <p className={css.note}>{t('media.noResults')}</p>}
@@ -163,7 +184,20 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
         <p className={css.currentPrice} role="status">{currentPrice}</p>
         {selection !== null && currentModel === undefined && <p className={css.warning} role="status">{t('media.unavailable', { model: selection.model })}</p>}
         {currentModel !== undefined && selection !== null && <div className={css.parameters}>
-          {preferenceFields(currentModel, selection.parameters).map(field => <label key={field.key} className={css.field}>
+          {currentModel.native !== undefined ? <MediaV2Composer kind={kind} accountKey={state.identity}
+            language={t('media.price.locale').startsWith('zh') ? 'zh' : 'en'} onExit={close}
+            preferences={{ model: currentModel.native, parameters: selection.native?.parameters ?? selection.parameters,
+              ...selection.native?.intent === undefined ? {} : { intent: selection.native.intent },
+              disabled: state.saving, onChange: nativeChange,
+              onValidity: (valid) => {
+                const key = nativeKey(kind)
+                setNativeValidity((previous) => {
+                  const result = previous[kind]
+                  return result !== null && result.key === key && result.valid === valid
+                    ? previous : { ...previous, [kind]: { key, valid } }
+                })
+              },
+            }} /> : preferenceFields(currentModel, selection.parameters).map(field => <label key={field.key} className={css.field}>
             <span>{t(labels[field.key])}</span>
             {field.key === 'seed' || field.key === 'count' ? <Input type="number"
               min={field.key === 'count' ? 1 : Number.MIN_SAFE_INTEGER} max={field.maximum ?? Number.MAX_SAFE_INTEGER} step={1}
@@ -182,7 +216,7 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
                 {selection.parameters[field.key] !== undefined && !field.values.some(value => value === selection.parameters[field.key]) && <option value={JSON.stringify(selection.parameters[field.key])}>{t('media.invalidValue', { value: String(selection.parameters[field.key]) })}</option>}
               </select>}
           </label>)}
-          <Button size="sm" disabled={state.saving} onClick={() => { choose({ model: currentModel.id, parameters: {} }) }}>{t('media.clearParameters')}</Button>
+          <Button size="sm" disabled={state.saving} onClick={() => { choose(modelChoice(currentModel)) }}>{t('media.clearParameters')}</Button>
         </div>}
       </div>
       <div className={css.footer}>

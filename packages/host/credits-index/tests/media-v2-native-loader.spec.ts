@@ -7,6 +7,8 @@ import { afterEach, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import LlmRuntime, { createUserMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
@@ -19,8 +21,13 @@ import { normalizeSessionLog, normalizeSessionSnapshot, redactSessionSnapshotIds
 import { eventLines, toHeaderLine } from '@deepseek-ai/dsh-session-persistence-jsonl/src/format.ts'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import { MediaV2Client, type MediaV2Account } from '../src/media-v2-client.ts'
-import { mediaV2Object } from '../src/media-v2-protocol.ts'
+import { mediaV2Object, parseMediaV2Request, type MediaV2Catalog, type MediaV2Request } from '../src/media-v2-protocol.ts'
 import { registerMediaV2Tools } from '../src/media-v2-tools.ts'
+import { MediaPreferencesStore, mediaPreferencesScope } from '../src/media-preferences.ts'
+import type { MediaPreferenceSelection } from '../src/media-preferences-types.ts'
+import { projectNativeMediaDirectory } from '../src/media-native-preferences.ts'
+import { registerMediaRequestSelection } from '../src/media-request-selection.ts'
+import { registerVideoGenerationIntent } from '../src/video-generation-intent.ts'
 import actualGo from './fixtures/media-v2-native-go-catalog.json' with { type: 'json' }
 
 const modelId = 'ycapi-seedance-2-5'
@@ -33,21 +40,52 @@ afterEach(async () => {
   }
 })
 
-async function boot(script: StreamChunk[][]) {
+interface NativePreferenceScenario {
+  catalog: MediaV2Catalog
+  initial: { image: MediaPreferenceSelection | null; video: MediaPreferenceSelection | null }
+  later: { image: MediaPreferenceSelection | null; video: MediaPreferenceSelection | null }
+}
+
+async function boot(script: StreamChunk[][], scenario?: NativePreferenceScenario) {
   const directory = await mkdtemp(join(tmpdir(), 'media-v2-native-loader-')), workspace = join(directory, 'workspace')
   await mkdir(workspace)
   const ctx = new Context(), adapter = new MockAdapter(script)
   resources.push({ ctx, directory })
-  const calls: { path: string; method: string }[] = []
+  const calls: { path: string; method: string }[] = [], quotations: MediaV2Request[] = []
+  const store = new MediaPreferencesStore(join(directory, 'preferences'))
+  const scope = mediaPreferencesScope('https://synthetic.invalid', 'synthetic-account'), preferenceOwner = 'a'.repeat(64)
+  const models = scenario?.catalog.models.flatMap((model) => {
+    const value = projectNativeMediaDirectory(model)
+    return value === undefined ? [] : [value]
+  }) ?? []
+  const save = async (selection: NativePreferenceScenario['initial']) => {
+    const previous = await store.read(scope)
+    return await store.save(scope, preferenceOwner, { schema_version: 2, expected_account_owner: preferenceOwner,
+      expected_revision: previous.revision, ...selection }, models, async () => {})
+  }
+  if (scenario !== undefined) await save(scenario.initial)
   const account: MediaV2Account = { owner: 'keyless-synthetic-owner', async fetch(path, init) {
     calls.push({ path, method: init.method ?? 'GET' })
-    if (path !== '/v1/media-v2/models' || init.method !== 'GET') throw new Error('This recorded scenario permits only a free catalog GET')
-    return Response.json(actualGo)
+    if (path === '/v1/media-v2/models' && init.method === 'GET') {
+      return Response.json(scenario === undefined ? actualGo : { success: true, data: scenario.catalog })
+    }
+    if (scenario !== undefined && path === '/v1/media-v2/quotes' && init.method === 'POST' && typeof init.body === 'string') {
+      expect(new Headers(init.headers).get('X-Yunshu-Media-Batch-Version')).toBe('1')
+      const request = parseMediaV2Request(JSON.parse(init.body))
+      quotations.push(request)
+      return Response.json({ success: true, data: { ...request, quote_id: 'synthetic-free-quote', request_sha256: 'b'.repeat(64),
+        retail_cny: '0.25', credits: 250, credits_per_yuan: 1000, operation_state: 'quoted', expires_at: Date.now() / 1000 + 3600 } })
+    }
+    throw new Error('This scenario permits only catalog GET and its explicit synthetic free quote, never generation')
   } }
   const client = new MediaV2Client({ baseUrl: 'https://synthetic.invalid', directory: join(directory, 'receipts'),
     timeoutMs: 1000, creditsPerYuan: 1000 })
   const NativeFixture = { name: 'native-media-fixture', inject: ['llm', 'tools'], apply(inner: Context) {
     inner.effect(() => inner.llm.registerAdapter(['fixture'], adapter))
+    if (scenario !== undefined) {
+      registerVideoGenerationIntent(inner)
+      registerMediaRequestSelection(inner, store, async () => ({ scope, owner: preferenceOwner }))
+    }
     registerMediaV2Tools(inner, { client, pollIntervalMs: 1000, taskTimeoutMs: 1000, capture: async () => account,
       readAsset: async () => { throw new Error('A catalog-only model turn cannot read a file') } })
   } }
@@ -70,9 +108,22 @@ async function boot(script: StreamChunk[][]) {
   await ctx.loader.await()
   expect([...ctx.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
   const agent = await ctx.agentLoop.create(SessionId('native-media-recorded'), { provider: 'fixture', model: 'fixture' }, { cwd: workspace })
-  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: humanText }] }))
+  const admit = async (id: string, text: string) => {
+    const requestId = brandString<SessionRequestId>(id)
+    const message = createUserMessage({ source: { kind: 'user', rpcId: requestId }, content: [{ type: 'text', text }] })
+    const preferences = await store.read(scope)
+    await ctx.waterfall('session/prompt-admission', { agent, requestId, message, inputContext: {
+      credits_media_preferences: { scope, revision: preferences.revision, accountOwner: preferenceOwner },
+    } }, async () => {})
+    return message
+  }
+  const message = scenario === undefined
+    ? createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: humanText }] })
+    : await admit('native-first-rpc', '按我的原生创作偏好处理参考图片和视频；先读取参数并核对免费报价，不要生成。')
+  if (scenario !== undefined) await save(scenario.later)
+  agent.followup(message)
   await agent.whenIdle()
-  return { directory, workspace, agent, adapter, calls }
+  return { directory, workspace, agent, adapter, calls, quotations, store, scope, admit }
 }
 function serializedSession(agent: Agent): string {
   return JSON.stringify(toHeaderLine(agent.session.header)) + '\n' + eventLines(agent.session.snapshotEvents())
@@ -147,4 +198,74 @@ it('records and independently replays the complete native model details with zer
     .toEqual(toolMessages(Session.create(SessionId('selected-native'), events)))
   expect(deriveReplayScript(restoredEvents)).toHaveLength(3)
   expect(recordedSession(saved, f.workspace)).toBe(selected)
+})
+
+it('keeps native preferences frozen to each human RPC through the normal Loader and model-facing tools', async () => {
+  const image = 'native-loader-reference', video = 'native-loader-transform'
+  const catalog: MediaV2Catalog = { capabilities: { media_generation_v2: true, quote_required: true,
+    durable_operation_receipt: true, all_artifacts: true }, credits_per_yuan: 1000, models: [{
+    id: image, display_name: 'Reference image', kind: 'image', enabled: true, model_version: 'reference-v1',
+    parameters_schema: { type: 'object', properties: { images: { type: 'array', items: { type: 'string' }, maxItems: 6 },
+      count: { type: 'integer', minimum: 1, maximum: 50 }, mode: { type: 'string', enum: ['reference'] },
+      controls: { type: 'object', properties: { sequence: { type: 'array', items: { type: 'integer' } } } } }, required: ['images'] },
+    asset_fields: [{ name: 'images', media_kind: 'image', native_shape: 'multiple', min_items: 1, max_items: 6,
+      mime_types: ['image/png'], constraints: { max_bytes: 5242880 } }],
+    intents: [{ id: 'reference', label: 'Reference', requires_assets: true }],
+    pricing: { display: '精确报价', quote_required: true, credits_per_yuan: 1000 },
+  }, { id: video, display_name: 'Video transform', kind: 'video', enabled: true, model_version: 'transform-v1',
+    parameters_schema: { type: 'object', properties: { videos: { type: 'array', items: { type: 'string' }, maxItems: 1 },
+      duration: { type: 'string', enum: ['15', '30'] } }, required: ['videos'] },
+    asset_fields: [{ name: 'videos', media_kind: 'video', native_shape: 'multiple', min_items: 1, max_items: 1,
+      mime_types: ['video/mp4'], constraints: { max_bytes: 52428800 } }],
+    intents: [{ id: 'transform', label: 'Transform', requires_assets: true }],
+    pricing: { display: '精确报价', quote_required: true, credits_per_yuan: 1000 },
+  }] }
+  const initial: NativePreferenceScenario['initial'] = { image: { model: image, parameters: {}, native: {
+    schema_version: 1, model_version: 'reference-v1', intent: 'reference',
+    parameters: { count: 2, mode: 'reference', controls: { sequence: [3, 1, 2] } },
+  } }, video: { model: video, parameters: {}, native: { schema_version: 1, model_version: 'transform-v1',
+    intent: 'transform', parameters: { duration: '30' } } } }
+  const later: NativePreferenceScenario['later'] = { ...initial, image: { model: image, parameters: {}, native: {
+    schema_version: 1, model_version: 'reference-v1', intent: 'reference',
+    parameters: { count: 1, mode: 'reference', controls: { sequence: [1, 2, 3] } },
+  } } }
+  const parameters = initial.image?.native?.parameters
+  if (parameters === undefined) throw new Error('Missing exact synthetic native preference')
+  // These are two already-retained synthetic asset identities. This test never uploads or generates media.
+  const assets = { images: ['retained-original-first', 'retained-original-second'] }
+  const f = await boot([
+    toolCallResponse('native-frozen-summary', 'list_media_models_v2', { kind: 'image' }),
+    toolCallResponse('native-frozen-detail', 'list_media_models_v2', { model: image }),
+    toolCallResponse('native-frozen-video', 'list_media_models_v2', { model: video }),
+    toolCallResponse('native-frozen-quote', 'quote_media_operation', { model: image, model_version: 'reference-v1',
+      intent: 'reference', parameters, assets }),
+    textResponse('已核对原偏好、两张原参考图顺序和免费报价，没有生成。'),
+    toolCallResponse('native-next-summary', 'list_media_models_v2', {}),
+    textResponse('新请求已读取后来保存的偏好，没有生成。'),
+  ], { catalog, initial, later })
+  const results = () => f.agent.session.snapshotEvents().filter(event => event.type === 'tool/result').map((event) => {
+    const content = event.data.message.content[0]
+    if (content?.type !== 'text') throw new Error('Missing model-visible native result')
+    return mediaV2Object(JSON.parse(content.text))
+  })
+  for (const entry of results().slice(0, 3)) expect(entry.chat_preferences).toEqual({ state: 'selected', ...initial })
+  const details = results()[1]
+  expect(details?.models).toEqual([catalog.models[0]])
+  expect(results()[2]?.models).toEqual([catalog.models[1]])
+  expect(f.quotations).toHaveLength(1)
+  expect(f.quotations[0]).toMatchObject({ intent: 'reference', parameters, assets })
+  expect(results()[3]).toMatchObject({ status: 'quoted', quote: { parameters, assets, retail_cny: '0.25', credits: 250 } })
+  expect((await f.store.read(f.scope)).image).toEqual(later.image)
+  const second = await f.admit('native-second-rpc', '按我现在的创作偏好再查看参数，不上传或生成。')
+  f.agent.followup(second)
+  await f.agent.whenIdle()
+  expect(results().at(-1)?.chat_preferences).toEqual({ state: 'selected', ...later })
+  const captured = f.agent.session.snapshotEvents().filter(event => event.type === 'media/request-selection')
+  expect(captured.map(event => event.data)).toMatchObject([
+    { schema_version: 2, requestId: 'native-first-rpc', image: initial.image, video: initial.video },
+    { schema_version: 2, requestId: 'native-second-rpc', image: later.image, video: later.video },
+  ])
+  expect(f.calls.filter(call => call.method === 'POST')).toEqual([{ path: '/v1/media-v2/quotes', method: 'POST' }])
+  expect(f.calls.some(call => /generations|\/tasks|\/assets/u.test(call.path))).toBe(false)
+  expect(f.adapter.requests[0]?.tools?.some(tool => tool.name === 'generate_image' || tool.name === 'generate_video')).toBe(false)
 })

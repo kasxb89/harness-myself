@@ -168,6 +168,7 @@ export class MediaV2Client {
   private async json(account: MediaV2Account, path: string, method: 'GET' | 'POST', body: unknown, signal: AbortSignal, reconfirmPrice = false): Promise<unknown> {
     const response = await account.fetch(`/v1/media-v2${path}`, { method, headers: { accept: 'application/json',
       'X-Yunshu-Media-Batch-Version': '1',
+      ...method === 'GET' && path === '/models' ? { 'X-Yunshu-Media-Pricing-Version': '2' } : {},
       ...reconfirmPrice && method === 'POST' && path === '/quotes' ? { 'X-Yunshu-Media-Requote': '1' } : {},
       ...method === 'GET' ? {} : { 'content-type': 'application/json' } },
     ...method === 'GET' ? {} : { body: JSON.stringify(body) }, signal: AbortSignal.any([signal, AbortSignal.timeout(this.options.timeoutMs)]) })

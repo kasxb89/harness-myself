@@ -184,8 +184,11 @@ it('uses the authenticated native controls for a promoted model without submitti
   await f.human('按偏好生成一段视频')
   const listed = await f.call('list_video_models', {})
   expect(listed.models).toEqual(expect.arrayContaining([expect.objectContaining({ id: video,
-    execution: 'media-v2', durations: [30], resolutions: ['1080p'], ratios: ['16:9'],
+    execution: 'media-v2', native_intents: ['text'],
     read_details: { tool: 'list_media_models_v2', model: video } })]))
+  const detailed = await f.call('list_media_models_v2', { model: video })
+  expect(detailed).toMatchObject({ status: 'listed', details_included: true,
+    models: [{ id: video, parameters_schema: native.parameters_schema, asset_fields: native.asset_fields }] })
   expect(listed).toMatchObject({ default_model_id: video, default_available: true,
     selected_parameters: { seconds: 10 }, default_error_code: 'MEDIA_PARAMETERS_INVALID' })
   expect(nativeReads).toBeGreaterThan(0)
@@ -227,9 +230,16 @@ it('carries the actual Go legacy/native catalog pair through the production chat
   const listed = await f.call('list_video_models', {})
   const models: readonly unknown[] = Array.isArray(listed.models) ? listed.models : []
   const current = models.find(model => model !== null && typeof model === 'object' && 'id' in model && model.id === pair.model)
-  expect(current).toMatchObject({ execution: 'media-v2', read_details: { tool: 'list_media_models_v2', model: pair.model } })
+  expect(current).toMatchObject({ execution: 'media-v2', native_intents: ['text'],
+    read_details: { tool: 'list_media_models_v2', model: pair.model } })
   expect(current).not.toHaveProperty('specifications')
-  expect(z.object({ durations: z.array(z.number()) }).parse(current).durations).toContain(30)
+  expect(current).not.toHaveProperty('durations')
+  const original = z.object({ data: z.object({ models: z.array(z.object({ id: z.string(), parameters_schema: z.unknown() })) }) })
+    .parse(pair.responses.native_qualified).data.models.find(model => model.id === pair.model)
+  expect(original).toBeDefined()
+  const detailed = await f.call('list_media_models_v2', { model: pair.model })
+  expect(detailed).toMatchObject({ status: 'listed', details_included: true,
+    models: [{ id: pair.model, parameters_schema: original?.parameters_schema }] })
   const refused = await f.call('generate_video', { model: pair.model, prompt: 'Synthetic clouds', duration_seconds: 30 })
   expect(refused).toMatchObject({ status: 'failed', code: 'NATIVE_MEDIA_REQUIRED' })
   expect(reads).toContain('/harness/v1/media-v2/models')
@@ -256,15 +266,26 @@ it('lists an authenticated native-only model without requiring an unrelated lega
   })
   await f.human('查看可用的原生视频型号')
   const listed = await f.call('list_video_models', {})
-  const videos = z.array(z.object({ id: z.string(), execution: z.string(), durations: z.array(z.number()) })).parse(listed.models)
+  const videos = z.array(z.object({ id: z.string(), execution: z.string(), native_intents: z.array(z.string()),
+    read_details: z.object({ tool: z.literal('list_media_models_v2'), model: z.string() }) })).parse(listed.models)
   expect(videos).toHaveLength(1)
-  expect(videos[0]).toMatchObject({ id: pair.model, execution: 'media-v2' })
-  expect(videos[0]?.durations).toContain(30)
+  expect(videos[0]).toMatchObject({ id: pair.model, execution: 'media-v2', native_intents: ['text'],
+    read_details: { tool: 'list_media_models_v2', model: pair.model } })
+  const original = z.object({ data: z.object({ models: z.array(z.object({ id: z.string(), parameters_schema: z.unknown() })) }) })
+    .parse(pair.responses.native_qualified).data.models.find(model => model.id === pair.model)
+  expect(original).toBeDefined()
+  expect(await f.call('list_media_models_v2', { model: pair.model })).toMatchObject({ status: 'listed', details_included: true,
+    models: [{ id: pair.model, parameters_schema: original?.parameters_schema }] })
   const images = await f.call('list_image_models', {})
-  expect(images.models).toEqual([expect.objectContaining({ id: image.id, execution: 'media-v2', sizes: ['1:1'] })])
+  expect(images.models).toEqual([expect.objectContaining({ id: image.id, execution: 'media-v2', native_intents: ['text'],
+    read_details: { tool: 'list_media_models_v2', model: image.id } })])
+  expect(await f.call('list_media_models_v2', { model: image.id })).toMatchObject({ status: 'listed', details_included: true,
+    models: [{ id: image.id, parameters_schema: image.parameters_schema, asset_fields: image.asset_fields }] })
   for (const value of [...videos, ...z.array(z.record(z.string(), z.unknown())).parse(images.models)]) {
     expect(value).not.toHaveProperty('specifications')
     expect(value).not.toHaveProperty('edit_specifications')
+    expect(value).not.toHaveProperty('durations')
+    expect(value).not.toHaveProperty('sizes')
   }
   expect(f.posts).toEqual([])
 })

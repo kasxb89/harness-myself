@@ -7,14 +7,13 @@ import { z } from 'zod'
 import { CreativeError } from './creative-store.ts'
 import type { ImageParams, MediaSpecification, ModelCapability, VideoParams } from './media.ts'
 import { canonicalMediaSpecification, imageSpecifications, resolveMediaSpecification } from './media-request-specification.ts'
-import { validateMediaPreference, type MediaPreferencesStore } from './media-preferences.ts'
-import type { MediaRequestSelection } from './media-preferences-types.ts'
+import { mediaPreferenceSelectionSchema, validateMediaPreference, type MediaPreferencesStore } from './media-preferences.ts'
+import type { MediaPreferenceSelection, MediaRequestSelection } from './media-preferences-types.ts'
 import { humanVideoDurationSeconds, videoGenerationIntentOf } from './video-generation-intent.ts'
 
-const selection = z.object({ model: z.string().min(1),
-  parameters: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) }).strict()
+const selection = mediaPreferenceSelectionSchema
 const snapshotSchema: z.ZodType<MediaRequestSelection> = z.intersection(
-  z.object({ schema_version: z.literal(1), requestId: z.string().min(1) }),
+  z.object({ schema_version: z.union([z.literal(1), z.literal(2)]), requestId: z.string().min(1) }),
   z.discriminatedUnion('state', [z.object({ state: z.literal('selected'), scope: z.string(), revision: z.string(),
     image: selection.nullable(), video: selection.nullable() }),
   z.object({ state: z.literal('unavailable'), code: z.enum(['MEDIA_PREFERENCES_UNAVAILABLE', 'ACCOUNT_CHANGED', 'MEDIA_PREFERENCES_CONFLICT']) })]))
@@ -36,7 +35,7 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
 
 /** Required execution metadata is read only through the registered incremental projection. */
 export const mediaRequestSelectionProjection: ProjectionDefinition<'mediaRequestSelections', RequestSelectionState> = {
-  key: 'mediaRequestSelections', stateVersion: 1, stateSchema, init: () => ({ selections: {}, humans: [] }),
+  key: 'mediaRequestSelections', stateVersion: 2, stateSchema, init: () => ({ selections: {}, humans: [] }),
   apply(state, event) {
     if (event.type === 'media/request-selection') return { ...state, selections: { ...state.selections,
       [event.data.requestId]: event.data } }
@@ -86,7 +85,8 @@ export function registerMediaRequestSelection(
           else if (hint?.success === true && hint.data.revision !== preferences.revision) captured = { schema_version: 1,
             requestId: admission.requestId, state: 'unavailable', code: 'MEDIA_PREFERENCES_CONFLICT' }
           else if (preferences.image !== null || preferences.video !== null || hint?.success === true) captured = {
-            schema_version: 1, requestId: admission.requestId, state: 'selected', scope: preferences.scope,
+            schema_version: preferences.image?.native === undefined && preferences.video?.native === undefined ? 1 : 2,
+            requestId: admission.requestId, state: 'selected', scope: preferences.scope,
             revision: preferences.revision, image: preferences.image, video: preferences.video }
         }
       } catch (_unavailablePrivatePreferences: unknown) {
@@ -253,6 +253,7 @@ export interface MediaRequestModelChoice {
   readonly model: string
   readonly parameters: Readonly<Record<string, string | number | boolean>>
   readonly source: 'human' | 'personal'
+  readonly native?: MediaPreferenceSelection['native']
 }
 
 function modelChoiceOf(inputs: RequestChoiceInputs, kind: 'image' | 'video', scope: string): MediaRequestModelChoice | undefined {
@@ -266,7 +267,8 @@ function modelChoiceOf(inputs: RequestChoiceInputs, kind: 'image' | 'video', sco
   const model = explicitModel ?? preference?.model
   if (model === undefined) return undefined
   return { model, parameters: { ...preference?.model === model ? preference.parameters : {}, ...parameters },
-    source: explicitModel === undefined ? 'personal' : 'human' }
+    source: explicitModel === undefined ? 'personal' : 'human',
+    ...preference?.model === model && preference.native !== undefined ? { native: preference.native } : {} }
 }
 
 /**
@@ -331,6 +333,10 @@ export function resolveMediaRequestSelection<T extends Readonly<Record<string, u
   const { snapshot, human, revision, explicitModel } = inputs
   const choice = modelChoiceOf(inputs, kind, scope)
   const selectedCapability = models.find(model => model.kind === kind && model.id === (choice?.model ?? namedArgs.model))
+  if (choice?.native !== undefined || selectedCapability?.execution === 'media-v2') {
+    throw new CreativeError('NATIVE_MEDIA_REQUIRED', 409,
+      '所选型号使用原生媒体工具；请读取同一型号的完整参数后报价，原偏好和素材已保留，尚未提交生成。')
+  }
   const specifications = selectedCapability === undefined ? undefined : kind === 'image'
     ? imageSpecifications(selectedCapability.params as ImageParams, context?.imageEditing === true)
     : (selectedCapability.params as VideoParams).specifications

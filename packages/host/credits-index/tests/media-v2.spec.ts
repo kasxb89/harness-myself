@@ -20,6 +20,27 @@ const quote = { ...request, quote_id: 'quote-1', request_sha256: 'a'.repeat(64),
 const directories: string[] = []
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
 
+it('opts into typed pricing on the existing catalog GET without another read or a changed quote body', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'media-v2-pricing-v2-')); directories.push(directory)
+  const calls: { path: string; method: string; pricing: string | null }[] = []
+  const client = new MediaV2Client({ baseUrl: 'https://synthetic.invalid', directory, timeoutMs: 1000, creditsPerYuan: 1000 })
+  const account: MediaV2Account = { owner: 'pricing-v2-synthetic', fetch: async (path, init) => {
+    calls.push({ path, method: init.method ?? 'GET', pricing: new Headers(init.headers).get('X-Yunshu-Media-Pricing-Version') })
+    if (path === '/v1/media-v2/models') return Response.json({ success: true, data: { models: [], capabilities: {
+      media_generation_v2: true, quote_required: true, durable_operation_receipt: true, all_artifacts: true,
+      specification_pricing_v2: true, pricing_units_v2: ['per_image', 'per_call', 'per_video', 'per_second'],
+    } } })
+    expect(path).toBe('/v1/media-v2/quotes')
+    if (typeof init.body !== 'string') throw new Error('Expected one original JSON quote body')
+    expect(JSON.parse(init.body)).toEqual(request)
+    return Response.json({ success: true, data: quote })
+  } }
+  expect((await client.catalog(account, new AbortController().signal)).capabilities.specification_pricing_v2).toBe(true)
+  await client.quote(account, request, new AbortController().signal)
+  expect(calls).toEqual([{ path: '/v1/media-v2/models', method: 'GET', pricing: '2' },
+    { path: '/v1/media-v2/quotes', method: 'POST', pricing: null }])
+})
+
 describe('explicit same-operation price reconfirmation', () => {
   async function fixture(capability = true) {
     const directory = await mkdtemp(join(tmpdir(), 'media-v2-price-')); directories.push(directory)

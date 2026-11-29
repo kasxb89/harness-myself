@@ -47,6 +47,8 @@ export interface MediaV2Catalog {
     all_artifacts: true
     same_operation_configuration_requote?: boolean
     exact_specification_pricing_v1?: boolean
+    specification_pricing_v2?: boolean
+    pricing_units_v2?: readonly string[]
     explicit_requote_v1?: boolean
     material_conditions_v1?: boolean
     parameter_conditions_v1?: boolean
@@ -158,12 +160,13 @@ export class MediaV2ProtocolError extends Error {
 export interface MediaV2SpecificationPriceRow {
   id: string
   parameters: Readonly<Record<string, string | number | boolean>>
-  billing_unit: 'per_video' | 'per_second'
+  billing_unit: 'per_image' | 'per_call' | 'per_video' | 'per_second'
   quantity: number
   unit_price_cny: string
   total_cny: string
   quote_required: true
   policy_revision: string
+  material_quantities?: Readonly<Partial<Record<'image_count' | 'video_count' | 'audio_count' | 'video_seconds' | 'audio_seconds', number>>>
 }
 /** Valid current exact-price metadata, without procurement or private quote evidence. */
 export interface MediaV2SpecificationPricing {
@@ -244,9 +247,11 @@ function assets(value: unknown): Record<string, readonly string[]> {
 /**
  * Read known exact-price metadata without making unknown or malformed metadata disable unrelated models.
  * @param pricing - A single model's preserved public pricing object.
+ * @param kind - Optional owning model kind; supplied callers reject units from another modality.
  * @returns Absent legacy metadata, null for unsupported data, or strict indicative fields; never an executable quote.
  */
-export function readMediaV2SpecificationPricing(pricing: MediaV2Model['pricing']): MediaV2SpecificationPricing | null | undefined {
+export function readMediaV2SpecificationPricing(pricing: MediaV2Model['pricing'], kind?: MediaV2Kind):
+MediaV2SpecificationPricing | null | undefined {
   if (pricing.currency === undefined && pricing.policy_revision === undefined && pricing.specification_rows === undefined) return undefined
   try {
     if (pricing.currency !== 'CNY') invalid()
@@ -259,7 +264,7 @@ export function readMediaV2SpecificationPricing(pricing: MediaV2Model['pricing']
     const rows = pricing.specification_rows === undefined ? undefined
       : array(pricing.specification_rows, (value): MediaV2SpecificationPriceRow => {
         const row = mediaV2Object(value), parameters = mediaV2Object(row.parameters)
-        const allowed = ['id', 'parameters', 'billing_unit', 'quantity', 'unit_price_cny', 'total_cny', 'quote_required', 'policy_revision']
+        const allowed = ['id', 'parameters', 'billing_unit', 'quantity', 'unit_price_cny', 'total_cny', 'quote_required', 'policy_revision', 'material_quantities']
         if (Object.keys(row).some(key => !allowed.includes(key)) || Object.keys(parameters).length > 100
           || row.quote_required !== true || row.policy_revision !== revision) invalid()
         const values: Record<string, string | number | boolean> = {}
@@ -270,10 +275,25 @@ export function readMediaV2SpecificationPricing(pricing: MediaV2Model['pricing']
           else if (typeof value === 'number' && Number.isFinite(value) || typeof value === 'boolean') values[name] = value
           else invalid()
         }
-        const unit = oneOf(row.billing_unit, ['per_video', 'per_second']), quantity = number(row.quantity, Number.MIN_VALUE)
-        if (unit === 'per_video' && quantity !== 1) invalid()
-        return { id: sha(row.id), parameters: values, billing_unit: unit, quantity,
-          unit_price_cny: decimal(row.unit_price_cny), total_cny: decimal(row.total_cny), quote_required: true, policy_revision: revision }
+        const unit = oneOf(row.billing_unit, ['per_image', 'per_call', 'per_video', 'per_second'])
+        const quantity = number(row.quantity, Number.MIN_VALUE)
+        if (unit === 'per_call' && quantity !== 1
+          || (unit === 'per_image' || unit === 'per_video') && !Number.isSafeInteger(quantity)
+          || kind !== undefined && (unit === 'per_image' ? kind !== 'image'
+            : unit === 'per_video' || unit === 'per_second' ? kind !== 'video' : kind !== 'image' && kind !== 'video')) invalid()
+        const id = text(row.id, 64)
+        if (!/^[\p{L}\p{Nd}_-]+$/u.test(id) || new TextEncoder().encode(id).length > 64) invalid()
+        const materials: Record<string, number> = {}
+        if (row.material_quantities !== undefined) for (const [name, value] of Object.entries(mediaV2Object(row.material_quantities))) {
+          const counted = ['image_count', 'video_count', 'audio_count'].includes(name)
+          if (!counted && !['video_seconds', 'audio_seconds'].includes(name)) invalid()
+          const amount = number(value, 0, counted)
+          if (amount > (counted ? 128 : 3600)) invalid()
+          materials[name] = amount
+        }
+        return { id, parameters: values, billing_unit: unit, quantity,
+          unit_price_cny: decimal(row.unit_price_cny), total_cny: decimal(row.total_cny), quote_required: true, policy_revision: revision,
+          ...row.material_quantities === undefined ? {} : { material_quantities: materials } }
       }, 128)
     if (rows !== undefined && new Set(rows.map(row => row.id)).size !== rows.length) invalid()
     return { currency: 'CNY', policy_revision: revision, ...rows === undefined ? {} : { specification_rows: rows } }
@@ -456,12 +476,16 @@ export function parseMediaV2Catalog(value: unknown): MediaV2Catalog {
     return result
   })
   if (new Set(models.map(model => model.id)).size !== models.length) invalid()
+  const pricingUnits = caps.pricing_units_v2 === undefined ? undefined : array(caps.pricing_units_v2, item => text(item), 32)
+  if (pricingUnits !== undefined && new Set(pricingUnits).size !== pricingUnits.length) invalid()
   return { capabilities: {
     media_generation_v2: true, quote_required: true, durable_operation_receipt: true, all_artifacts: true,
     ...caps.same_operation_configuration_requote === undefined ? {}
       : { same_operation_configuration_requote: bool(caps.same_operation_configuration_requote) },
     ...caps.exact_specification_pricing_v1 === undefined ? {}
       : { exact_specification_pricing_v1: bool(caps.exact_specification_pricing_v1) },
+    ...caps.specification_pricing_v2 === undefined ? {} : { specification_pricing_v2: bool(caps.specification_pricing_v2) },
+    ...pricingUnits === undefined ? {} : { pricing_units_v2: pricingUnits },
     ...caps.explicit_requote_v1 === undefined ? {} : { explicit_requote_v1: bool(caps.explicit_requote_v1) },
     ...caps.material_conditions_v1 === undefined ? {} : { material_conditions_v1: bool(caps.material_conditions_v1) },
     ...caps.parameter_conditions_v1 === undefined ? {} : { parameter_conditions_v1: bool(caps.parameter_conditions_v1) },

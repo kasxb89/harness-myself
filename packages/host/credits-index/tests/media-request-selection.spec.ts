@@ -11,6 +11,8 @@ import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineContentToolFixture, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
+import { projectNativeMediaDirectory } from '../src/media-native-preferences.ts'
+import type { MediaV2Model } from '../src/media-v2-protocol.ts'
 import { MediaPreferencesStore, mediaPreferencesScope } from '../src/media-preferences.ts'
 import { CreativeError } from '../src/creative-store.ts'
 import { registerMediaRequestSelection, resolveMediaRequestSelection, needsMediaRequestSelectionCatalog, mediaRequestModelChoiceOf,
@@ -48,7 +50,7 @@ async function fixture() {
   }
   let previous = await store.read(scope)
   const save = async (image: MediaPreferenceSelection | null, video: MediaPreferenceSelection | null) => {
-    previous = await store.save(scope, owner ?? '', { schema_version: 1, expected_account_owner: owner,
+    previous = await store.save(scope, owner ?? '', { schema_version: 2, expected_account_owner: owner,
       expected_revision: previous.revision, image, video }, preferenceModels, async () => {})
     return previous
   }
@@ -318,7 +320,7 @@ describe('per-RPC personal media snapshots through native and nested execution',
     f.session.append('user/message', await f.admit('new-explicit', '用image-a生成图片'), { surfaceOp: 'append' })
     await f.execute('image')
     expect(f.selections).toEqual([{ model: 'image-a' }])
-    await writeFile(join(f.directory, `${f.scope}.json`), '{bad')
+    await writeFile(join(f.directory, `${f.scope}.v2.json`), '{bad')
     const plain = await f.admit('plain', '今天你好')
     expect(plain.content).toBeDefined()
     f.session.append('user/message', plain, { surfaceOp: 'append' })
@@ -525,7 +527,7 @@ describe('per-RPC personal media snapshots through native and nested execution',
     f.setModels(live)
     // The production directory validates these declarations before the private-file fixture is captured.
     const initial = await f.store.read(f.scope)
-    await f.store.save(f.scope, 'a'.repeat(64), { schema_version: 1, expected_account_owner: 'a'.repeat(64),
+    await f.store.save(f.scope, 'a'.repeat(64), { schema_version: 2, expected_account_owner: 'a'.repeat(64),
       expected_revision: initial.revision, image: { model: 'image-b', parameters: { background: 'opaque' } },
       video: { model: 'video-b', parameters: { mode: 'text-to-video', seconds: 10 } } }, live, async () => {})
     f.setCallerFields({ mode: 'image-to-video', reference_images: ['fixture-reference'] })
@@ -631,4 +633,35 @@ describe('per-RPC personal media snapshots through native and nested execution',
     expect(canonicalMediaRequestParameters({ ...h3, id: 'ycapi-minimax-h3' }, { resolution: '768K' }))
       .toEqual({ resolution: '768K' })
   })
+})
+
+
+it('freezes complete native parameters for the original human request and refuses a legacy execution', async () => {
+  const f = await fixture()
+  const model: MediaV2Model = { id: 'native-reference-only', display_name: 'Reference only', kind: 'image', enabled: true, model_version: 'v1',
+    parameters_schema: { type: 'object', properties: { voices: { type: 'array', items: { type: 'string' } }, count: { type: 'integer', minimum: 1, maximum: 4 } } },
+    asset_fields: [], intents: [{ id: 'reference', label: 'Reference', requires_assets: true }],
+    pricing: { display: '', credits_per_yuan: 1000, quote_required: true } }
+  const capability = projectNativeMediaDirectory(model)
+  if (capability === undefined) throw new Error('Native directory model is missing')
+  f.setModels([capability])
+  const before = await f.store.read(f.scope)
+  const selection: MediaPreferenceSelection = { model: model.id, parameters: {}, native: { schema_version: 1,
+    model_version: 'v1', intent: 'reference', parameters: { voices: ['second', 'first'], count: 3 } } }
+  await f.store.save(f.scope, 'a'.repeat(64), { schema_version: 2, expected_account_owner: 'a'.repeat(64),
+    expected_revision: before.revision, image: selection, video: null }, [capability], async () => {})
+  const human = await f.admit('native-original')
+  const state = f.ctx.sessionProjections.stateOf(f.session, 'mediaRequestSelections')
+  expect(state?.selections['native-original']).toMatchObject({ schema_version: 2, state: 'selected', image: selection })
+  f.session.append('user/message', human, { surfaceOp: 'append' })
+  const result = await f.execute('image')
+  expect(result.isError).toBe(true)
+  expect(f.failures.at(-1)?.code).toBe('NATIVE_MEDIA_REQUIRED')
+  expect(f.selections).toEqual([])
+  expect(f.choices.at(-1)?.native).toEqual(selection.native)
+  const stored = await f.store.read(f.scope)
+  await f.store.save(f.scope, 'a'.repeat(64), { schema_version: 2, expected_account_owner: 'a'.repeat(64),
+    expected_revision: stored.revision, image: null, video: null }, [capability], async () => {})
+  expect(f.ctx.sessionProjections.stateOf(f.session, 'mediaRequestSelections')?.selections['native-original'])
+    .toMatchObject({ schema_version: 2, image: selection })
 })

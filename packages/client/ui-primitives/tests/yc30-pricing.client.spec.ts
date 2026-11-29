@@ -45,7 +45,7 @@ it.each([
   { specification_rows: [{ ...row, total_cny: '1e3' }] },
   { specification_rows: [{ ...row, total_cny: '9'.repeat(65) }] },
   { specification_rows: [{ ...row, quantity: 0 }] },
-  { specification_rows: [{ ...row, quantity: 30 }] },
+  { specification_rows: [{ ...row, quantity: 0.5 }] },
   { specification_rows: [{ ...row, parameters: { prompt: 'private text' } }] },
   { specification_rows: [{ ...row, parameters: { duration: null } }] },
   { specification_rows: [{ ...row, parameters: { duration: ['30'] } }] },

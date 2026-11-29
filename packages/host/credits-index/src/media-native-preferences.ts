@@ -3,6 +3,7 @@ import type { ImageParams, MediaSpecification, ModelCapability, VideoParams } fr
 import { readMediaV2SpecificationPricing, type MediaV2Model, type MediaV2SpecificationPriceRow } from './media-v2-protocol.ts'
 import type { MediaPreferencePricing } from './media-preference-pricing-types.ts'
 import { mediaPreferencePoints, mediaPreferencePrices } from './media-preference-pricing.ts'
+import { validateMediaPreference } from './media-preferences.ts'
 
 const maximumSpecifications = 8192
 const object = (value: unknown): Record<string, unknown> | undefined =>
@@ -360,6 +361,58 @@ export function projectNativeMediaPreferences(model: MediaV2Model): ModelCapabil
 }
 
 /**
+ * Keep every admitted native identity discoverable without granting a legacy request shape.
+ * @param model - Full account-authorized native metadata.
+ * @returns A safe directory entry, including reference-only and processing models.
+ */
+export function projectNativeMediaDirectory(model: MediaV2Model): ModelCapability | undefined {
+  if (!model.enabled || model.kind !== 'image' && model.kind !== 'video') return undefined
+  const scalar = projectNativeMediaPreferences(model)
+  if (scalar !== undefined) return { ...scalar, native: model }
+  const params: ImageParams | VideoParams = model.kind === 'image'
+    ? { sizes: [], qualities: [], maxCount: 1, maxEdits: 0, strictReferences: true,
+      backgrounds: [], formats: [], moderations: [], seed: false }
+    : { durations: [], minDuration: 0, maxDuration: 0, resolutions: [], ratios: [], modes: [], strictReferences: true,
+      maxFrameImages: 0, maxReferenceImages: 0, maxReferenceVideos: 0, maxReferenceAudios: 0,
+      frameSlots: 0, mixFramesAndReferences: false, audio: false, audioOutput: 'unknown', audioToggle: false,
+      watermark: false, seed: false }
+  return { id: model.id, displayName: model.display_name, kind: model.kind, nativeModelVersion: model.model_version,
+    native: model, execution: 'media-v2', route: '', params, groups: [], verified: true,
+    source: 'native:media-generation-v2', notes: ['native-schema-required'] }
+}
+
+function nativeDirectoryPrices(model: MediaV2Model, capability: ModelCapability): MediaPreferencePricing | undefined {
+  if (capability.native?.id !== model.id || capability.native.kind !== model.kind
+    || capability.native.model_version !== model.model_version || model.kind !== 'image' && model.kind !== 'video') return undefined
+  const pricing = readMediaV2SpecificationPricing(model.pricing, model.kind)
+  if (pricing === undefined || pricing === null || pricing.specification_rows === undefined) return undefined
+  const units = { per_image: 'points/image', per_call: 'points/call', per_video: 'points/video', per_second: 'points/second' } as const
+  const first = pricing.specification_rows[0]
+  if (first === undefined) return undefined
+  const unit = units[first.billing_unit], rate = String(model.pricing.credits_per_yuan)
+  const base = { schema_version: 1 as const, basis: 'default' as const, source: 'public-retail' as const,
+    unit, credits_per_yuan: rate }
+  if (pricing.specification_rows.some(row => row.billing_unit !== first.billing_unit)) {
+    return { ...base, status: 'unavailable', coverage: 'none', rows: [] }
+  }
+  const rows = pricing.specification_rows.flatMap((row) => {
+    try {
+      validateMediaPreference(model.kind === 'image' ? 'image' : 'video', { model: model.id, parameters: {},
+        native: { schema_version: 1, model_version: model.model_version, parameters: row.parameters } }, [capability])
+    } catch { return [] }
+    // Every row explains a unit. Its complete total and every aggregate quote remain unchanged.
+    const amount = row.billing_unit === 'per_call' ? row.total_cny : row.unit_price_cny
+    const points = mediaPreferencePoints(amount, model.pricing.credits_per_yuan)
+    return points === undefined ? [] : [{ parameters: { ...row.parameters }, points,
+      input: row.material_quantities !== undefined
+        && Object.values(row.material_quantities).some(value => typeof value === 'number' && value > 0)
+        ? 'reference' as const : 'unspecified' as const,
+      .../^0+(?:\.0+)?$/u.test(row.total_cny) && /^0+(?:\.0+)?$/u.test(amount) ? { is_free: true as const } : {} }]
+  })
+  return { ...base, status: rows.length === 0 ? 'unavailable' : 'available', coverage: rows.length === 0 ? 'none' : 'partial', rows }
+}
+
+/**
  * Project optional native price references without changing the preference directory.
  * @param models - Account-admitted full native models and their own conversion rates.
  * @param projected - Independently derived scalar preference capabilities.
@@ -372,8 +425,14 @@ export function nativeMediaPreferencePrices(
   for (const model of models) {
     const capability = projected.find(value => value.id === model.id && value.kind === model.kind
       && value.execution === 'media-v2' && value.nativeModelVersion === model.model_version)
-    if (capability === undefined || model.kind !== 'video') continue
-    const pricing = readMediaV2SpecificationPricing(model.pricing)
+    if (capability === undefined) continue
+    if (capability.native !== undefined) {
+      const price = nativeDirectoryPrices(model, capability)
+      if (price !== undefined) result.set(model.id, price)
+      continue
+    }
+    if (model.kind !== 'video') continue
+    const pricing = readMediaV2SpecificationPricing(model.pricing, model.kind)
     if (pricing === undefined || pricing === null || pricing.specification_rows === undefined) continue
     const selections = pricing.specification_rows.map(row => nativePriceSelection(model, row))
     if (selections.some(value => value === undefined)) continue

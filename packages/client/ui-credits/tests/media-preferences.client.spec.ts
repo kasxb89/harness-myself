@@ -59,3 +59,26 @@ describe('declared specification choices', () => {
     expect(validPreferenceSelection(image, { model: image.id, parameters: { count: 2 } })).toBe(false)
   })
 })
+
+
+describe('complete native preference metadata', () => {
+  it('retains reference-only identities and ordered JSON settings without legacy aliases', () => {
+    const native = { id: 'native-edit', kind: 'image', model_version: 'v-new',
+      parameters_schema: { type: 'object', properties: { voices: { type: 'array' }, size: { type: 'string' }, aspect_ratio: { type: 'string' } } },
+      asset_fields: [{ name: 'images' }], intents: [{ id: 'reference' }] }
+    const current: PreferenceModel = { ...model, id: native.id, kind: 'image', params: {}, native }
+    const choice = { model: native.id, parameters: {}, native: { schema_version: 1 as const,
+      model_version: native.model_version, intent: 'reference' as const, parameters: { voices: ['second', 'first'], size: '2K', aspect_ratio: '16:9' } } }
+    const payload = { ...metadata, image: choice, catalog: { image: [current], video: [] }, defaults: {
+      image: { model: native.id, configured: true, available: true }, video: { model: null, configured: false, available: false } } }
+    expect(decodePreferenceReply(answer(payload), true)).toMatchObject({ ok: true, reply: { preferences: { image: choice },
+      catalog: { image: [{ native }] } } })
+    expect(validPreferenceSelection(current, choice)).toBe(true)
+    expect(validPreferenceSelection(current, { ...choice, parameters: { size: 'legacy' } })).toBe(false)
+    expect(validPreferenceSelection(current, { ...choice, native: { ...choice.native, parameters: { images: ['private'] } } })).toBe(false)
+    expect(validPreferenceSelection(current, { ...choice, native: { ...choice.native, parameters: { prompt: 'private' } } })).toBe(false)
+    expect(validPreferenceSelection(current, { ...choice, native: { ...choice.native, model_version: 'old' } })).toBe(true)
+    expect(decodePreferenceReply(answer({ ...metadata, image: { ...choice, native: { ...choice.native,
+      parameters: { voices: Array.from({ length: 129 }, () => 'x') } } } })).ok).toBe(false)
+  })
+})

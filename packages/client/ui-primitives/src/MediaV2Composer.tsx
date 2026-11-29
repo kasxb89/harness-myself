@@ -4,7 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { appPath } from './app-path.ts'
 import { VideoPlayer } from './VideoPlayer.tsx'
 import { mediaV2En, mediaV2Zh, type MediaV2Labels } from './media-v2-locales.ts'
-import { mediaV2AssetLimit, mediaV2Available, mediaV2Choices, mediaV2Defaults, mediaV2Fields, mediaV2FormIssues, type MediaV2SelectedAsset } from './media-v2-form.ts'
+import { mediaV2AssetLimit, mediaV2Available, mediaV2Choices, mediaV2Defaults, mediaV2Fields, mediaV2FormIssues,
+  mediaV2QuantityIssues, mediaV2SchemaIssue, type MediaV2SelectedAsset } from './media-v2-form.ts'
+import { mediaV2SelectionAvailable } from './media-v2-selection-constraints.ts'
 import { isMediaV2Value, mediaV2Data, mediaV2Object, mediaV2QuoteBatchValid, mediaV2TaskComplete, readMediaV2Batch, readMediaV2Quantity,
   readMediaV2SpecificationPricing, parseMediaV2Asset, parseMediaV2Catalog, parseMediaV2Record,
   type MediaV2Kind, type MediaV2Intent, type MediaV2Model, type MediaV2Record, type MediaV2Request, type MediaV2Transport, type MediaV2Value } from './media-v2-types.ts'
@@ -17,6 +19,15 @@ export interface MediaV2ComposerProps {
   readonly language?: 'zh' | 'en'
   readonly onExit: () => void
   readonly transport?: MediaV2Transport
+  /** A controlled static editor; this branch performs no upload, quote, task or catalog I/O. */
+  readonly preferences?: {
+    readonly model: unknown
+    readonly intent?: MediaV2Intent
+    readonly parameters: Readonly<Record<string, MediaV2Value>>
+    readonly disabled: boolean
+    readonly onChange: (parameters: Record<string, MediaV2Value>, intent?: MediaV2Intent) => void
+    readonly onValidity: (valid: boolean) => void
+  }
 }
 interface SavedArtifact { readonly key: string; readonly path: string }
 interface ViewRecord { readonly record: MediaV2Record; readonly saved: readonly SavedArtifact[] }
@@ -86,12 +97,147 @@ function JsonParameter({ label, value, disabled, invalid, onChange, onValidity }
       setValid(true); onValidity(true); onChange(parsed)
     }} /></label>{!valid && <p className={css.error}>{invalid}</p>}</>
 }
+interface ParameterFieldsProps {
+  readonly model: MediaV2Model
+  readonly parameters: Readonly<Record<string, MediaV2Value>>
+  readonly choiceValues: Readonly<Record<string, MediaV2Value>>
+  readonly assets: readonly MediaV2SelectedAsset[]
+  readonly now: number
+  readonly language: 'zh' | 'en'
+  readonly labels: MediaV2Labels
+  readonly locked: boolean
+  readonly nativeVideoBatch: boolean
+  readonly staticOnly?: boolean
+  readonly issues: ReturnType<typeof mediaV2FormIssues>
+  readonly update: (name: string, value: MediaV2Value | undefined) => void
+  readonly onJsonValidity: (name: string, valid: boolean) => void
+}
+function preferenceExcluded(model: MediaV2Model, name: string): boolean {
+  return name === 'prompt' || name === 'negative_prompt' || model.asset_fields.some(field => field.name === name)
+}
+function issueText(reason: ReturnType<typeof mediaV2FormIssues>[number]['reason'], labels: MediaV2Labels): string {
+  return reason === 'intent' ? labels.intentError : reason === 'unknown' ? labels.unknownAsset : labels[reason]
+}
+/** Both creation and preference editing draw the same backend-owned parameter controls. */
+function ParameterFields({ model, parameters, choiceValues, assets, now, language, labels, locked,
+  nativeVideoBatch, staticOnly = false, issues, update, onJsonValidity }: ParameterFieldsProps): ReactNode {
+  const fields = mediaV2Fields(model)
+  const visible = fields.filter(field => !model.asset_fields.some(asset => asset.name === field.name)
+    && (!staticOnly || !preferenceExcluded(model, field.name)))
+  return <><div className={css.fields}>{visible.map((field) => {
+    const value = parameters[field.name], choices = mediaV2Choices(field, choiceValues, model, assets, now)
+    const available = mediaV2Available(field.native.available_when, choiceValues)
+    const quantityMaximum = model.kind === 'video' && field.name === 'count'
+      ? nativeVideoBatch ? readMediaV2Quantity(model.quantity)?.maximum ?? 1 : 1 : undefined
+    const label = fieldName(model, field.name, language, labels), fieldIssues = issues.filter(issue => issue.field === field.name)
+    const multiple = field.schema.type === 'array' || field.native.type === 'multi_enum'
+    return <div key={field.name} className={`${css.field} ${field.name === 'prompt' ? css.wide : ''}`}>
+      {field.schema.type === 'boolean' && choices.length === 0 ? <label className={css.boolean}><input type="checkbox" checked={(staticOnly && value === undefined ? choiceValues[field.name] : value) === true} disabled={locked || !available} onChange={(event) => { update(field.name, event.target.checked) }} />{label}</label>
+        : choices.length > 0 ? multiple ? <fieldset disabled={locked || !available}><legend>{label}</legend><div className={css.choices}>{choices.map(choice => <label key={`${typeof choice.value}:${String(choice.value)}`}><input type="checkbox" checked={Array.isArray(value) && value.includes(choice.value)} disabled={!choice.available} onChange={(event) => {
+          const selected = Array.isArray(value) ? value.filter(isMediaV2Value) : []
+          update(field.name, event.target.checked ? [...selected, choice.value] : selected.filter(item => item !== choice.value))
+        }} />{choice.label}</label>)}</div></fieldset>
+          : <label>{label}<select value={typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : ''} disabled={locked || !available} onChange={(event) => { update(field.name, event.target.value === '' ? undefined : choices.find(choice => String(choice.value) === event.target.value)?.value) }}><option value="">{labels.empty}</option>{choices.map(choice => <option key={`${typeof choice.value}:${String(choice.value)}`} value={String(choice.value)} disabled={!choice.available || quantityMaximum !== undefined && typeof choice.value === 'number' && choice.value > quantityMaximum}>{choice.label}</option>)}</select></label>
+          : field.schema.type === 'object' || field.schema.type === 'array' || field.schema.properties !== undefined ? <JsonParameter label={label} value={value} disabled={locked || !available} invalid={labels.invalidJson}
+            onChange={(next) => { update(field.name, next) }} onValidity={(valid) => {
+              onJsonValidity(field.name, valid)
+            }} />
+            : field.name === 'prompt' || field.native.ui_widget === 'textarea' ? <label>{label}<textarea value={typeof value === 'string' ? value : ''} rows={4} disabled={locked || !available} onChange={(event) => { update(field.name, event.target.value) }} /></label>
+              : <label>{label}<input type={field.schema.type === 'number' || field.schema.type === 'integer' ? 'number' : 'text'} value={typeof value === 'number' || typeof value === 'string' ? value : ''}
+                min={typeof field.schema.minimum === 'number' ? field.schema.minimum : undefined} max={quantityMaximum === undefined ? typeof field.schema.maximum === 'number' ? field.schema.maximum : undefined : Math.min(typeof field.schema.maximum === 'number' ? field.schema.maximum : quantityMaximum, quantityMaximum)} step={field.schema.type === 'integer' ? 1 : 'any'}
+                disabled={locked || !available} onChange={(event) => { update(field.name, event.target.value === '' ? undefined : field.schema.type === 'integer' || field.schema.type === 'number' ? Number(event.target.value) : event.target.value) }} /></label>}
+      {typeof field.schema.description === 'string' && <p className={css.hint}>{field.schema.description}</p>}
+      {fieldIssues.map((issue, index) => <p key={index} className={css.error}>{issueText(issue.reason, labels)}</p>)}
+      {value !== undefined && (staticOnly || !available || fieldIssues.length > 0) && <button type="button" disabled={locked} onClick={() => { update(field.name, undefined) }}>{labels.clear}</button>}
+    </div>
+  })}</div>
+  {Object.keys(parameters).filter(name => (!staticOnly || !preferenceExcluded(model, name)) && (!fields.some(field => field.name === name) || model.asset_fields.some(field => field.name === name))).map(name => <div key={name} className={css.field}><span>{name}</span><p className={css.error}>{labels.unavailable}</p><button type="button" disabled={locked} onClick={() => { update(name, undefined) }}>{labels.clear}</button></div>)}</>
+}
+
+function preferenceModel(value: unknown, kind: MediaV2Kind): MediaV2Model | null {
+  try {
+    const row = mediaV2Object(value), pricing = mediaV2Object(row?.pricing)
+    const model = parseMediaV2Catalog({ models: [value], credits_per_yuan: pricing?.credits_per_yuan }).models[0]
+    return model?.kind === kind && model.enabled ? model : null
+  } catch (_invalidPreferenceModel: unknown) { return null }
+}
+
+/** Static choices can be completed with generation-time prompts and materials; unknown rules still block saving. */
+function preferenceIssues(
+  model: MediaV2Model, intent: MediaV2Intent | undefined,
+  parameters: Readonly<Record<string, MediaV2Value>>, effective: Readonly<Record<string, MediaV2Value>>,
+): ReturnType<typeof mediaV2FormIssues> {
+  const fields = mediaV2Fields(model), quantityIssues = mediaV2QuantityIssues(model, effective, true)
+  const issues = mediaV2FormIssues(model, intent ?? 'text', effective, [], 0, true).filter((issue) => {
+    if (issue.reason === 'unsupported') return true
+    if (issue.field === 'parameters') return issue.reason === 'parameterCondition' && !mediaV2SelectionAvailable(model, effective, [], 0)
+    if (issue.field === 'intent') return intent !== undefined && !model.intents.some(choice => choice.id === intent)
+    if (issue.reason === 'limit') {
+      const field = fields.find(field => field.name === issue.field), value = effective[issue.field]
+      return Object.hasOwn(parameters, issue.field) && (field !== undefined && value !== undefined
+        && mediaV2SchemaIssue(field.schema, value) === 'limit'
+        || quantityIssues.some(item => item.field === issue.field && item.reason === 'limit'))
+    }
+    return Object.hasOwn(parameters, issue.field) && !preferenceExcluded(model, issue.field)
+      && issue.reason !== 'required' && (issue.reason !== 'intent' || intent !== undefined)
+  })
+  return [...issues, ...Object.keys(parameters).filter(name => preferenceExcluded(model, name))
+    .map(field => ({ field, reason: 'unavailable' as const }))]
+}
+
+function MediaPreferenceFields({ kind, language = 'zh', preferences }: Pick<MediaV2ComposerProps, 'kind' | 'language'>
+  & { readonly preferences: NonNullable<MediaV2ComposerProps['preferences']> }): ReactNode {
+  const labels = language === 'en' ? mediaV2En : mediaV2Zh
+  const model = useMemo(() => preferenceModel(preferences.model, kind), [preferences.model, kind])
+  const [invalidJson, setInvalidJson] = useState<Readonly<Record<string, boolean>>>({})
+  const effective = useMemo(() => model === null ? preferences.parameters : {
+    ...Object.fromEntries(Object.entries(mediaV2Defaults(model)).filter(([name]) => !preferenceExcluded(model, name))),
+    ...preferences.parameters,
+  }, [model, preferences.parameters])
+  const issues = useMemo(() => model === null ? [] : [...preferenceIssues(model, preferences.intent, preferences.parameters, effective),
+    ...Object.keys(invalidJson).filter(name => invalidJson[name]).map(field => ({ field, reason: 'invalid' as const }))],
+  [model, preferences.intent, preferences.parameters, effective, invalidJson])
+  const valid = model !== null && issues.length === 0
+  useEffect(() => { preferences.onValidity(valid) }, [preferences.onValidity, valid])
+  useEffect(() => { setInvalidJson({}) }, [model?.id, model?.model_version])
+  if (model === null) return <p className={css.error} role="alert">{labels.unsupported}</p>
+  const update = (name: string, value: MediaV2Value | undefined): void => {
+    if (preferences.disabled) return
+    const next = value === undefined ? Object.fromEntries(Object.entries(preferences.parameters).filter(([key]) => key !== name))
+      : { ...preferences.parameters, [name]: value }
+    preferences.onChange(next, preferences.intent)
+  }
+  return <section className={css.composer} aria-label={labels.parameters}>
+    <label>{labels.intent}<select value={preferences.intent ?? ''} disabled={preferences.disabled} onChange={(event) => {
+      if (preferences.disabled) return
+      const value = event.target.value
+      if (value === '' || value === 'text' || value === 'reference' || value === 'frames' || value === 'transform') {
+        preferences.onChange({ ...preferences.parameters }, value === '' ? undefined : value)
+      }
+    }}><option value="">{labels.empty}</option>
+      {preferences.intent !== undefined && !model.intents.some(choice => choice.id === preferences.intent)
+        && <option value={preferences.intent}>{labels[preferences.intent === 'text' ? 'intentText' : preferences.intent === 'reference' ? 'intentReference' : preferences.intent === 'frames' ? 'intentFrames' : 'intentTransform']}</option>}
+      {model.intents.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>
+    <ParameterFields model={model} parameters={preferences.parameters} choiceValues={effective} assets={[]} now={0}
+      language={language} labels={labels} locked={preferences.disabled} nativeVideoBatch={true}
+      staticOnly={true} issues={issues} update={update} onJsonValidity={(name, value) => {
+        setInvalidJson(previous => previous[name] === !value ? previous : { ...previous, [name]: !value })
+      }} />
+    {issues.filter(issue => issue.field === 'parameters' || issue.field === 'intent' || preferenceExcluded(model, issue.field))
+      .map((issue, index) => <p key={index} className={css.error}>{issueText(issue.reason, labels)}</p>)}
+  </section>
+}
 /**
  * Offer only declared controls and retain original operation and upload IDs before I/O.
  * @param props - Current signed-in account, media kind and carrier-local transport.
- * @returns One composer in the existing creation workspace, never a new sidebar entry.
+ * @returns The controlled static editor or the composer in the existing creation workspace.
  */
-export function MediaV2Composer({ kind, accountKey, language = 'zh', onExit, transport = defaultTransport }: MediaV2ComposerProps): ReactNode {
+export function MediaV2Composer(props: MediaV2ComposerProps): ReactNode {
+  return props.preferences === undefined ? <MediaOperationComposer {...props} />
+    : <MediaPreferenceFields kind={props.kind} language={props.language ?? 'zh'} preferences={props.preferences} />
+}
+
+function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, transport = defaultTransport }: MediaV2ComposerProps): ReactNode {
   const labels = language === 'en' ? mediaV2En : mediaV2Zh
   const [models, setModels] = useState<readonly MediaV2Model[]>([])
   const [modelId, setModelId] = useState('')
@@ -125,10 +271,11 @@ export function MediaV2Composer({ kind, accountKey, language = 'zh', onExit, tra
   const issues = useMemo(() => model === null ? [] : [...mediaV2FormIssues(model, intent, parameters, assets, now, nativeVideoBatch),
     ...Object.keys(invalidJson).filter(name => invalidJson[name]).map(field => ({ field, reason: 'invalid' as const }))],
   [model, intent, parameters, assets, now, invalidJson, nativeVideoBatch])
-  const indicativePricing = model === null ? undefined : readMediaV2SpecificationPricing(model.pricing)
+  const indicativePricing = model === null ? undefined : readMediaV2SpecificationPricing(model.pricing, model.kind)
   const priceParameters = Object.entries(parameters).filter(([name]) => name !== 'prompt' && name !== 'negative_prompt')
   const indicativePrice = assets.some(item => item.role === 'generation') ? undefined : indicativePricing?.specification_rows?.find(row =>
-    Object.keys(row.parameters).length === priceParameters.length
+    Object.values(row.material_quantities ?? {}).every(value => value === 0)
+      && Object.keys(row.parameters).length === priceParameters.length
       && priceParameters.every(([name, value]) => row.parameters[name] === value))
   const fields = model === null ? [] : mediaV2Fields(model)
   const replaceRecord = useCallback((value: ViewRecord): void => {
@@ -184,20 +331,19 @@ export function MediaV2Composer({ kind, accountKey, language = 'zh', onExit, tra
       setNativeVideoBatch(catalog.capabilities.native_video_batch_v1 === true)
       setModels(catalog.models.filter(item => item.kind === kind && item.enabled))
       setRecords(views)
-      const selected = catalog.models.find(item => item.kind === kind && item.id === restored?.modelId)
-        ?? catalog.models.find(item => item.kind === kind && item.enabled)
-      if (selected !== undefined) {
-        setModelId(selected.id)
-        const savedValues = mediaV2Object(restored?.parameters)
-        const values: Record<string, MediaV2Value> = mediaV2Defaults(selected)
-        if (savedValues !== null) for (const [key, value] of Object.entries(savedValues)) {
-          if (isMediaV2Value(value)) values[key] = value
-        }
-        setParameters(values)
-        setIntent(restored?.intent === 'reference' || restored?.intent === 'frames' || restored?.intent === 'transform' ? restored.intent : 'text')
-        setAssets(restoreAssets(restored?.assets))
-        setCurrentId(typeof restored?.currentId === 'string' ? restored.currentId : null)
+      const savedId = typeof restored?.modelId === 'string' && restored.modelId !== '' ? restored.modelId : undefined
+      const selected = savedId === undefined ? catalog.models.find(item => item.kind === kind && item.enabled)
+        : catalog.models.find(item => item.kind === kind && item.enabled && item.id === savedId)
+      setModelId(savedId ?? selected?.id ?? '')
+      const savedValues = mediaV2Object(restored?.parameters)
+      const values: Record<string, MediaV2Value> = selected === undefined ? {} : mediaV2Defaults(selected)
+      if (savedValues !== null) for (const [key, value] of Object.entries(savedValues)) {
+        if (isMediaV2Value(value)) values[key] = value
       }
+      setParameters(values)
+      setIntent(restored?.intent === 'reference' || restored?.intent === 'frames' || restored?.intent === 'transform' ? restored.intent : 'text')
+      setAssets(restoreAssets(restored?.assets))
+      setCurrentId(typeof restored?.currentId === 'string' ? restored.currentId : null)
       setError(null)
     } catch { if (captured === epoch.current) setError(labels.requestFailure) }
     finally { if (captured === epoch.current) setLoading(false) }
@@ -375,7 +521,6 @@ export function MediaV2Composer({ kind, accountKey, language = 'zh', onExit, tra
     } catch { if (captured === epoch.current) setError(labels.requestFailure) }
     finally { inFlight.current = false; if (captured === epoch.current) setBusy(false) }
   }
-  const issueText = (reason: ReturnType<typeof mediaV2FormIssues>[number]['reason']): string => reason === 'intent' ? labels.intentError : reason === 'unknown' ? labels.unknownAsset : labels[reason]
   const moveAsset = (selected: MediaV2SelectedAsset, direction: -1 | 1): void => {
     if (locked) return
     const group = assets.filter(item => item.field === selected.field)
@@ -398,17 +543,28 @@ export function MediaV2Composer({ kind, accountKey, language = 'zh', onExit, tra
     {selected.state !== 'ready' && <button type="button" disabled={busy} onClick={() => { void recoverAsset(selected) }}>{labels.recoverAsset}</button>}
     <button type="button" disabled={locked} aria-label={`${labels.remove}: ${selected.name}`} onClick={() => { changeAssets(assets.filter(item => item.clientId !== selected.clientId)) }}>{labels.remove}</button>
   </li>
+  const modelSelector = <label>{labels.model}<select value={modelId} disabled={locked || models.length === 0} onChange={(event) => {
+    if (locked) return
+    const next = models.find(item => item.id === event.target.value)
+    if (next === undefined) return
+    const retained = { ...mediaV2Defaults(next), ...parameters }
+    saveDraft({ modelId: next.id, parameters: retained, currentId: null })
+    setModelId(next.id); setParameters(retained); setCurrentId(null); setError(null); setInvalidJson({})
+  }}>{model === null && modelId !== '' && <option value={modelId}>{modelId}</option>}
+    {models.map(item => <option key={item.id} value={item.id}>{item.display_name}{item.pricing.display === '' ? '' : ` · ${item.pricing.display}`}</option>)}</select></label>
   return <section className={css.composer} aria-label={labels.title}>
     <header className={css.header}><div><h2>{labels.title}</h2><p className={css.hint}>{labels.retainedHint}</p></div><button type="button" onClick={onExit}>{labels.back}</button></header>
-    {loading ? <p role="status">{labels.loading}</p> : model === null ? <p>{labels.noModels}</p> : <>
+    {loading ? <p role="status">{labels.loading}</p> : model === null ? <>
+      {modelId === '' ? <p>{labels.noModels}</p> : <>
+        <p className={css.error}>{labels.unavailable} · {modelId}</p>
+        <div className={css.selectors}>{modelSelector}</div>
+        {assets.length > 0 && <section className={css.materialField}><h3>{labels.retained}</h3>
+          <ul className={css.assets}>{assets.map(renderAsset)}</ul>
+        </section>}
+      </>}
+    </> : <>
       <div className={css.selectors}>
-        <label>{labels.model}<select value={model.id} disabled={locked} onChange={(event) => {
-          const next = models.find(item => item.id === event.target.value)
-          if (next === undefined) return
-          const defaults = mediaV2Defaults(next)
-          saveDraft({ modelId: next.id, parameters: defaults, currentId: null })
-          setModelId(next.id); setParameters(defaults); setCurrentId(null); setError(null); setInvalidJson({})
-        }}>{models.map(item => <option key={item.id} value={item.id}>{item.display_name}{item.pricing.display === '' ? '' : ` · ${item.pricing.display}`}</option>)}</select></label>
+        {modelSelector}
         <label>{labels.intent}<select value={intent} disabled={locked} onChange={(event) => {
           const next = event.target.value
           if (next !== 'text' && next !== 'reference' && next !== 'frames' && next !== 'transform') return
@@ -416,49 +572,33 @@ export function MediaV2Composer({ kind, accountKey, language = 'zh', onExit, tra
         }}>{!model.intents.some(item => item.id === intent) && <option value={intent}>{labels[intent === 'text' ? 'intentText' : intent === 'reference' ? 'intentReference' : intent === 'frames' ? 'intentFrames' : 'intentTransform']}</option>}{model.intents.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
       </div>
       {model.description !== undefined && <p className={css.hint}>{model.description}</p>}
-      <div className={css.fields}>{fields.filter(field => !model.asset_fields.some(asset => asset.name === field.name)).map((field) => {
-        const value = parameters[field.name], choices = mediaV2Choices(field, parameters, model, assets, now)
-        const available = mediaV2Available(field.native.available_when, parameters)
-        const quantityMaximum = model.kind === 'video' && field.name === 'count'
-          ? nativeVideoBatch ? readMediaV2Quantity(model.quantity)?.maximum ?? 1 : 1 : undefined
-        const label = fieldName(model, field.name, language, labels), fieldIssues = issues.filter(issue => issue.field === field.name)
-        const multiple = field.schema.type === 'array' || field.native.type === 'multi_enum'
-        return <div key={field.name} className={`${css.field} ${field.name === 'prompt' ? css.wide : ''}`}>
-          {field.schema.type === 'boolean' && choices.length === 0 ? <label className={css.boolean}><input type="checkbox" checked={value === true} disabled={locked || !available} onChange={(event) => { update(field.name, event.target.checked) }} />{label}</label>
-            : choices.length > 0 ? multiple ? <fieldset disabled={locked || !available}><legend>{label}</legend><div className={css.choices}>{choices.map(choice => <label key={`${typeof choice.value}:${String(choice.value)}`}><input type="checkbox" checked={Array.isArray(value) && value.includes(choice.value)} disabled={!choice.available} onChange={(event) => {
-              const selected = Array.isArray(value) ? value.filter(isMediaV2Value) : []
-              update(field.name, event.target.checked ? [...selected, choice.value] : selected.filter(item => item !== choice.value))
-            }} />{choice.label}</label>)}</div></fieldset>
-              : <label>{label}<select value={typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : ''} disabled={locked || !available} onChange={(event) => { update(field.name, event.target.value === '' ? undefined : choices.find(choice => String(choice.value) === event.target.value)?.value) }}><option value="">{labels.empty}</option>{choices.map(choice => <option key={`${typeof choice.value}:${String(choice.value)}`} value={String(choice.value)} disabled={!choice.available || quantityMaximum !== undefined && typeof choice.value === 'number' && choice.value > quantityMaximum}>{choice.label}</option>)}</select></label>
-              : field.schema.type === 'object' || field.schema.type === 'array' || field.schema.properties !== undefined ? <JsonParameter label={label} value={value} disabled={locked || !available} invalid={labels.invalidJson}
-                onChange={(next) => { update(field.name, next) }} onValidity={(valid) => {
-                  setInvalidJson(previous => previous[field.name] === !valid ? previous : { ...previous, [field.name]: !valid })
-                }} />
-                : field.name === 'prompt' || field.native.ui_widget === 'textarea' ? <label>{label}<textarea value={typeof value === 'string' ? value : ''} rows={4} disabled={locked || !available} onChange={(event) => { update(field.name, event.target.value) }} /></label>
-                  : <label>{label}<input type={field.schema.type === 'number' || field.schema.type === 'integer' ? 'number' : 'text'} value={typeof value === 'number' || typeof value === 'string' ? value : ''}
-                    min={typeof field.schema.minimum === 'number' ? field.schema.minimum : undefined} max={quantityMaximum === undefined ? typeof field.schema.maximum === 'number' ? field.schema.maximum : undefined : Math.min(typeof field.schema.maximum === 'number' ? field.schema.maximum : quantityMaximum, quantityMaximum)} step={field.schema.type === 'integer' ? 1 : 'any'}
-                    disabled={locked || !available} onChange={(event) => { update(field.name, event.target.value === '' ? undefined : field.schema.type === 'integer' || field.schema.type === 'number' ? Number(event.target.value) : event.target.value) }} /></label>}
-          {typeof field.schema.description === 'string' && <p className={css.hint}>{field.schema.description}</p>}
-          {fieldIssues.map((issue, index) => <p key={index} className={css.error}>{issueText(issue.reason)}</p>)}
-          {value !== undefined && (!available || fieldIssues.length > 0) && <button type="button" disabled={locked} onClick={() => { update(field.name, undefined) }}>{labels.clear}</button>}
-        </div>
-      })}</div>
-      {Object.keys(parameters).filter(name => !fields.some(field => field.name === name) || model.asset_fields.some(field => field.name === name)).map(name => <div key={name} className={css.field}><span>{name}</span><p className={css.error}>{labels.unavailable}</p><button type="button" disabled={locked} onClick={() => { update(name, undefined) }}>{labels.clear}</button></div>)}
-      <div className={css.materials}>{model.asset_fields.map(field => <section key={field.name} className={css.materialField}>
-        <div className={css.row}><h3>{fieldName(model, field.name, language, labels)}</h3><label className={css.upload}>{labels.add}<input type="file" aria-label={`${labels.add}: ${fieldName(model, field.name, language, labels)}`} accept={field.mime_types.join(',')} multiple={field.native_shape === 'multiple'} disabled={locked} onChange={(event) => { void upload(field.name, [...event.target.files ?? []]); event.target.value = '' }} /></label></div>
-        <p className={css.hint}>{field.media_kind} · {field.min_items}–{mediaV2AssetLimit(field.max_items, field.constraints, parameters)} · {Math.floor(Math.min(uploadLimit, typeof field.constraints.max_bytes === 'number' ? field.constraints.max_bytes : uploadLimit) / 1024 / 1024)} MiB · {field.mime_types.join(', ')}</p>
-        <ul className={css.assets}>{assets.filter(item => item.field === field.name).map(renderAsset)}</ul>
-        {issues.filter(issue => issue.field === field.name).map((issue, index) =>
-          <p key={index} className={css.error}>{issueText(issue.reason)}</p>)}
-      </section>)}</div>
+      <ParameterFields model={model} parameters={parameters} choiceValues={parameters} assets={assets} now={now}
+        language={language} labels={labels} locked={locked} nativeVideoBatch={nativeVideoBatch} issues={issues} update={update}
+        onJsonValidity={(name, valid) => {
+          setInvalidJson(previous => previous[name] === !valid ? previous : { ...previous, [name]: !valid })
+        }} />
+      <div className={css.materials}>{model.asset_fields.map((field) => {
+        const schema = fields.find(item => item.name === field.name), native = { ...schema?.native, ...field.constraints }
+        const localized = mediaV2Object(native.localized_description)
+        const description = typeof localized?.[language] === 'string' ? localized[language]
+          : typeof native.description === 'string' ? native.description : schema?.schema.description
+        return <section key={field.name} className={css.materialField}>
+          <div className={css.row}><h3>{fieldName(model, field.name, language, labels)}</h3><label className={css.upload}>{labels.add}<input type="file" aria-label={`${labels.add}: ${fieldName(model, field.name, language, labels)}`} accept={field.mime_types.join(',')} multiple={field.native_shape === 'multiple'} disabled={locked} onChange={(event) => { void upload(field.name, [...event.target.files ?? []]); event.target.value = '' }} /></label></div>
+          {typeof description === 'string' && <p className={css.hint}>{description}</p>}
+          <p className={css.hint}>{field.media_kind} · {field.min_items}–{mediaV2AssetLimit(field.max_items, field.constraints, parameters)} · {Math.floor(Math.min(uploadLimit, typeof field.constraints.max_bytes === 'number' ? field.constraints.max_bytes : uploadLimit) / 1024 / 1024)} MiB · {field.mime_types.join(', ')}</p>
+          <ul className={css.assets}>{assets.filter(item => item.field === field.name).map(renderAsset)}</ul>
+          {issues.filter(issue => issue.field === field.name).map((issue, index) =>
+            <p key={index} className={css.error}>{issueText(issue.reason, labels)}</p>)}
+        </section>})}</div>
       {assets.some(item => !model.asset_fields.some(field => field.name === item.field)) && <section className={css.materialField}>
         <h3>{labels.retained}</h3>
         <ul className={css.assets}>
           {assets.filter(item => !model.asset_fields.some(field => field.name === item.field)).map(renderAsset)}
         </ul>
       </section>}
-      {issues.filter(issue => issue.field === 'intent' || issue.field === 'parameters').map((issue, index) => <p key={index} className={css.error}>{issueText(issue.reason)}</p>)}
-      {indicativePrice !== undefined && <p className={css.hint}>{labels.referenceUnitPrice}: ¥{indicativePrice.unit_price_cny}/{indicativePrice.billing_unit === 'per_video' ? labels.perVideo : labels.perSecond} · {labels.referenceTotal}: ¥{indicativePrice.total_cny}</p>}
+      {issues.filter(issue => issue.field === 'intent' || issue.field === 'parameters').map((issue, index) => <p key={index} className={css.error}>{issueText(issue.reason, labels)}</p>)}
+      {indicativePrice !== undefined && <p className={css.hint}>{labels.referenceUnitPrice}: ¥{indicativePrice.unit_price_cny}/{indicativePrice.billing_unit === 'per_video' ? labels.perVideo : indicativePrice.billing_unit === 'per_image' ? labels.perImage
+        : indicativePrice.billing_unit === 'per_call' ? labels.perCall : labels.perSecond} · {labels.referenceTotal}: ¥{indicativePrice.total_cny}</p>}
       {configurationChanged && <p className={css.error} role="alert">{configurationRequoteAllowed
         ? labels.configurationChanged : labels.configurationRequoteUnsupported}</p>}
       <div className={css.actions}>

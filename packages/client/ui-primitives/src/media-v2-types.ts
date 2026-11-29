@@ -27,12 +27,13 @@ export interface MediaV2Pricing {
 export interface MediaV2SpecificationPrice {
   readonly id: string
   readonly parameters: Readonly<Record<string, string | number | boolean>>
-  readonly billing_unit: 'per_video' | 'per_second'
+  readonly billing_unit: 'per_image' | 'per_call' | 'per_video' | 'per_second'
   readonly quantity: number
   readonly unit_price_cny: string
   readonly total_cny: string
   readonly quote_required: true
   readonly policy_revision: string
+  readonly material_quantities?: Readonly<Partial<Record<'image_count' | 'video_count' | 'audio_count' | 'video_seconds' | 'audio_seconds', number>>>
 }
 /** Known optional indicative-price metadata, independent of actual quote confirmation. */
 export interface MediaV2SpecificationPricing {
@@ -57,7 +58,12 @@ export interface MediaV2Model {
   /** Published quantity policy retained for this model's new-request checks. */
   readonly quantity?: unknown
   readonly asset_fields: readonly MediaV2AssetField[]
-  readonly intents: readonly { readonly id: MediaV2Intent; readonly label: string; readonly requires_assets: boolean }[]
+  readonly intents: readonly {
+    readonly id: MediaV2Intent
+    readonly label: string
+    readonly requires_assets: boolean
+    readonly description?: string
+  }[]
   readonly pricing: MediaV2Pricing
   readonly enabled: boolean
 }
@@ -140,6 +146,8 @@ export interface MediaV2Catalog {
     readonly parameter_conditions_v1?: boolean
     readonly native_video_batch_v1?: boolean
     readonly exact_specification_pricing_v1?: boolean
+    readonly specification_pricing_v2?: boolean
+    readonly pricing_units_v2?: readonly string[]
     readonly explicit_requote_v1?: boolean
     readonly selection_constraints_v1?: boolean
     readonly max_upload_bytes?: number
@@ -214,6 +222,8 @@ export function parseMediaV2Catalog(value: unknown): MediaV2Catalog {
   const parameterConditions = capabilities?.parameter_conditions_v1
   const nativeBatch = capabilities?.native_video_batch_v1
   const exactPricing = capabilities?.exact_specification_pricing_v1
+  const pricingV2 = capabilities?.specification_pricing_v2
+  const pricingUnits = capabilities?.pricing_units_v2
   const explicitRequote = capabilities?.explicit_requote_v1
   const selectionConstraints = capabilities?.selection_constraints_v1
   const maxUploadBytes = capabilities?.max_upload_bytes
@@ -223,6 +233,10 @@ export function parseMediaV2Catalog(value: unknown): MediaV2Catalog {
   if (parameterConditions !== undefined && typeof parameterConditions !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
   if (nativeBatch !== undefined && typeof nativeBatch !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
   if (exactPricing !== undefined && typeof exactPricing !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
+  if (pricingV2 !== undefined && typeof pricingV2 !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
+  if (pricingUnits !== undefined && (!Array.isArray(pricingUnits) || pricingUnits.length > 32
+    || pricingUnits.some(unit => typeof unit !== 'string' || unit.length === 0 || unit.length > 256
+      || /[\u0000-\u001f\u007f]/u.test(unit)) || new Set(pricingUnits).size !== pricingUnits.length)) throw new Error('MEDIA_V2_CATALOG_INVALID')
   if (explicitRequote !== undefined && typeof explicitRequote !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
   if (selectionConstraints !== undefined && typeof selectionConstraints !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
   const models = data.models.map((value): MediaV2Model => {
@@ -242,7 +256,10 @@ export function parseMediaV2Catalog(value: unknown): MediaV2Catalog {
     const intents = row.intents.map((value) => {
       const choice = mediaV2Object(value)
       if (!intent(choice?.id) || !text(choice.label) || typeof choice.requires_assets !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
-      return { id: choice.id, label: choice.label, requires_assets: choice.requires_assets }
+      if (choice.description !== undefined && (typeof choice.description !== 'string' || choice.description.length > 2000
+        || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(choice.description))) throw new Error('MEDIA_V2_CATALOG_INVALID')
+      return { id: choice.id, label: choice.label, requires_assets: choice.requires_assets,
+        ...choice.description === undefined ? {} : { description: choice.description } }
     })
     return { id: row.id, display_name: row.display_name, model_version: row.model_version, kind: row.kind, enabled: row.enabled,
       parameters_schema: schema, asset_fields: fields, intents,
@@ -262,6 +279,8 @@ export function parseMediaV2Catalog(value: unknown): MediaV2Catalog {
       ...parameterConditions === undefined ? {} : { parameter_conditions_v1: parameterConditions },
       ...nativeBatch === undefined ? {} : { native_video_batch_v1: nativeBatch },
       ...exactPricing === undefined ? {} : { exact_specification_pricing_v1: exactPricing },
+      ...pricingV2 === undefined ? {} : { specification_pricing_v2: pricingV2 },
+      ...pricingUnits === undefined ? {} : { pricing_units_v2: pricingUnits },
       ...explicitRequote === undefined ? {} : { explicit_requote_v1: explicitRequote },
       ...selectionConstraints === undefined ? {} : { selection_constraints_v1: selectionConstraints },
       ...maxUploadBytes === undefined ? {} : { max_upload_bytes: maxUploadBytes } },
@@ -382,9 +401,11 @@ const indicativeScalar = (value: unknown): value is string | number | boolean =>
 /**
  * Decode known indicative prices without treating a row or its amount as request authorization.
  * @param pricing - Original per-model metadata, including unrecognized values retained by the catalog reader.
+ * @param kind - Optional owning model kind for image/video-specific unit checks.
  * @returns Undefined for legacy absence, null for malformed metadata, or known CNY amounts with optional exact rows.
  */
-export function readMediaV2SpecificationPricing(pricing: MediaV2Pricing): MediaV2SpecificationPricing | null | undefined {
+export function readMediaV2SpecificationPricing(pricing: MediaV2Pricing, kind?: MediaV2Kind):
+MediaV2SpecificationPricing | null | undefined {
   if (pricing.currency === undefined && pricing.policy_revision === undefined && pricing.specification_rows === undefined) return undefined
   if (pricing.currency !== 'CNY' || !policyHash(pricing.policy_revision)) return null
   if (pricing.specification_rows === undefined) return { currency: 'CNY', policy_revision: pricing.policy_revision }
@@ -393,10 +414,15 @@ export function readMediaV2SpecificationPricing(pricing: MediaV2Pricing): MediaV
   for (const value of pricing.specification_rows) {
     const row = mediaV2Object(value), parameters = mediaV2Object(row?.parameters)
     if (row === null || !Object.keys(row).every(key => ['id', 'parameters', 'billing_unit', 'quantity', 'unit_price_cny',
-      'total_cny', 'quote_required', 'policy_revision'].includes(key)) || !policyHash(row.id) || ids.has(row.id)
+      'total_cny', 'quote_required', 'policy_revision', 'material_quantities'].includes(key))
+      || typeof row.id !== 'string' || !/^[\p{L}\p{Nd}_-]{1,64}$/u.test(row.id)
+      || new TextEncoder().encode(row.id).length > 64 || ids.has(row.id)
       || row.policy_revision !== pricing.policy_revision || row.quote_required !== true
-      || row.billing_unit !== 'per_video' && row.billing_unit !== 'per_second'
-      || !finite(row.quantity) || row.quantity <= 0 || row.billing_unit === 'per_video' && row.quantity !== 1
+      || row.billing_unit !== 'per_image' && row.billing_unit !== 'per_call' && row.billing_unit !== 'per_video' && row.billing_unit !== 'per_second'
+      || !finite(row.quantity) || row.quantity <= 0 || row.billing_unit === 'per_call' && row.quantity !== 1
+      || (row.billing_unit === 'per_image' || row.billing_unit === 'per_video') && !Number.isSafeInteger(row.quantity)
+      || kind !== undefined && (row.billing_unit === 'per_image' ? kind !== 'image'
+        : row.billing_unit === 'per_video' || row.billing_unit === 'per_second' ? kind !== 'video' : kind !== 'image' && kind !== 'video')
       || !indicativeDecimal(row.unit_price_cny) || !indicativeDecimal(row.total_cny)
       || parameters === null || Object.keys(parameters).length > 100) return null
     const selected: Record<string, string | number | boolean> = {}
@@ -404,9 +430,21 @@ export function readMediaV2SpecificationPricing(pricing: MediaV2Pricing): MediaV
       if (!/^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(key) || key === 'prompt' || key === 'negative_prompt' || !indicativeScalar(item)) return null
       selected[key] = item
     }
+    const materials: Record<string, number> = {}
+    if (row.material_quantities !== undefined) {
+      const input = mediaV2Object(row.material_quantities)
+      if (input === null) return null
+      for (const [name, value] of Object.entries(input)) {
+        const counted = ['image_count', 'video_count', 'audio_count'].includes(name)
+        if (!counted && !['video_seconds', 'audio_seconds'].includes(name) || !finite(value)
+          || value < 0 || value > (counted ? 128 : 3600) || counted && !Number.isSafeInteger(value)) return null
+        materials[name] = value
+      }
+    }
     ids.add(row.id)
     rows.push({ id: row.id, parameters: selected, billing_unit: row.billing_unit, quantity: row.quantity,
-      unit_price_cny: row.unit_price_cny, total_cny: row.total_cny, quote_required: true, policy_revision: pricing.policy_revision })
+      unit_price_cny: row.unit_price_cny, total_cny: row.total_cny, quote_required: true, policy_revision: pricing.policy_revision,
+      ...row.material_quantities === undefined ? {} : { material_quantities: materials } })
   }
   return { currency: 'CNY', policy_revision: pricing.policy_revision, specification_rows: rows }
 }

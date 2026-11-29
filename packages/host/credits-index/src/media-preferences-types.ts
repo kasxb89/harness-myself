@@ -2,11 +2,21 @@
 import type { ImageParams, VideoParams } from './media.ts'
 import type { MediaDefaultSelection } from './media-defaults.ts'
 import type { ModelConfigRevision, ModelConfigVersion } from './model-config-version.ts'
+import type { MediaV2Intent, MediaV2Model, MediaV2Value } from './media-v2-protocol.ts'
+
+/** Static native defaults; prompts, material bindings and uploaded identities are never retained here. */
+export interface NativeMediaPreferenceSelection {
+  readonly schema_version: 1
+  readonly model_version: string
+  readonly intent?: MediaV2Intent
+  readonly parameters: Readonly<Record<string, MediaV2Value>>
+}
 
 /** Static public controls; reference media, prompts and secrets are never preferences. */
 export interface MediaPreferenceSelection {
   readonly model: string
   readonly parameters: Readonly<Record<string, string | number | boolean>>
+  readonly native?: NativeMediaPreferenceSelection
 }
 
 /** One account/deployment's saved preferences and compare-and-swap revision. */
@@ -31,7 +41,7 @@ export interface MediaPreferencePricing {
   readonly status: 'available' | 'unavailable'
   readonly basis: 'default'
   readonly source: 'public-retail'
-  readonly unit: 'points/image' | 'points/second' | 'points/video'
+  readonly unit: 'points/image' | 'points/call' | 'points/second' | 'points/video'
   readonly credits_per_yuan?: string
   readonly coverage: 'complete' | 'partial' | 'none'
   readonly rows: readonly MediaPreferencePriceRow[]
@@ -45,6 +55,8 @@ export type MediaPreferenceModel = {
   readonly verified: boolean
   readonly source: string
   readonly notes: readonly string[]
+  /** Exact native controls are separate from the conservative legacy parameter projection. */
+  readonly native?: MediaV2Model
   readonly pricing?: MediaPreferencePricing
 } & ({ readonly kind: 'image'; readonly params: ImageParams } | { readonly kind: 'video'; readonly params: VideoParams })
 
@@ -58,7 +70,7 @@ export interface MediaPreferencesCatalog extends MediaPreferences {
 
 /** Logged choices for one submitted human RPC; unavailable metadata does not reject ordinary text. */
 export type MediaRequestSelection = {
-  readonly schema_version: 1
+  readonly schema_version: 1 | 2
   readonly requestId: string
 } & ({ readonly state: 'selected'
   readonly scope: string
