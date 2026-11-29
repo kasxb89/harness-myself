@@ -10,7 +10,7 @@
 - button "Copy"
 - status: Failed
 - button "Failed" [disabled]
-- status: This turn failedThe server is busy. Please try again later.
+- status: This turn failedModel-service authentication failed. Check the model service configuration or contact an administrator.
 - textbox "Message or run a task, / commands, @ files or sessions"
 - button "Add files or run commands"
 - 'button "Access mode, current: Workspace Write"': Workspace Write

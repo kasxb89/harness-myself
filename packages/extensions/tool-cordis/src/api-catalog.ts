@@ -6002,7 +6002,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmFailure',
-    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly textReselection?: LlmTextReselectionProof;\n    readonly offloadImages?: number;\n}',
+    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly textReselection?: LlmTextReselectionProof;\n    readonly modelConfigChange?: LlmModelConfigChangeProof;\n    readonly offloadImages?: number;\n}',
   },
   {
     name: 'LlmImageRequestPrice',
@@ -6011,6 +6011,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LlmImageRequestPricing',
     declaration: 'export interface LlmImageRequestPricing {\n    priceImages(images: readonly ImageBlock[]): readonly LlmImageRequestPrice[];\n}',
+  },
+  {
+    name: 'LlmModelConfigChangeProof',
+    declaration: 'export interface LlmModelConfigChangeProof {\n    readonly schemaVersion: 1;\n    readonly model: string;\n    readonly requestId: ProviderRequestId;\n    readonly origin: string;\n    readonly managedScope: string;\n    readonly modelConfigVersion: string;\n    readonly submissionState: \'not_submitted\';\n    readonly upstreamSubmitted: false;\n    readonly billingReserved: false;\n    readonly reason: \'model_config_changed\';\n}',
   },
   {
     name: 'LlmModelContext',

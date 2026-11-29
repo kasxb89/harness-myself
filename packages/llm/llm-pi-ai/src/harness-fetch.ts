@@ -76,6 +76,7 @@ function matchesRequest(body: BodyInit | null | undefined, request: HarnessTextR
 /** Only the configured gateway's reserved pre-billing receipt confirms a version rejection. */
 async function modelConfigRejection(response: Response): Promise<ReturnType<typeof ProviderRequestId> | undefined> {
   if (response.status !== 400 || response.headers.get('X-Yunshu-Model-Config-Result') !== 'rejected-before-billing'
+    || response.headers.has('X-New-Api-Task-Id')
     || !response.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return undefined
   const requestId = response.headers.get('X-Oneapi-Request-Id')
   if (requestId === null || !/^[A-Za-z\d_.-]{1,64}$/u.test(requestId)) return undefined
@@ -166,8 +167,13 @@ export function harnessFetch(
     await onResponse?.(response, proof)
     if (rejectedConfig !== undefined) {
       void response.body?.cancel().catch(() => {})
-      throw new LlmError('模型配置已更新，本次请求已在计费前拒绝；请刷新目录后重新确认，不会自动重新生成。',
-        'MODEL_CONFIG_CHANGED', { status: 400, requestId: rejectedConfig })
+      throw new LlmError('模型配置已更新，本次请求已在计费前拒绝；需要刷新模型配置后继续。',
+        'MODEL_CONFIG_CHANGED', { status: 400, requestId: rejectedConfig,
+          ...authorizedConfig === undefined ? {} : { modelConfigChange: {
+            schemaVersion: 1, model: authorizedConfig.model, requestId: rejectedConfig, origin: base.origin,
+            managedScope: authorizedConfig.scope, modelConfigVersion: authorizedConfig.modelConfigVersion,
+            submissionState: 'not_submitted', upstreamSubmitted: false, billingReserved: false, reason: 'model_config_changed',
+          } } })
     }
     if (authorizedConfig !== undefined && response.ok
       && response.headers.get('X-Yunshu-Model-Config-Version') !== authorizedConfig.modelConfigVersion) {

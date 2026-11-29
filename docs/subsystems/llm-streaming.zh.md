@@ -246,6 +246,8 @@ interface LlmFailure {
   readonly requestId?: ProviderRequestId
   /** Validated zero-send gateway evidence; absent leaves submission and billing effects unconfirmed. */
   readonly textReselection?: LlmTextReselectionProof
+  /** Validated stale-version rejection; absence never authorizes an automatic repeated request. */
+  readonly modelConfigChange?: LlmModelConfigChangeProof
   /**
    * With code `IMAGE_OFFLOAD_REQUIRED`: how many more of the oldest retained
    * image occurrences the route needs offloaded before the same request fits
@@ -253,6 +255,27 @@ interface LlmFailure {
    * selected occurrences in an `image/offload` event and retries the step.
    */
   readonly offloadImages?: number
+}
+```
+
+可选的配置变化证明来自已授权的网关请求及明确的收费前拒绝。它仅允许在原账号与原选择下刷新同一模型配置并重新组装一次；缺失证明、部分输出、网络失败和结果未确认均不授权重发。
+
+```ts type-equiv
+/** Confined gateway rejection of the prepared model version before dispatch or billing reservation. */
+interface LlmModelConfigChangeProof {
+  readonly schemaVersion: 1
+  readonly model: string
+  readonly requestId: ProviderRequestId
+  /** Exact HTTP origin captured from the authorized transport. */
+  readonly origin: string
+  /** Account-bound scope captured with the rejected version. */
+  readonly managedScope: string
+  /** Rejected prepared configuration; never supplied by the error response. */
+  readonly modelConfigVersion: string
+  readonly submissionState: 'not_submitted'
+  readonly upstreamSubmitted: false
+  readonly billingReserved: false
+  readonly reason: 'model_config_changed'
 }
 ```
 

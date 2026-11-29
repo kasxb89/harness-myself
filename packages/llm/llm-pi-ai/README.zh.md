@@ -103,7 +103,7 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每�
 
 公开账号模型目录可以单独同步 `managedLimits: {scope, contextWindow?, maxTokens?}`，不会覆盖手工字段。提供方的 `managedLimitsScope` 必须与模型 scope 完全匹配；其他账号或后端遗留的限制不生效。当前声明替换未知型号及已安装目录的容量猜测，增大和缩小都能生效，同步声明设置 `authoritative: true` 时，其对应的容量优先于模型级手工值，缺失字段继续采用手工回退。其他声明仍受较小手工容量限制。较小的逐次请求 `maxTokens` 预算继续生效。当前模型的输出预算提供 SDK 默认值，并由预备请求元数据记录。另行发布的 `maxOutputTokens` 也约束显式覆盖。受管理的输出上限保留 pi-ai 的空上下文安全余量；已有历史还可能使 SDK 发出更小的实际请求预算。受管理的输出硬上限仅适用于适配器已核验序列化的 Chat Completions 与 Responses。受管理 Responses 会拒绝禁用输出限制字段、低于十六个 token 的预算、上下文余量不足，以及会省略该字段的官方 OpenAI 登录方式。其他原生协议在没有受管理输出声明时保留原有行为。预备的产品请求会将已捕获的模型限制 scope 交给实时凭据解析；切换账号会在提供方 I/O 前中止旧请求，同账号正常续期仍然有效，新目录查询使用当前账号且不要求旧 scope。Token 数必须是正的 32 位有符号整数。没有适用的受管理输出声明时，模型保留原请求行为。 可选的 `managedLimits.defaultMaxTokens` 独立控制普通请求及压缩时的预留，不降低输出硬上限。显式请求可超过默认值，但仍受硬上限和剩余上下文约束；个人输出选择继续优先。发送前的账号授权也核对已捕获的默认值。
 
-可选的 `managedLimits.modelConfigVersion` 属于同一精确型号、账号 scope 与原始有效容量组合。预备的 Chat Completions 调用先共同捕获这些数据，再应用较小的个人预算。实时 `HarnessAccount.authorizeModelConfig` 必须在传输前立即确认该快照；仅有 profile 字段不授予发送版本请求头的权限。网关只经受约束且可信的账号路由收到 `X-Yunshu-Model-Config-Version`。配置过期以 `MODEL_CONFIG_CHANGED` 停止，不授予文本模型重选或自动重发许可。成功回显缺失或冲突产生 `MODEL_CONFIG_CONFIRMATION_UNAVAILABLE`；请求可能已经计费，不能自动重复。仅更新模型目录时也会刷新运行时注册的实际重试策略，避免原有的始终重试策略重复发送尚未确认的新版本 POST。旧版无版本路由保留原请求行为。
+可选的 `managedLimits.modelConfigVersion` 属于同一精确型号、账号 scope 与原始有效容量组合。预备的 Chat Completions 调用先共同捕获这些数据，再应用较小的个人预算。实时 `HarnessAccount.authorizeModelConfig` 必须在传输前立即确认该快照；仅有 profile 字段不授予发送版本请求头的权限。网关只经受约束且可信的账号路由收到 `X-Yunshu-Model-Config-Version`。配置过期以 `MODEL_CONFIG_CHANGED` 停止，不授予文本模型重选许可。只有带专用计费前拒绝响应头的精确服务器 HTTP 400 才携带 `modelConfigChange`，绑定预备版本、型号、scope、origin 及请求 ID。适配器不会自行重发；Host 可独立授权一次同型号的刷新和重新组装。本地授权失败本身不授予此权限。成功回显缺失或冲突产生 `MODEL_CONFIG_CONFIRMATION_UNAVAILABLE`；请求可能已经计费，不能自动重复。仅更新模型目录时也会刷新运行时注册的实际重试策略，避免原有的始终重试策略重复发送尚未确认的新版本 POST。旧版无版本路由保留原请求行为。
 
 用户明确选择单独保存在路由级 `modelLimitOverrides[modelId] = {scope, contextWindow?, maxTokens?}` 字典中。每条记录至少提供一个正整数 token 数，并同时匹配提供方当前 scope 和模型的受管理 scope。有效值取用户选择、当前平台上限和 SDK 上下文余量允许值的较小值；保存的原始选择不改写，平台以后提高上限时可恢复用户要求。目录同步和模型临时下架保留此字典。删除该记录恢复动态平台限制，不重新启用已被权威声明覆盖的旧模型级数值。解析结果的 `limits` 分别提供有效容量、已知平台上限和当前原始选择；未知平台上限保持缺席。
 
@@ -143,7 +143,7 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 
 受限 Harness 的聊天 POST 会设置 `X-Yunshu-Text-Reselection: 1`，要求支持该协议的服务器禁止单次 HTTP 尝试内部的隐藏重试与跨型号 fallback。恢复权限单独判定：仅 HTTP 400/503 携带完整 `text_reselection` 证明、与精确请求型号和 `X-Oneapi-Request-Id` 绑定，且存在准备时账号 scope，才产生 `MODEL_UNAVAILABLE_NOT_SUBMITTED`。传输最多读取 32 KiB 的错误正文克隆。未知正文形状仍请求单次派发，但不授予恢复权限；取消、已有输出、非零用量、普通错误及其他端点均不授予。适配器不会自行更改型号或发送第二次 POST；独立验证后的重新组装由 Host 负责。
 
-实际收到 Harness HTTP 408 时，终止错误使用 `HTTP_REQUEST_TIMEOUT` 和状态 `408`，不受空正文、HTML 或 JSON 正文影响。因提交结果未确认，默认重试策略不包含此错误码，由调用方决定是否手动重试。安全提示不包含网关响应原文。连接未返回 HTTP 响应便结束时，保留其传输错误分类，不推断为 HTTP 408。
+实际收到 Harness HTTP 408 时，终止错误使用 `HTTP_REQUEST_TIMEOUT` 和状态 `408`，不受空正文、HTML 或 JSON 正文影响。因提交结果未确认，默认重试策略不包含此错误码，由调用方决定是否手动重试。安全提示不包含网关响应原文。连接未返回 HTTP 响应便结束时，保留其传输错误分类，不推断为 HTTP 408。 适配器在 SDK 扁平化之前保留有界的类型化 DNS、TLS、连接和超时事实，不分析异常消息或保留私有诊断。响应流中断保留已观察到的 HTTP 错误状态；认证、限流及服务器 HTTP 错误不改标为用户网络故障。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现

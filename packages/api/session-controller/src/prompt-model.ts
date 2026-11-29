@@ -1,7 +1,7 @@
 /** Model recovery before a human prompt is admitted to the Agent inbox. */
 import type { Context } from '@deepseek-ai/cordis'
 import {
-  LlmError, effectiveTextCapability, textCapabilityImageAvailable, textCapabilityRouteAvailable,
+  LlmError, ReasoningEffortId, effectiveTextCapability, textCapabilityImageAvailable, textCapabilityRouteAvailable,
 } from '@deepseek-ai/dsh-llm'
 import type { LlmResolvedModelInfo, RequestMessage } from '@deepseek-ai/dsh-llm'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
@@ -91,6 +91,45 @@ export interface PromptModelRecoveryConstraints {
   readonly managedScope: string
   readonly inputPressure: (selection: Pick<ModelSelection, 'provider' | 'model'>, model: LlmResolvedModelInfo) => number
   readonly requireTools: boolean
+}
+
+/**
+ * Refresh only the original model after its gateway has proved a zero-effect configuration refusal.
+ * Metadata reads perform no generation and do not select another model or persist user defaults.
+ * @param ctx - Host registry and account-scoped directory.
+ * @param current - Exact selection from the refused request, including its reasoning choice.
+ * @param history - Complete retained inputs whose requirements must survive the refresh.
+ * @param signal - Cancellation of the original turn or controller lifetime.
+ * @param assertCurrent - Account and request ownership fence, checked after awaited metadata.
+ * @param constraints - Original managed scope, input pressure and tool requirements.
+ */
+export async function refreshPromptModelConfiguration(
+  ctx: Context,
+  current: ModelSelection,
+  history: readonly RequestMessage[],
+  signal: AbortSignal,
+  assertCurrent: () => void,
+  constraints: Omit<PromptModelRecoveryConstraints, 'confirmedUnavailable'>,
+): Promise<void> {
+  assertCurrent()
+  const models = await awaitPromptModel(ctx.llm.listModels(current.provider), signal)
+  assertCurrent()
+  if (!models.some(model => model.id === current.model)) {
+    throw new LlmError('原模型暂不可用，未改用其他模型。', 'MODEL_CONFIG_REFRESH_UNAVAILABLE')
+  }
+  const model = await awaitPromptModel(validatePromptModel(ctx, current, [], history, signal, true), signal)
+  assertCurrent()
+  const input = model?.context === undefined ? undefined
+    : Math.min(model.context.contextWindow, model.textCapabilities?.maxInputTokens ?? Number.POSITIVE_INFINITY)
+  if (model === undefined || model.limits?.managedScope !== constraints.managedScope || input === undefined
+    || constraints.requireTools && effectiveTextCapability(model.textCapabilities, 'tools') === false
+    || input < constraints.inputPressure(current, model)) {
+    throw new LlmError('新配置不支持原请求的能力或容量，原输入已保留。', 'MODEL_CONFIG_REFRESH_UNAVAILABLE')
+  }
+  await awaitPromptModel(ctx.llm.resolveCallConfig({ provider: current.provider, model: current.model,
+    ...current.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(current.reasoningEffort) },
+  }, signal), signal)
+  assertCurrent()
 }
 
 function recoverable(error: unknown): boolean {

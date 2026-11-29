@@ -1,10 +1,10 @@
-/** One same-turn model reselection after the gateway proves zero upstream and billing effects. */
+/** One same-turn configuration refresh or model reselection after a gateway-proven zero-effect refusal. */
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
 import { LlmError, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import { ApiSessionAgentController, hasApiSessionSubagentOwner } from './agent.ts'
-import { awaitPromptModel, recoverPromptModel } from './prompt-model.ts'
+import { awaitPromptModel, recoverPromptModel, refreshPromptModelConfiguration } from './prompt-model.ts'
 import type {} from './peer-projection.ts'
 
 interface AttemptOwner {
@@ -14,6 +14,8 @@ interface AttemptOwner {
   readonly model: string
   readonly owner: string | undefined
   readonly managedScope: string | undefined
+  readonly selectionRevision: number
+  readonly reasoningEffort: string | undefined
   used: boolean
 }
 
@@ -36,12 +38,16 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
   const owner = (): string | undefined => ctx.waterfall('api-session/prompt-owner', () => undefined)
   ctx.on('agent/request', async ({ agent, turn, step, signal }, next) => {
     const capturedOwner = owner()
+    const selection = agents.selectionFor(agent)
+    const selectionRevision = selection.revision
+    const reasoningEffort = selection.current.reasoningEffort
     const config = await next()
     const model = await ctx.llm.resolveModelInfo(config.provider, config.model, signal).catch(() => undefined)
     const previous = attempts.get(agent)
     attempts.set(agent, {
       turn, step, provider: config.provider, model: config.model, owner: capturedOwner,
       managedScope: model?.limits?.managedScope,
+      selectionRevision, reasoningEffort,
       used: previous?.turn === turn && previous.used,
     })
     if (guards.get(agent)?.turn !== turn) guards.delete(agent)
@@ -53,13 +59,16 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
     next: () => Promise<RequestErrorAction>,
   ): Promise<RequestErrorAction> {
     const { agent, turn, step, provider, model, failure, hasOutput, signal } = payload
-    if (failure.code !== 'MODEL_UNAVAILABLE_NOT_SUBMITTED' || failure.textReselection === undefined) return next()
-    const proof = failure.textReselection
+    const configurationChanged = failure.code === 'MODEL_CONFIG_CHANGED' && failure.modelConfigChange !== undefined
+    const proof = configurationChanged ? failure.modelConfigChange : failure.code === 'MODEL_UNAVAILABLE_NOT_SUBMITTED'
+      ? failure.textReselection : undefined
+    if (proof === undefined) return next()
     const captured = attempts.get(agent)
     const combined = AbortSignal.any([signal, lifetime.signal])
     if (combined.aborted || hasOutput !== false || model === undefined || captured === undefined || captured.used
       || captured.turn !== turn || captured.step !== step || captured.provider !== provider || captured.model !== model
-      || proof.model !== model || proof.requestId !== failure.requestId || failure.status !== 400 && failure.status !== 503
+      || proof.model !== model || proof.requestId !== failure.requestId
+      || (configurationChanged ? failure.status !== 400 : failure.status !== 400 && failure.status !== 503)
       || proof.origin !== 'https://8.133.202.230' || proof.managedScope !== captured.managedScope
       || captured.owner === undefined || captured.owner === 'signed-out' || captured.owner !== owner()
       || hasApiSessionSubagentOwner(ctx, agent.session, agent)) return
@@ -69,7 +78,6 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
     const authority = ctx.sessionProjections.stateOf(agent.session, 'peerSessionRelay')
     if (authority === undefined) throw new Error('api-session: required peerSessionRelay projection is not registered')
     if (!authority.open || authority.turn !== turn || authority.human === undefined) return
-    captured.used = true
     const assertCurrent = (): void => {
       combined.throwIfAborted()
       if (captured.owner !== owner()) throw new LlmError('登录账号已变化，本次不再提交。', 'ABORTED')
@@ -79,18 +87,25 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
     const current = selection.current
     const revision = selection.revision
     // An explicit selection made while HTTP was pending owns the next request.
-    if (current.provider !== provider || current.model !== model) return
+    if (current.provider !== provider || current.model !== model || revision !== captured.selectionRevision
+      || current.reasoningEffort !== captured.reasoningEffort) return
+    captured.used = true
     try {
-      const replacement = await awaitPromptModel(recoverPromptModel(
-        ctx, current, [], agent.session.deriveMessages(), combined, assertCurrent, {
-          confirmedUnavailable: { provider, model }, managedScope: proof.managedScope,
-          inputPressure: (selected, target) => {
-            const tools = agent.session.requestHeader()?.tools
-            const output = target.maxOutputTokens ?? target.defaultMaxTokens
-            return meter.measure(agent.session, { config: { ...selected, ...output === undefined ? {} : { maxTokens: output } },
-              ...tools === undefined ? {} : { tools } }).totalTokens
-          },
-          requireTools: (agent.session.requestHeader()?.tools?.length ?? 0) > 0,
+      const constraints: Omit<import('./prompt-model.ts').PromptModelRecoveryConstraints, 'confirmedUnavailable'> = {
+        managedScope: proof.managedScope,
+        inputPressure: (selected, target) => {
+          const tools = agent.session.requestHeader()?.tools
+          const output = target.maxOutputTokens ?? target.defaultMaxTokens
+          return meter.measure(agent.session, { config: { ...selected, ...output === undefined ? {} : { maxTokens: output } },
+            ...tools === undefined ? {} : { tools } }).totalTokens
+        },
+        requireTools: (agent.session.requestHeader()?.tools?.length ?? 0) > 0,
+      }
+      const replacement = configurationChanged
+        ? await refreshPromptModelConfiguration(ctx, current, agent.session.deriveMessages(), combined, assertCurrent, constraints)
+          .then(() => current)
+        : await awaitPromptModel(recoverPromptModel(ctx, current, [], agent.session.deriveMessages(), combined, assertCurrent, {
+          ...constraints, confirmedUnavailable: { provider, model },
         }), combined)
       assertCurrent()
       if (replacement === undefined) return
@@ -99,14 +114,17 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
         const latest = selection.current
         if (revision !== selection.revision || latest.provider !== current.provider || latest.model !== current.model
           || latest.reasoningEffort !== current.reasoningEffort) return
-        agents.selectForNextRequest(agent, replacement)
+        if (!configurationChanged) agents.selectForNextRequest(agent, replacement)
         guards.set(agent, { ...replacement, turn, owner: capturedOwner, managedScope: proof.managedScope })
         return { kind: 'retry', reassemble: true, signal: lifetime.signal }
       }), combined)
     } catch (error) {
       if (signal.aborted || lifetime.signal.aborted) return
-      throw new LlmError('当前暂无可用且容量兼容的文本模型，请稍后重试；原输入已保留。',
-        'MODEL_RESELECTION_UNAVAILABLE', { cause: error })
+      if (error instanceof LlmError && ['TRANSPORT', 'NETWORK', 'NETWORK_DNS', 'NETWORK_TLS', 'TIMEOUT', 'AUTH',
+        'ACCOUNT_SIGNED_OUT', 'RATE_LIMIT', 'SERVER', 'ABORTED'].includes(error.code)) throw error
+      throw new LlmError(configurationChanged ? '模型配置已更新，但暂时无法安全继续；原输入已保留，请稍后重试。'
+        : '当前暂无可用且容量兼容的文本模型，请稍后重试；原输入已保留。',
+      configurationChanged ? 'MODEL_CONFIG_REFRESH_UNAVAILABLE' : 'MODEL_RESELECTION_UNAVAILABLE', { cause: error })
     }
   }
 

@@ -28,6 +28,8 @@ export function productFailureKind(code: unknown): ProductFailureKind {
     case 'USER_CANCELLED': return 'cancelled'
     case 'TRANSPORT':
     case 'NETWORK':
+    case 'NETWORK_DNS':
+    case 'NETWORK_TLS':
     case 'FETCH_FAILED':
     case 'ERR_NETWORK':
     case 'ECONNRESET':
@@ -85,6 +87,7 @@ export function productFailureKind(code: unknown): ProductFailureKind {
     case 'PERMISSION_DENIED':
     case 'ACCESS_DENIED': return 'forbidden'
     case 'HTTP_429':
+    case 'RATE_LIMIT':
     case 'RATE_LIMITED':
     case 'SERVER_BUSY':
     case 'H3_ACCOUNT_CAPACITY_EXHAUSTED':
@@ -106,6 +109,7 @@ export function productFailureKind(code: unknown): ProductFailureKind {
     case 'VIDEO_EDIT_FAILED':
     case 'VIDEO_EDIT_RUNTIME_UNAVAILABLE':
     case 'VIDEO_EDIT_SANDBOX_DENIED': return 'local'
+    case 'SERVER': return 'service'
     default: return typeof code === 'string' && code.length === 8 && /^HTTP_5\d{2}$/u.test(code) ? 'service' : 'unknown'
   }
 }

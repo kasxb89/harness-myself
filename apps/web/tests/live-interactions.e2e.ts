@@ -230,7 +230,7 @@ describe('web e2e: live-turn interactions (cancel / error / retry)', () => {
     expect(await page.locator('[data-streaming="true"]:not([inert] *)').count()).toBe(0)
     const errorStatus = page.getByRole('status').filter({ hasText: 'This turn failed' })
     await errorStatus.waitFor({ timeout: 10_000 })
-    expect(await errorStatus.textContent()).toContain('The server is busy. Please try again later.')
+    expect(await errorStatus.textContent()).toContain('Model-service authentication failed. Check the model service configuration or contact an administrator.')
     expect(await errorStatus.textContent()).not.toContain('AUTH')
     expect(sessionEvents.findLast(event => event.type === 'turn/end')).toMatchObject({
       data: { reason: { kind: 'error', error: { code: 'AUTH' } } },
@@ -244,6 +244,25 @@ describe('web e2e: live-turn interactions (cancel / error / retry)', () => {
     await requestMarker.click()
     await page.getByText('API key is invalid', { exact: true }).waitFor({ timeout: 10_000 })
     expect(await page.locator('body').textContent()).not.toContain('sk-preview-secret')
+    expect(tripwire.pageErrors).toEqual([])
+    expect(tripwire.warnings).toEqual([])
+  }, 120_000)
+
+  it.skipIf(MODE === 'record').each([
+    ['NETWORK_DNS', 'The model service address could not be resolved. Check the network, proxy or DNS settings before retrying.'],
+    ['NETWORK_TLS', 'The secure connection could not be verified. Check the system clock, network proxy or certificate configuration before retrying.'],
+  ] as const)('shows the confirmed %s connection category without labelling it a server failure', async (code, copy) => {
+    await launch(() => ({ patches: [{ at: 0, entry: { kind: 'throw', chunks: [], message: 'Synthetic typed connection failure', code } }] }))
+    const { settled } = await sendPrompt()
+    await settled
+    const status = page.getByRole('status').filter({ hasText: 'This turn failed' })
+    await status.waitFor({ timeout: 10_000 })
+    expect(await status.textContent()).toContain(copy)
+    expect(await status.textContent()).not.toContain('server')
+    expect(sessionEvents.filter(event => event.type === 'llm/retry')).toHaveLength(0)
+    expect(sessionEvents.findLast(event => event.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'error', error: { code } } },
+    })
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
   }, 120_000)
@@ -612,7 +631,7 @@ describe('web e2e: live-turn interactions (cancel / error / retry)', () => {
     // row by retry history would leave the failure invisible.
     const errorStatus = page.getByRole('status').filter({ hasText: 'This turn failed' })
     await errorStatus.waitFor({ timeout: 10_000 })
-    expect(await errorStatus.textContent()).toContain('The server is busy. Please try again later.')
+    expect(await errorStatus.textContent()).toContain('The service is temporarily unavailable. Check the status later.')
     expect(await errorStatus.textContent()).not.toContain('upstream 503')
     expect(await errorStatus.textContent()).not.toContain('SERVER')
     expect(sessionEvents.findLast(event => event.type === 'turn/end')).toMatchObject({

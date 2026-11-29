@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { productFailureKind } from '../src/product-failure.ts'
 
 describe('product failure presentation', () => {
-  it.each(['AUTH', 'QUOTA', 'SERVER', 'unknown', undefined, null])(
+  it.each(['AUTH', 'QUOTA', 'unknown', undefined, null])(
     'keeps unrecognized code %s unconfirmed without attributing a server fault', (code) => {
       expect(productFailureKind(code)).toBe('unknown')
     },
@@ -17,7 +17,7 @@ describe('product failure presentation', () => {
     ['insufficient_user_quota', 'insufficient-credits'],
     ['INSUFFICIENT_BALANCE', 'insufficient-credits'], ['ABORTED', 'cancelled'],
     ['CANCELLED', 'cancelled'], ['USER_CANCELLED', 'cancelled'],
-    ['TRANSPORT', 'network'], ['NETWORK', 'network'], ['ECONNRESET', 'network'],
+    ['TRANSPORT', 'network'], ['NETWORK', 'network'], ['NETWORK_DNS', 'network'], ['NETWORK_TLS', 'network'], ['ECONNRESET', 'network'],
     ['ENOTFOUND', 'network'], ['EAI_AGAIN', 'network'], ['TIMEOUT', 'timeout'],
     ['TRANSPORT_TIMEOUT', 'timeout'], ['HTTP_REQUEST_TIMEOUT', 'timeout'], ['HTTP_408', 'timeout'],
     ['VIDEO_QUERY_TIMEOUT', 'timeout'], ['IMAGE_SUBMIT_TIMEOUT', 'timeout'],
@@ -30,6 +30,7 @@ describe('product failure presentation', () => {
     ['IMAGE_EMPTY', 'invalid-input'], ['HTTP_403', 'forbidden'], ['HTTP_429', 'busy'],
     ['H3_ACCOUNT_CAPACITY_EXHAUSTED', 'busy'],
     ['media_account_capacity_exhausted', 'busy'],
+    ['RATE_LIMIT', 'busy'], ['SERVER', 'service'],
     ['HTTP_500', 'service'], ['HTTP_502', 'service'], ['HTTP_503', 'service'], ['HTTP_504', 'timeout'],
     ['UPSTREAM_AUTH', 'upstream'], ['PROVIDER_TASK_FAILED', 'upstream'], ['TASK_FAILED', 'upstream'],
     ['H3_UPSTREAM_AUTH_REJECTED', 'upstream'],
@@ -46,7 +47,7 @@ describe('product failure presentation', () => {
 
   it.each(['INVALID_ARGS_EXTRA', 'INSUFFICIENT_USER_QUOTA_EXTRA', 'INSUFFICIENT_TOKEN_QUOTA_EXTRA', 'CREATIVE_INVALID',
     'media_account_capacity_exhausted_EXTRA', ' media_account_capacity_exhausted', 'H3_UPSTREAM_AUTH_REJECTED\n',
-    'insufficient_user_quota_extra', 'SPECIFICATION_REQUIRED_EXTRA', 'MEDIA_MODEL_MISMATCH\n'])(
+    'insufficient_user_quota_extra', 'SPECIFICATION_REQUIRED_EXTRA', 'MEDIA_MODEL_MISMATCH\n', 'RATE_LIMIT_EXTRA', ' SERVER'])(
     'keeps unrelated or extended code %s unconfirmed', (code) => {
       expect(productFailureKind(code)).toBe('unknown')
     },

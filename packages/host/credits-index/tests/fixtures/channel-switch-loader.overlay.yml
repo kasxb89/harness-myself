@@ -1,0 +1,6 @@
+# This isolated profile owns its default before any human request or recovery.
+- id: agent-default-model
+  config:
+    provider: configuration-fixture
+    model: yunshu-flash
+    followPolicy: false

@@ -70,6 +70,7 @@ import { toPiContext } from './context.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 import { harnessBalanceRejected, harnessFetch } from './harness-fetch.ts'
+import { observeTransportResponse, providerTransportFailure } from './transport-failure.ts'
 import type { HarnessModelConfigRequest } from './harness-account.ts'
 import { gatewayReceipt, withGatewayReceipt, type GatewayReceipt } from './gateway-receipt.ts'
 
@@ -484,8 +485,10 @@ export class PiAiAdapter extends LlmAdapter {
       status: number | undefined
       textReselection: LlmTextReselectionProof | undefined
       modelConfigFailure: LlmError | undefined
+      transportFailure: LlmError | undefined
     } = {
       balanceRejected: false, requestTimeout: false, status: undefined, textReselection: undefined, modelConfigFailure: undefined,
+      transportFailure: undefined,
     }
     let hasOutput = false
     const captureReceipt = (headers: Headers): void => { receipt = gatewayReceipt(model.baseUrl, headers) }
@@ -524,12 +527,15 @@ export class PiAiAdapter extends LlmAdapter {
     }, profile.managedLimitsScope === undefined ? undefined : { model: options.model, managedScope: profile.managedLimitsScope },
     authorizedConfig, authorizedConfig === undefined ? undefined
       : async () => await this.config.authorizeModelConfig?.(options.provider, authorizedConfig) === true)
-    const requestFetch: typeof globalThis.fetch | undefined = guardedFetch === undefined ? undefined : async (input, init) => {
-      try { return await guardedFetch(input, init) }
+    const requestFetch: typeof globalThis.fetch = async (input, init) => {
+      try {
+        const response = await (guardedFetch ?? globalThis.fetch)(input, init)
+        return observeTransportResponse(response, (failure) => { gatewayState.transportFailure = failure })
+      }
       catch (error) {
         if (error instanceof LlmError && ['MODEL_CONFIG_CHANGED', 'MODEL_CONFIG_CONFIRMATION_UNAVAILABLE'].includes(error.code)) {
           gatewayState.modelConfigFailure = error
-        }
+        } else gatewayState.transportFailure = providerTransportFailure(error)
         throw error
       }
     }
@@ -579,7 +585,7 @@ export class PiAiAdapter extends LlmAdapter {
         ...maxTokens === undefined ? {} : { maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
-        ...requestFetch === undefined ? {} : { fetch: requestFetch },
+        fetch: requestFetch,
         onResponse: (response) => { captureReceipt(new Headers(response.headers)) },
         // Profile headers are deployment-owned; attribution names are
         // Harness-owned and therefore win collisions.
@@ -612,6 +618,9 @@ export class PiAiAdapter extends LlmAdapter {
             } } }, receipt)
           } else if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.balanceRejected && !options.signal?.aborted) {
             yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure: { code: 'INSUFFICIENT_BALANCE', message: '余额不足，请充值' } } }, receipt)
+          } else if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.transportFailure !== undefined
+            && !options.signal?.aborted && !watchdog.signal.aborted) {
+            yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure: gatewayState.transportFailure.failure } }, receipt)
           } else yield chunk.type === 'finish' ? withGatewayReceipt(chunk, receipt) : chunk
         }
       } finally {
@@ -636,6 +645,7 @@ export class PiAiAdapter extends LlmAdapter {
       } else if (options.signal?.aborted) {
         failure = new LlmError('pi-ai request aborted by caller', 'ABORTED', { cause: error })
       } else if (gatewayState.balanceRejected) failure = new LlmError('余额不足，请充值', 'INSUFFICIENT_BALANCE', { cause: error })
+      else if (gatewayState.transportFailure !== undefined) failure = gatewayState.transportFailure
       else if (error instanceof LlmError) failure = error
       else if (receipt !== undefined) failure = new LlmError(error instanceof Error ? error.message : String(error), 'UNKNOWN', { cause: error })
       else throw error

@@ -77,6 +77,7 @@ describe('prepared published model versions', () => {
     const chunks = await drain(prepared.stream({ provider, model, messages: [] }))
     expect(authorize).toHaveBeenCalledExactlyOnceWith(provider, { ...expected(), defaultMaxTokens: 2048 })
     expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'MODEL_CONFIG_CHANGED' } } })
+    expect(chunks.at(-1)).not.toHaveProperty('reason.failure.modelConfigChange')
     expect(transport).not.toHaveBeenCalled()
   })
 
@@ -147,6 +148,7 @@ describe('prepared published model versions', () => {
     const finish = chunks.at(-1)
     expect(finish).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'MODEL_CONFIG_CONFIRMATION_UNAVAILABLE' } } })
     expect(finish).not.toHaveProperty('reason.failure.textReselection')
+    expect(finish).not.toHaveProperty('reason.failure.modelConfigChange')
     expect(transport).toHaveBeenCalledOnce()
   })
 })
@@ -272,13 +274,17 @@ describe('captured Go text configuration rejection', () => {
     const chunks = await drain(adapter(profile(), async () => true).adapter.stream({ provider, model, messages: [] }))
     expect(chunks).toHaveLength(1)
     expect(chunks[0]).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'MODEL_CONFIG_CHANGED',
-      status: 400, requestId: captured.headers.get('X-Oneapi-Request-Id') } } })
+      status: 400, requestId: captured.headers.get('X-Oneapi-Request-Id'), modelConfigChange: {
+        schemaVersion: 1, model, requestId: captured.headers.get('X-Oneapi-Request-Id'),
+        origin: 'http://127.0.0.1:33117', managedScope: scope, modelConfigVersion: first,
+        submissionState: 'not_submitted', upstreamSubmitted: false, billingReserved: false, reason: 'model_config_changed',
+      } } } })
     expect(chunks[0]).not.toHaveProperty('reason.failure.textReselection')
     expect(transport).toHaveBeenCalledOnce()
   })
 
   it.each(['request-id-missing', 'result-missing', 'result-unconfirmed', 'wrong-type', 'wrong-param', 'missing-message',
-    'additional-error-field', 'additional-body-field', 'non-json-response'] as const)(
+    'additional-error-field', 'additional-body-field', 'non-json-response', 'contradictory-task-id'] as const)(
     'does not claim a pre-billing rejection when the captured proof is changed: %s', async (mutation) => {
       const captured = goCase('stale-text'), body = structuredClone(captured.body), error = record(body.error)
       if (mutation === 'request-id-missing') captured.headers.delete('X-Oneapi-Request-Id')
@@ -290,6 +296,7 @@ describe('captured Go text configuration rejection', () => {
       if (mutation === 'additional-error-field') error.upstream_submitted = false
       if (mutation === 'additional-body-field') body.model = model
       if (mutation === 'non-json-response') captured.headers.set('content-type', 'text/plain')
+      if (mutation === 'contradictory-task-id') captured.headers.set('X-New-Api-Task-Id', 'already-accepted-task')
       const transport = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(body), captured))
       vi.stubGlobal('fetch', transport)
       const observed: unknown[] = []

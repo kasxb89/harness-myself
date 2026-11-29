@@ -36,6 +36,7 @@ import type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults } from 
 import { HarnessError, INVALID_CREDENTIAL_CODE } from './error.ts'
 import { normalizeLlmFailure } from './adapter-failure.ts'
 import { textReselectionSnapshot } from './text-reselection.ts'
+import { modelConfigChangeSnapshot } from './model-config-change.ts'
 import { normalizeApiKey } from './api-key.ts'
 import { cloneTextCapabilities, effectiveTextCapability, textCapabilityImageAvailable, textCapabilityRouteAvailable } from './capabilities.ts'
 import {
@@ -92,6 +93,8 @@ export interface LlmErrorOptions extends ErrorOptions {
   offloadImages?: number
   /** Adapter-validated zero-send proof bound to this failure's request id. */
   textReselection?: LlmFailure['textReselection']
+  /** Adapter-validated pre-billing rejection of the exact prepared model version. */
+  modelConfigChange?: LlmFailure['modelConfigChange']
 }
 
 /**
@@ -127,6 +130,11 @@ export class LlmError extends HarnessError {
       || options.status !== 400 && options.status !== 503 || options.requestId !== proof.requestId)) {
       throw new Error('LlmError textReselection requires valid zero-send evidence with matching status, code and requestId')
     }
+    const changed = modelConfigChangeSnapshot(options?.modelConfigChange)
+    if (options?.modelConfigChange !== undefined && (changed === undefined || code !== 'MODEL_CONFIG_CHANGED'
+      || options.status !== 400 || options.requestId !== changed.requestId)) {
+      throw new Error('LlmError modelConfigChange requires valid pre-billing evidence with matching status, code and requestId')
+    }
     super(message, code, options)
     this.name = 'LlmError'
     this.failure = Object.freeze({
@@ -137,6 +145,7 @@ export class LlmError extends HarnessError {
       ...options?.requestId === undefined ? {} : { requestId: options.requestId },
       ...options?.offloadImages === undefined ? {} : { offloadImages: options.offloadImages },
       ...proof === undefined ? {} : { textReselection: proof },
+      ...changed === undefined ? {} : { modelConfigChange: changed },
     })
   }
 }

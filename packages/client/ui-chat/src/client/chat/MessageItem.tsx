@@ -52,6 +52,12 @@ function failureMessage(
   t: ChatViewSlotProps['t'],
 ): string {
   switch (code) {
+    case 'AUTH': return t('message.failure.auth')
+    case 'MODEL_CONFIG_CHANGED': return t('message.failure.modelConfigurationChanged')
+    case 'MODEL_CONFIG_REFRESH_UNAVAILABLE': return t('message.failure.modelConfigurationRefreshUnavailable')
+    case 'MODEL_CONFIG_CONFIRMATION_UNAVAILABLE': return t('message.failure.modelConfigurationUnconfirmed')
+    case 'NETWORK_DNS': return t('message.failure.networkDnsFailure')
+    case 'NETWORK_TLS': return t('message.failure.networkTlsFailure')
     case 'MODEL_CAPABILITY_HISTORY_UNSUPPORTED': return t('message.failure.modelHistoryUnsupported')
     case 'MODEL_CAPABILITY_INPUT_UNSUPPORTED': return t('message.failure.modelInputUnsupported')
     case 'MODEL_CAPABILITY_INPUT_UNAVAILABLE': return t('message.failure.modelImageUnavailable')

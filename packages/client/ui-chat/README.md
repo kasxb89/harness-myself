@@ -53,6 +53,8 @@ Terminal model failures and retry details show localized recovery text without r
 
 Terminal and retry rows localize stable capability and route-unavailable failures separately from network or server errors. Copy identifies the current channel restriction without claiming an unverified native model limitation. Tool-history incompatibility preserves the original messages and directs users to a compatible route or a separate text chat; raw provider diagnostics are not routing rules.
 
+Model-configuration changes, failed refreshes, unconfirmed configuration reads and model-service authentication failures have distinct recovery copy. Unconfirmed reads retain the possibility that the original request was accepted and warn against resubmission; a model-service authentication failure does not instruct the user to sign out. Network copy distinguishes address resolution, secure-connection verification and interrupted connections without assigning responsibility, while timeouts remain unconfirmed.
+
 Terminal `MODEL_CAPABILITY_INPUT_UNAVAILABLE` failures explain a temporary image-entry outage and preserve the original message and attachments; they do not become capability-unsupported or whole-route failures.
 
 The display-only quota-notice contract also accepts `INSUFFICIENT_BALANCE` for a confirmed product user funding rejection. Its persistent row uses localized balance copy; a live append offers the existing chain to the product recharge owner. It remains distinct from DeepSeek `ACCOUNT_QUOTA` and generic upstream `QUOTA`, with no new Session event schema or replay format.

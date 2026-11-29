@@ -52,6 +52,23 @@ export interface LlmTextReselectionProof {
   readonly reason: 'model_unavailable'
 }
 
+/** Confined gateway rejection of the prepared model version before dispatch or billing reservation. */
+export interface LlmModelConfigChangeProof {
+  readonly schemaVersion: 1
+  readonly model: string
+  readonly requestId: ProviderRequestId
+  /** Exact HTTP origin captured from the authorized transport. */
+  readonly origin: string
+  /** Account-bound scope captured with the rejected version. */
+  readonly managedScope: string
+  /** Rejected prepared configuration; never supplied by the error response. */
+  readonly modelConfigVersion: string
+  readonly submissionState: 'not_submitted'
+  readonly upstreamSubmitted: false
+  readonly billingReserved: false
+  readonly reason: 'model_config_changed'
+}
+
 /** Serializable provider or transport failure facts; policy decides whether they are retryable. */
 export interface LlmFailure {
   /** Human-readable provider or transport failure. */
@@ -66,6 +83,8 @@ export interface LlmFailure {
   readonly requestId?: ProviderRequestId
   /** Validated zero-send gateway evidence; absent leaves submission and billing effects unconfirmed. */
   readonly textReselection?: LlmTextReselectionProof
+  /** Validated stale-version rejection; absence never authorizes an automatic repeated request. */
+  readonly modelConfigChange?: LlmModelConfigChangeProof
   /**
    * With code `IMAGE_OFFLOAD_REQUIRED`: how many more of the oldest retained
    * image occurrences the route needs offloaded before the same request fits

@@ -12,7 +12,7 @@
 - button "Failed" [disabled] [expanded]
 - group:
   - status: Retried model request (2/2) · {{duration}}
-- status: This turn failedThe server is busy. Please try again later.
+- status: This turn failedThe service is temporarily unavailable. Check the status later.
 - textbox "Message or run a task, / commands, @ files or sessions"
 - button "Add files or run commands"
 - 'button "Access mode, current: Workspace Write"': Workspace Write

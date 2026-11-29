@@ -2352,7 +2352,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     const statuses = view.getAllByRole('status')
     expect(statuses.map(status => status.textContent)).toEqual([
-      '本轮运行失败操作未完成，原因暂未确认，请先查看状态',
+      '本轮运行失败模型服务鉴权未通过，请检查模型服务配置或联系管理员',
       '本轮运行失败操作未完成，原因暂未确认，请先查看状态',
       '本轮运行失败操作未完成，原因暂未确认，请先查看状态',
       '本轮运行失败当前请求的额度已用尽',
@@ -2362,6 +2362,42 @@ describe('ChatView', () => {
     expect(view.queryByRole('alert')).toBeNull()
     expect(view.queryByRole('dialog')).toBeNull()
     expect(view.queryByRole('button', { name: '去充值' })).toBeNull()
+  })
+
+  it.each([
+    ['MODEL_CONFIG_CHANGED', '模型渠道配置已更新，原消息已保留；请刷新配置后重试',
+      'The model route configuration changed. The original message is preserved; refresh the configuration before retrying.'],
+    ['MODEL_CONFIG_REFRESH_UNAVAILABLE', '模型配置刷新失败，原消息已保留；请稍后重试',
+      'The model configuration could not be refreshed. The original message is preserved; please try again later.'],
+    ['MODEL_CONFIG_CONFIRMATION_UNAVAILABLE', '模型配置暂时无法确认，原请求可能已受理；请先查看原请求状态，不要重复发送',
+      'The model configuration could not be confirmed. The original request may already be accepted; check its status before submitting again.'],
+    ['AUTH', '模型服务鉴权未通过，请检查模型服务配置或联系管理员',
+      'Model-service authentication failed. Check the model service configuration or contact an administrator.'],
+    ['RATE_LIMIT', '请求繁忙或过于频繁，请稍后重试',
+      'The request is busy or rate limited. Please try again later.'],
+    ['SERVER', '服务暂时不可用，请稍后查看状态',
+      'The service is temporarily unavailable. Check the status later.'],
+    ['NETWORK', '网络连接中断或无法建立，请检查网络或代理；若请求已提交，请先查看原请求状态',
+      'The network connection was interrupted or could not be established. Check the network or proxy; if the request was submitted, check its original status first.'],
+    ['NETWORK_DNS', '无法解析模型服务地址，请检查网络、代理或DNS设置后重试',
+      'The model service address could not be resolved. Check the network, proxy or DNS settings before retrying.'],
+    ['NETWORK_TLS', '安全连接验证失败，请检查系统时间、网络代理或证书配置后重试',
+      'The secure connection could not be verified. Check the system clock, network proxy or certificate configuration before retrying.'],
+    ['TIMEOUT', '等待响应超时，原因暂未确认，请先查看请求状态',
+      'The response timed out; the cause is unconfirmed. Check the request status first.'],
+  ] as const)('identifies %s in terminal and retry rows without publishing diagnostics or changing sign-in', (code, chinese, english) => {
+    const diagnostic = 'private upstream credentials request-id C:/internal/model-key'
+    for (const language of ['zh', 'en'] as const) {
+      const failure = { code, message: diagnostic }
+      const h = makeHarness({ nodes: [user(1, 'try'), { ...retry(2), failure }, { ...turnError(3), ...failure }] })
+      Object.assign(h.props, { t: makeTranslate(language === 'zh' ? zh : en, language === 'zh' ? commonZh : commonEn) })
+      const view = render(<h.ChatView {...h.props} />)
+      expect(view.getAllByText(language === 'zh' ? chinese : english)).toHaveLength(2)
+      expect(view.container.textContent).not.toContain(diagnostic)
+      expect(view.container.textContent).not.toContain(code)
+      expect(view.queryByText((language === 'zh' ? zh : en)['message.failure.accountSignInRequired'])).toBeNull()
+      view.unmount()
+    }
   })
 
   it.each([false, true])('hides raw protocol failures and stable codes in terminal and retry rows (English: %s)', (english) => {
