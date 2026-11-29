@@ -221,7 +221,7 @@ function MediaPreferenceFields({ kind, language = 'zh', preferences }: Pick<Medi
       }
     }}><option value="">{labels.empty}</option>
       {preferences.intent !== undefined && !model.intents.some(choice => choice.id === preferences.intent)
-        && <option value={preferences.intent}>{labels[preferences.intent === 'text' ? 'intentText' : preferences.intent === 'reference' ? 'intentReference' : preferences.intent === 'frames' ? 'intentFrames' : 'intentTransform']}</option>}
+        && <option value={preferences.intent} disabled>{labels[preferences.intent === 'text' ? 'intentText' : preferences.intent === 'reference' ? 'intentReference' : preferences.intent === 'frames' ? 'intentFrames' : 'intentTransform']} · {labels.unavailable}</option>}
       {model.intents.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>
     <ParameterFields model={model} parameters={preferences.parameters} choiceValues={effective} assets={[]} now={0}
       language={language} labels={labels} locked={preferences.disabled} nativeVideoBatch={true} nativeMediaBatch={true}
@@ -319,7 +319,8 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
     if (accountKey === null) { setLoading(false); return }
     setLoading(true)
     try {
-      const restored = mediaV2Object(JSON.parse(sessionStorage.getItem(draftKey(kind, accountKey)) ?? 'null'))
+      const storedDraft = sessionStorage.getItem(draftKey(kind, accountKey))
+      const restored = mediaV2Object(JSON.parse(storedDraft ?? 'null'))
       const retained = Array.isArray(restored?.originalIds) ? restored.originalIds.filter((id): id is string => typeof id === 'string' && id.length > 0) : []
       setOriginalIds([...new Set([...retained, ...typeof restored?.currentId === 'string' ? [restored.currentId] : []])])
       const [catalogAnswer, operationsAnswer] = await Promise.all([transport(`${PREFIX}/models`), transport(`${PREFIX}/operations`)])
@@ -349,7 +350,8 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
         if (isMediaV2Value(value)) values[key] = value
       }
       setParameters(values)
-      setIntent(restored?.intent === 'reference' || restored?.intent === 'frames' || restored?.intent === 'transform' ? restored.intent : 'text')
+      setIntent(storedDraft === null ? selected?.intents.find(item => item.id === 'text')?.id ?? selected?.intents[0]?.id ?? 'text'
+        : restored?.intent === 'reference' || restored?.intent === 'frames' || restored?.intent === 'transform' ? restored.intent : 'text')
       setAssets(restoreAssets(restored?.assets))
       setCurrentId(typeof restored?.currentId === 'string' ? restored.currentId : null)
       setError(null)
@@ -577,7 +579,7 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
           const next = event.target.value
           if (next !== 'text' && next !== 'reference' && next !== 'frames' && next !== 'transform') return
           saveDraft({ intent: next, currentId: null }); setIntent(next); setCurrentId(null); setError(null)
-        }}>{!model.intents.some(item => item.id === intent) && <option value={intent}>{labels[intent === 'text' ? 'intentText' : intent === 'reference' ? 'intentReference' : intent === 'frames' ? 'intentFrames' : 'intentTransform']}</option>}{model.intents.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+        }}>{!model.intents.some(item => item.id === intent) && <option value={intent} disabled>{labels[intent === 'text' ? 'intentText' : intent === 'reference' ? 'intentReference' : intent === 'frames' ? 'intentFrames' : 'intentTransform']} · {labels.unavailable}</option>}{model.intents.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
       </div>
       {model.description !== undefined && <p className={css.hint}>{model.description}</p>}
       <ParameterFields model={model} parameters={parameters} choiceValues={parameters} assets={assets} now={now}

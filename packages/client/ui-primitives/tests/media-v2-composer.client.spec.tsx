@@ -93,6 +93,61 @@ async function upload(transport: ReturnType<typeof backend>['transport'], names 
 beforeEach(() => { sessionStorage.clear(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined); vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined) })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers() })
 
+describe('fresh native intent selection', () => {
+  it.each(['reference', 'frames', 'transform'] as const)('starts a wholly fresh %s-only model in its declared workflow without a quote', async (intent) => {
+    const kind = intent === 'reference' ? 'image' : 'video'
+    const candidate: MediaV2Model = { ...source, kind, intents: [{ id: intent, label: `Native ${intent}`, requires_assets: true }] }
+    const api = backend([candidate]); await opened(api.transport, kind)
+    expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', intent)
+    expect(screen.queryByRole('option', { name: '文本生成', exact: true })).toBeNull()
+    expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
+    expect(sessionStorage.length).toBe(0)
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+  })
+  it('prefers declared text on a wholly fresh model even when another workflow is listed first', async () => {
+    const candidate: MediaV2Model = { ...source, intents: [source.intents[1]!, source.intents[0]!] }
+    const api = backend([candidate]); await opened(api.transport)
+    expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', 'text')
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+  })
+  it.each(['text', 'reference'] as const)('retains a saved explicit %s intent, parameters and media when the current model cannot use it', async (intent) => {
+    const supported = intent === 'text' ? 'reference' : 'text'
+    const candidate: MediaV2Model = { ...source, intents: [{ id: supported, label: `Native ${supported}`, requires_assets: supported === 'reference' }],
+      parameters_schema: { properties: { ...sourceProperties(), duration: { type: 'string', enum: ['15', '30'], default: '15' } } } }
+    const original = JSON.stringify({ modelId: candidate.id, intent, parameters: { prompt: 'Saved work', duration: '30' },
+      assets: [{ clientId: 'saved-reference', model: candidate.id, field: 'images', name: 'original.png', role: 'generation',
+        asset: asset('saved-reference', candidate.id) }], currentId: null })
+    sessionStorage.setItem('dsh:media-v2:draft-v1:image:account-a', original)
+    const api = backend([candidate]); await opened(api.transport)
+    const control = screen.getByRole('combobox', { name: '使用方式' })
+    expect(control).toHaveProperty('value', intent)
+    const retained = within(control).getByRole('option', { name: /当前组合不支持该选项/u })
+    expect(retained).toHaveProperty('disabled', true)
+    expect(retained).toHaveProperty('selected', true)
+    expect(screen.getByLabelText('duration')).toHaveProperty('value', '30')
+    expect(screen.getByText('original.png')).toBeDefined()
+    expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
+    expect(sessionStorage.getItem('dsh:media-v2:draft-v1:image:account-a')).toBe(original)
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型' }))
+    await waitFor(() => { expect(calls(api.transport, `${prefix}/models`)).toBe(2) })
+    expect(control).toHaveProperty('value', intent)
+    expect(sessionStorage.getItem('dsh:media-v2:draft-v1:image:account-a')).toBe(original)
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+  })
+  it('keeps the original workflow and material after an explicit model switch instead of choosing its text workflow', async () => {
+    const reference: MediaV2Model = { ...source, intents: [source.intents[1]!] }
+    const text: MediaV2Model = { ...source, id: 'text-only-target', display_name: 'Text target', intents: [source.intents[0]!], asset_fields: [] }
+    const api = backend([reference, text]); await opened(api.transport); await upload(api.transport)
+    expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', 'reference')
+    fireEvent.change(screen.getByRole('combobox', { name: '模型' }), { target: { value: text.id } })
+    expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', 'reference')
+    expect(screen.getByRole('option', { name: /参考素材生成 · 当前组合不支持该选项/u })).toHaveProperty('disabled', true)
+    expect(screen.getByText('one.png')).toBeDefined()
+    expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+  })
+})
+
 describe('controlled native preferences', () => {
   it('edits reference-only parameters and ordered JSON without prompts, uploads or transport calls', async () => {
     const model: MediaV2Model = { ...source, kind: 'video', intents: [{ id: 'transform', label: '素材处理', requires_assets: true }],
