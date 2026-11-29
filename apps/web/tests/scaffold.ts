@@ -450,6 +450,8 @@ export interface LaunchOptions {
   }
   /** Reuse an existing harness home so a second Host can verify user settings across origins. */
   harnessHome?: string
+  /** Register the newly bound Host authentication origin before its first request, for scenario-owned egress guards. */
+  onHostOrigin?: (origin: string) => void
 }
 
 /** Dispose the booted tree and remove both owned temp roots, reporting every independent cleanup failure. */
@@ -917,6 +919,7 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
     // posts the exchange to loopback, the authority the Host fence always trusts.
     const loginUrl = new URL(authenticatedUrl)
     if (publicPrefix !== undefined) loginUrl.hostname = '127.0.0.1'
+    options.onHostOrigin?.(loginUrl.origin)
     const login = await fetch(loginUrl, { redirect: 'manual' })
     const setCookie = login.headers.get('set-cookie')
     if (login.status !== 303 || login.headers.get('location') !== './' || setCookie === null) {

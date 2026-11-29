@@ -391,6 +391,8 @@ Host 在原生目录 GET 中发送 `X-Yunshu-Media-Pricing-Version: 2`，以读�
 
 [宿主入口](src/index.ts) 将本地 HTTP 路由连接到经过账号授权的上游操作。[提示词帮写](src/prompt-assist.ts) 负责候选生成，[视频项目](src/video-project.ts) 保留有序生成与恢复状态，[本地剪辑器](src/video-edit.ts) 负责子进程合成。浏览器面板共用这些宿主操作，不处理上游凭据。
 
+可选的[渠道切换联合测试](tests/channel-switch-joint-local.spec.ts) 使用正常构建的 Host 和 Agent，连接由另一位执行者管理的合成 Go 网关。将 `DSH_CHANNEL_SWITCH_JOINT_READY` 指向该夹具绑定的交接文件，将 `DSH_CHANNEL_SWITCH_JOINT_OUTPUT` 指向私有证据目录；`DSH_CHANNEL_SWITCH_JOINT_PHASE` 选择 `baseline`、`main` 或 `quiet`。`main` 阶段要求全新的 A 路由，每个仅执行一次的阶段变更都交给 API 执行者。续接只通过 `DSH_CHANNEL_SWITCH_JOINT_HOME` 使用归属一致的合成账号目录，不重复复制初始凭据。`quiet` 阶段明确创建新的聊天，在真实静置 65 秒的前后观察同一个持续运行的 Agent。所有供应商传输均被拦截；测试逐条统计原用户轮次、模型请求、工具结果和合成账目，保留完整会话记录及失败尝试。它不授权生产请求，也不能证明某位客户的故障具有相同原因。
+
 </details>
 
 <a id="further-exploration"></a>

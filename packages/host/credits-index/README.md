@@ -391,6 +391,8 @@ The V2 model tools expose native controls through `list_media_models_v2`, `uploa
 
 The [host entry](src/index.ts) connects local HTTP routes to account-authorized upstream operations. [Prompt assistance](src/prompt-assist.ts) owns candidate generation, while [video projects](src/video-project.ts) retain the ordered generation and recovery state and the [local editor](src/video-edit.ts) owns subprocess composition. The browser panels share these host operations rather than handling upstream credentials.
 
+The opt-in [channel-switch joint test](tests/channel-switch-joint-local.spec.ts) boots the normal built Host and Agent against a separately owned, synthetic Go gateway. Set `DSH_CHANNEL_SWITCH_JOINT_READY` to that fixture's bound handoff and `DSH_CHANNEL_SWITCH_JOINT_OUTPUT` to a private evidence directory; `DSH_CHANNEL_SWITCH_JOINT_PHASE` selects `baseline`, `main` or `quiet`. The `main` phase requires a fresh A route and delegates each one-shot stage change to the API owner. Continuations use `DSH_CHANNEL_SWITCH_JOINT_HOME` only for the matching synthetic account home, without copying its initial credentials again. The `quiet` phase creates an explicitly new chat and observes the same live Agent across a real 65-second quiet interval. All vendor transports are intercepted; the test counts original human turns, model requests, tool results and synthetic ledger rows, and retains complete Session records and failed attempts. It does not authorize production requests or prove that a particular customer's failure had the same cause.
+
 </details>
 
 <a id="further-exploration"></a>
