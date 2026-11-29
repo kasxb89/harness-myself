@@ -13,6 +13,8 @@ Keep scripts, working files, and outputs in the task workspace. The runtime and 
 
 For supported existing-file edits, use `office_inspect` then `office_patch` with its exact `source_sha256`. It preserves unrelated package parts and publishes a new file. A compatibility warning or unsupported operation means continue the programmable workflow below rather than refuse the user’s request. A changed source requires a fresh inspection; do not overwrite or blindly retry against stale indices.
 
+Use the supplied data and requirements to complete the workbook before checking it. Batch related cell, formula, and style changes in one tool call or script. Verify the finished batch rather than rereading, recalculating, or rendering after every cell; do not add an outline approval or design review unless requested or essential information is missing.
+
 ## Read and modify
 
 Use `openpyxl` for existing XLSX workbooks and targeted cell or style changes. Load with `data_only=False` when formulas must survive. Inspect sheet names, the affected cell types, formulas, styles, merged ranges, and referenced ranges before editing. Check the saved file by reopening it, including unchanged content that the request requires preserving.
@@ -45,7 +47,7 @@ Do not rename `.xls`, `.xlsb`, encrypted files, or macro-enabled files to `.xlsx
 
 ## Check and deliver
 
-For a file created or changed by a custom script, run the shared checker with the selected Python executable; `<skill-directory>` is this loaded skill's resource base. `workbook_create` and `office_patch` already perform this check:
+After a custom script finishes the complete edit batch, run the shared checker once with the selected Python executable; `<skill-directory>` is this loaded skill's resource base. `workbook_create` and `office_patch` already perform this check:
 
 ```text
 <python> <skill-directory>/../scripts/check_office.py <workbook.xlsx> --out <checks.json>
@@ -53,7 +55,7 @@ For a file created or changed by a custom script, run the shared checker with th
 
 It checks ZIP/XML integrity and internal relationships, and reports sheet names, populated-cell counts, and formula counts. Repeated `--contains TEXT` arguments check string cells and sheet names, and `--count N` checks sheet count. `--contains` excludes numeric cells and does not validate formula results; verify those separately with openpyxl. The checker does not calculate formulas or judge workbook appearance. Compare relevant values, types, formulas, styles, and totals with the task's source data.
 
-For data and formula tasks, deliver after structural and data checks pass. Skip preview rendering and visual inspection, and do not add an unrequested caveat that visual inspection was omitted. Basic styling such as bold headers or number formats does not itself require visual inspection. Formula recalculation is independent of rendering and remains necessary when calculated results must be refreshed.
+For data and formula tasks, deliver after structural and data checks pass. Skip preview rendering and visual inspection, and do not add an unrequested caveat that visual inspection was omitted. Basic styling such as bold headers or number formats does not itself require visual inspection. Formula recalculation is independent of rendering and remains necessary when calculated results must be refreshed. Fix concrete failures in one batch and recheck the changed ranges and their dependent results; do not repeat successful checks or redesign a workbook that already meets the request.
 
 Inspect relevant regions when the task concerns formatting, layout, chart appearance, print layout, or a known display problem. Before generating inspection images, establish that the current model accepts images. If it does not, finish structural and data checks and report the requested visual check as unavailable; do not rasterize unreadable previews, retry `read_image`, or choose a second model. Export requested images or PDFs even when visual inspection is unnecessary.
 

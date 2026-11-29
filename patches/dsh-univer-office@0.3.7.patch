@@ -1,10 +1,21 @@
+diff --git a/lib/index.js b/lib/index.js
+index 89ba0dde356ef7e81cef5cc4a4b4c12c33af3f58..f74aea344e25a1aca9c52573d753c96dec49b84a 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -11180 +11180 @@ var DEFINITIONS = [
+-    description: "Create, inspect, edit, import, export, and hand off multi-Unit .univer files through DSH tools and isolated worktrees. Use proactively for any task involving .univer files, spreadsheets or .xlsx/.csv/.tsv data, presentations or .pptx slides, .docx documents, Base databases, Board canvases, cross-Unit content, or exact Univer Facade API authoring; load this before the matching Unit skill."
++    description: "Create, inspect, edit, import, export, and hand off live multi-Unit .univer documents through DSH tools. Use for existing .univer files, explicitly requested interactive Univer work, custom layouts, Base, Board, and cross-Unit content; load this before the matching Unit skill. For ordinary new DOCX/PPTX/XLSX exports, prefer word_create/slides_create/workbook_create when available."
+@@ -11188 +11188 @@ var DEFINITIONS = [
+-    description: "Read, create, edit, paginate, chart, inspect, export, and review Univer Doc Units through DSH tools and the Lite Interface. Use proactively for paragraphs, rich text, lists, tasks, tables, images, charts, headers, footers, page layout, Traditional or Modern documents, docx import/export, and any Doc Unit task."
++    description: "Create, edit, inspect, and export existing or explicitly requested live Univer Doc Units, custom document layouts, images, tables, and native charts through DSH tools. For an ordinary new DOCX export, prefer word_create when available. Use this skill for the Univer workflow and verify completed edit batches rather than each individual mutation."
+@@ -11192 +11192 @@ var DEFINITIONS = [
+-    description: "Create, redesign, edit, inspect, lint, export, and review Univer Slide Units through DSH tools and the Lite Interface. Use proactively for presentations, slide decks, pages, SVG-authored layouts, shapes, text, images, tables, charts, transitions, pptx import/export, or any request whose deliverable is a presentation; generated pages should use univer_compile_svg and every changed page should use univer_lint."
++    description: "Create, redesign, edit, inspect, lint, export, and review existing or explicitly requested live Univer Slide Units and custom layouts. For an ordinary new PPTX export, prefer slides_create when available. In the Univer workflow use SVG compilation for generated page content, then verify completed page batches with inspect, lint, and required visual checks."
 diff --git a/package.json b/package.json
+index 3231b870565ff697f890b1cd3bb4ce4c3dbf27e4..d3fe8f6f7d818887cff6b8cc6e8414920450a346 100644
 --- a/package.json
 +++ b/package.json
-@@ -99,15 +99,15 @@
-     "@univerjs-pro/exchange-node-binding": "1.0.1"
-   },
-   "peerDependencies": {
+@@ -102,9 +102,9 @@
 -    "@deepseek-ai/cordis": "^4.0.2",
 -    "@deepseek-ai/dsh-attachment": "^0.1.5-rc.3 || ^0.1.7-rc.1 || ^0.2.0-rc.1",
 -    "@deepseek-ai/dsh-host-webserver": "^0.1.5-rc.3 || ^0.1.7-rc.1 || ^0.2.0-rc.1",
@@ -23,6 +34,80 @@ diff --git a/package.json b/package.json
 +    "@deepseek-ai/dsh-skill": "0.2.1-alpha.2",
 +    "@deepseek-ai/dsh-tools": "0.2.1-alpha.2",
 +    "@deepseek-ai/schemastery": "3.18.5-alpha.1"
-   },
-   "engines": {
-     "node": ">=22.19.0"
+diff --git a/skills/univer/SKILL.md b/skills/univer/SKILL.md
+index 2aca0e0474ff10b340a7e418ade6e95c9dc26b92..66967f794d2aa8dd9d9f04d1e2cda8292cdaf56d 100644
+--- a/skills/univer/SKILL.md
++++ b/skills/univer/SKILL.md
+@@ -3 +3 @@ name: univer
+-description: Create, inspect, edit, import, export, and hand off multi-Unit .univer files through DSH tools and isolated worktrees. Use proactively for any task involving .univer files, spreadsheets or .xlsx/.csv/.tsv data, presentations or .pptx slides, .docx documents, Base databases, Board canvases, cross-Unit content, or exact Univer Facade API authoring; load this before the matching Unit skill.
++description: Create, inspect, edit, import, export, and hand off live multi-Unit .univer documents through DSH tools. Use for existing .univer files, explicitly requested interactive Univer work, custom layouts, Base, Board, and cross-Unit content; load this before the matching Unit skill. For ordinary new DOCX/PPTX/XLSX exports, prefer word_create/slides_create/workbook_create when available.
+@@ -8 +8 @@ description: Create, inspect, edit, import, export, and hand off multi-Unit .uni
+-Use the structured `univer_*` tools whenever the task creates, reads, changes, converts, or reviews office content. Do not wait for the user to name a tool. Do not invoke a global `univer` CLI, edit `.univer` storage directly, or substitute openpyxl, python-pptx, python-docx, ZIP manipulation, or another writer.
++Choose one authoring workflow for the requested deliverable. For an ordinary new editable DOCX, PPTX, or XLSX export, prefer `word_create`, `slides_create`, or `workbook_create` when available; do not also create a `.univer` container for that same output. Existing `.univer` documents, explicitly requested live Univer editing, custom layouts, Base, Board, and cross-Unit content use the structured `univer_*` tools below. Within that workflow, do not invoke a global `univer` CLI, edit `.univer` storage directly, or substitute openpyxl, python-pptx, python-docx, ZIP manipulation, or another writer.
+@@ -49 +49 @@ Only `colorEditable: true` resources may follow an authored color. Fixed logos,
+-1. Call `univer_status` to discover Unit IDs and worktree states.
++1. For an existing file or worktree, call `univer_status` to discover Unit IDs and states. Reuse the IDs and current state returned by your own successful creation/write calls; do not query unchanged status after every mutation.
+@@ -55,5 +55,5 @@ Only `colorEditable: true` resources may follow an authored color. Fixed logos,
+-7. Read the changed scope with `univer_inspect`; use a fresh read-only `univer_execute` when inspection omits a required model field.
+-8. For every changed Slide page, call `univer_lint` and resolve or explicitly justify each finding.
+-9. For visually relevant changes, call `univer_screenshot` with an explicit workspace output directory and the narrowest useful Unit-specific target. Inspect every returned image; screenshots complement rather than replace structural readback or Slide lint.
+-10. Export with `univer_export`, or print a PDF with `univer_print_pdf`, only when requested and only from the verified scope.
+-11. Mark the worktree `ready` and confirm it with `univer_status`.
++7. Complete the content or related edit batch, then read its changed scope once with `univer_inspect`. Use one fresh read-only `univer_execute` only for required model fields missing from inspection.
++8. Check all changed Slide pages together with `univer_lint`; resolve or explicitly justify each finding before delivery.
++9. For visually relevant changes, call `univer_screenshot` with an explicit workspace output directory and the narrowest useful Unit-specific target. Inspect every returned image once; screenshots complement rather than replace structural readback or Slide lint. Fix concrete defects together and recheck only changed content and anything affected by the fixes, including shared styles or reflow. Reuse successful images of unchanged content.
++10. Export with `univer_export`, or print a PDF with `univer_print_pdf`, once when requested and only from the verified scope.
++11. Mark the worktree `ready` and confirm it once with `univer_status`. Finish when the request and required checks pass; do not open another aesthetic review or re-export an unchanged result. Unresolved required defects must be fixed or clearly reported, never relabeled as a pass.
+@@ -71 +71 @@ Continue in the same worktree only for changes to the same task and only after `
+-3. Make the remaining changes and repeat the complete readback and Unit-specific verification.
++3. Batch the requested changes, then repeat readback and required Unit checks for changed content and any affected dependencies. Do not restart whole-document verification for an unrelated, unchanged scope.
+diff --git a/skills/univer-doc/SKILL.md b/skills/univer-doc/SKILL.md
+index 09e0c20c935349befe663dceecbdd6246f092001..b9fac3a69396b71ec9880fa9638fcb3c6643d589 100644
+--- a/skills/univer-doc/SKILL.md
++++ b/skills/univer-doc/SKILL.md
+@@ -3 +3 @@ name: univer-doc
+-description: Read, create, edit, paginate, chart, inspect, export, and review Univer Doc Units through DSH tools and the Lite Interface. Use proactively for paragraphs, rich text, lists, tasks, tables, images, charts, headers, footers, page layout, Traditional or Modern documents, docx import/export, and any Doc Unit task.
++description: Create, edit, inspect, and export existing or explicitly requested live Univer Doc Units, custom document layouts, images, tables, and native charts through DSH tools. For an ordinary new DOCX export, prefer word_create when available. Use this skill for the Univer workflow and verify completed edit batches rather than each individual mutation.
+@@ -144 +144 @@ fresh read-only execution with
+-After each mutation:
++Complete the document or batch related paragraph, table, and style changes before verification; do not inspect or screenshot after each individual mutation.
+@@ -146,5 +146,5 @@ After each mutation:
+-1. Call `univer_inspect` for the document overview and relevant paragraph/range when supported.
+-2. Use a fresh read-only `univer_execute` to confirm full paragraph text/order, stable IDs, styles, lists/tasks, table dimensions, image identities, chart descriptions, document flavor, section breaks, headers, footers, and page setup required by the task.
+-3. Call `univer_screenshot` with the Doc `unitId`, selected worktree or trunk, and an explicit workspace `output` directory. Inspect every returned page PNG for wrapping, physical pagination, image placement, and layout failures. Logical inspection alone cannot prove these facts.
+-4. If `.docx` delivery is requested, call `univer_export` only after structural readback succeeds.
+-5. Follow the `univer` ready/status handoff workflow.
++1. Call `univer_inspect` once for the changed document scope and relevant paragraph/range when supported.
++2. Only when inspection omits a required field, use one fresh read-only `univer_execute` to confirm the task-relevant text/order, stable IDs, styles, lists/tasks, table dimensions, image identities, charts, flavor, section breaks, headers, footers, or page setup.
++3. For visually relevant changes, call `univer_screenshot` with the Doc `unitId`, selected worktree or trunk, and an explicit workspace `output` directory. Inspect every returned page PNG once for wrapping, pagination, image placement, and layout failures. Logical inspection alone cannot prove these facts. Fix concrete defects together, then recheck changed content and pages affected by reflow or shared styles; reuse successful unchanged previews.
++4. If `.docx` delivery is requested, export once after required structural and visual checks succeed.
++5. Follow the `univer` ready/status handoff once, then deliver. Do not add an unrequested design review or continue polishing an already compliant document; report unresolved required defects rather than claim success.
+diff --git a/skills/univer-slide/SKILL.md b/skills/univer-slide/SKILL.md
+index 6d9d03f0cf691d9a53386d7bcbf570798c34b8c0..8eaf4fdcf7a3af53eece45ee0dcdcbf94afe8276 100644
+--- a/skills/univer-slide/SKILL.md
++++ b/skills/univer-slide/SKILL.md
+@@ -3 +3 @@ name: univer-slide
+-description: Create, redesign, edit, inspect, lint, export, and review Univer Slide Units through DSH tools and the Lite Interface. Use proactively for presentations, slide decks, pages, SVG-authored layouts, shapes, text, images, tables, charts, transitions, pptx import/export, or any request whose deliverable is a presentation; generated pages should use univer_compile_svg and every changed page should use univer_lint.
++description: Create, redesign, edit, inspect, lint, export, and review existing or explicitly requested live Univer Slide Units and custom layouts. For an ordinary new PPTX export, prefer slides_create when available. In the Univer workflow use SVG compilation for generated page content, then verify completed page batches with inspect, lint, and required visual checks.
+@@ -18 +18 @@ Facade page indexes are zero-based (`getSlideByIndex`, `getSlides()[i]`). Tool p
+-- Verify every changed page: `univer_inspect`, then `univer_lint`, then `univer_screenshot` and inspect the returned PNG.
++- Verify completed page batches: inspect the changed scope once, lint every changed page, then take the required screenshots and inspect every returned PNG. Recheck only fixes and their affected content.
+@@ -41 +41 @@ Adjacent pages should not repeat the same structure. For reconstruction, transcr
+-### 2. Build each page in a closed loop
++### 2. Build a coherent page batch
+@@ -43 +43 @@ Adjacent pages should not repeat the same structure. For reconstruction, transcr
+-Finish page N before authoring page N+1.
++Prepare the complete deck or requested related pages from the fixed specification before review. Do not stop after every drawing operation or page to start another overview, screenshot, or design review.
+@@ -48,3 +48,3 @@ Finish page N before authoring page N+1.
+-4. Clear every compiler warning. Review every returned lint; retain one only when intentional and justified by evidence.
+-5. Call `univer_inspect` for the Slide Unit, then `univer_lint` for page N.
+-6. Fix the SVG and repeat replacement until the page is clean or every surviving lint has an explicit justification.
++4. Collect compiler warnings and returned lint for the batch; resolve them or retain only intentional findings justified by evidence. A failed compile is not a verified page.
++5. Once the batch is written, inspect the changed Slide scope once and call `univer_lint` for all changed pages together.
++6. Fix concrete defects in the affected SVGs together, replace those same pages, and repeat the necessary checks only for changed pages and related content affected by the fixes. Do not recompile or inspect unchanged pages just to repeat a successful check.
+@@ -56 +56 @@ Never use `mode: "add"` to fix a page. Add overlays the corrected content while
+-After every page passes its own loop, call `univer_screenshot` for every page and review the returned PNGs in batches of at most five pages. Pass the explicit Slide `pages` and a workspace `output` directory; use `contactSheet: true` only as an additional deck overview, never as the only per-page evidence. Check:
++After structural checks and lint pass for the complete deck or edit batch, take one required visual review. A new deck still requires screenshots of every page; an existing-deck edit requires the changed and affected pages. Review returned PNGs in batches of at most five pages. Pass explicit Slide `pages` and a workspace `output` directory; use `contactSheet: true` only as an additional overview, never as the only per-page evidence. Check:
+@@ -67 +67 @@ After every page passes its own loop, call `univer_screenshot` for every page an
+-Treat each defect as a pattern: search all page SVGs for the same mistake, fix sources, replace affected pages, rerun their inspect/lint loop, and re-screenshot the affected pages. Record an explicit PASS or FAIL with observed evidence for every checklist item; report anything that genuinely requires human redesign.
++When a concrete defect can affect other pages, search for that same pattern, fix the affected sources together, replace only those pages, and repeat their required inspect/lint/visual checks. Reuse successful screenshots of unchanged pages. Report unresolved defects with evidence; do not invent a per-item report unless requested or start another aesthetic review once the brief and required checks pass.

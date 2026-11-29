@@ -253,6 +253,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
 }
 
+const SKILL_USE_GUIDANCE = [
+  'If the user names a skill, call the `skill` tool with its exact name before taking task actions. Otherwise load applicable skills when the task clearly matches their descriptions, except for the direct-tool workflow below. This catalog contains summaries only; do not infer or follow unloaded skill instructions.',
+  'Use an available tool directly only when it explicitly documents the complete workflow for this request, the request fits its supported scope, and neither the user nor applicable AGENTS.md requires another environment or library. Do not load a skill merely to repeat setup or checks the tool already performs. Preserve required checks, and load necessary skills before custom authoring, existing-file edits, layout review, or unsupported steps.',
+].join('\n')
+
 function renderCatalogMessage(entries: SkillCatalogSource['entries']): UserMessage {
   return createUserMessage({
     content: [{
@@ -265,7 +270,7 @@ function renderCatalogMessage(entries: SkillCatalogSource['entries']): UserMessa
         ...renderCatalogEntries(entries),
         '</available_skills>',
         '',
-        "If the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.",
+        SKILL_USE_GUIDANCE,
         'A user may also invoke a skill directly; its <skill_content> block then appears in this conversation. Follow it, and do not call the `skill` tool again for that skill.',
         '</system-reminder>',
       ].join('\n'),
@@ -285,7 +290,8 @@ function renderCatalogUpdate(entries: SkillCatalogSource['entries']): UserMessag
       'A user may still invoke a skill directly; its <skill_content> block then appears in this conversation. Follow it, and do not call the `skill` tool for it.',
     ]
     : [
-      'Use only names in this replacement catalog. If the user names a listed skill, or the task clearly matches its description, call the `skill` tool with the exact name before acting.',
+      'Use only names in this replacement catalog.',
+      SKILL_USE_GUIDANCE,
       'A user may also invoke a skill directly; its <skill_content> block then appears in this conversation. Follow it, and do not call the `skill` tool again for that skill.',
     ]
   return createUserMessage({

@@ -92,6 +92,9 @@ async function setup(mode = 'danger-full-access', options: object = {}) {
 it('exposes all five named schemas through a real Loader and unregisters them on disposal', async () => {
   const { ctx } = await setup()
   expect(ctx.tools.schemas().map(entry => entry.name)).toEqual(expect.arrayContaining(['word_create', 'slides_create', 'workbook_create', 'office_inspect', 'office_patch']))
+  const creation = ctx.tools.schemas().filter(entry => ['word_create', 'slides_create', 'workbook_create'].includes(entry.name))
+    .map(entry => ({ name: entry.name, description: entry.description }))
+  expect(creation).toMatchSnapshot()
   const office = [...ctx.loader.entries()].find(entry => entry.options.name === 'office')!
   await office.fiber!.dispose()
   expect(ctx.tools.schemas().some(entry => entry.name === 'word_create')).toBe(false)
@@ -117,7 +120,9 @@ describe.skipIf(!runtime)('bundled Python creates actual editable files', () => 
     ['workbook_create', { title: '收入明细', sheets: [{ name: '明细', rows: [['月份', '收入'], ['一月', 10], ['二月', 20], ['文本', '=not_a_formula']], column_widths: [{ column: 'A', width: 24 }] }] }, 'xlsx'],
   ] as const)('creates and independently reopens %s in one tool call', async (name, input, extension) => {
     const { root, execute } = await setup()
+    const started = performance.now()
     const result = await execute(name, input)
+    const elapsed = performance.now() - started
     expect(result.isError, JSON.stringify(result)).toBe(false)
     const files = (await readdir(root)).filter(path => path.endsWith(`.${extension}`))
     expect(files).toHaveLength(1)
@@ -125,6 +130,11 @@ describe.skipIf(!runtime)('bundled Python creates actual editable files', () => 
     if (process.env.DSH_OFFICE_SAMPLE_DIR !== undefined) {
       await mkdir(process.env.DSH_OFFICE_SAMPLE_DIR, { recursive: true })
       await cp(join(root, files[0]!), join(process.env.DSH_OFFICE_SAMPLE_DIR, files[0]!), { errorOnExist: true, force: false })
+      await writeFile(join(process.env.DSH_OFFICE_SAMPLE_DIR, `${files[0]!}.creation.json`), JSON.stringify({
+        tool: name, tool_calls: 1, elapsed_ms: elapsed, result: result.value,
+        source_sha256: createHash('sha256').update(await readFile(join(root, files[0]!))).digest('hex'),
+        visual_verified: false,
+      }, null, 2) + '\n', { flag: 'wx' })
     }
     const python = join(runtime!, 'dependencies/python', process.platform === 'win32' ? 'python.exe' : 'bin/python3')
     const check = await execa(python, [join(assets, 'scripts/check_office.py'), join(root, files[0]!)])

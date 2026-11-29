@@ -14,6 +14,8 @@ import { hasCurrentHumanRequest, videoGenerationIntentOf } from './video-generat
 export interface MediaV2ToolOptions {
   client: MediaV2Client
   pollIntervalMs: number
+  /** Known image tasks use this cadence; omission preserves the shared interval for existing callers. */
+  imagePollIntervalMs?: number
   taskTimeoutMs: number
   capture(signal: AbortSignal): Promise<MediaV2Account>
   /** Validate the exact local plan/target against this captured account, actual chat and workspace. */
@@ -111,7 +113,8 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
             record = admission ? await options.client.submit(account, id, signal) : await options.client.query(account, id, signal)
             while (record.task?.is_final !== true) {
               job.updateProgress(record.task?.status === 'running' ? '生成或处理中' : '等待原任务结果')
-              await delay(options.pollIntervalMs, undefined, { signal })
+              await delay(record.task?.kind === 'image' ? options.imagePollIntervalMs ?? options.pollIntervalMs
+                : options.pollIntervalMs, undefined, { signal })
               await validateRecord(context, account, record)
               record = await options.client.query(account, id, signal)
             }

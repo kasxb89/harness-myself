@@ -51,10 +51,12 @@ agent 可以在会话期间发现并加载 skill。在首次请求前，如果�
 
 ### 模型得到什么
 
-- **会话目录。** 当存在模型可调用 skill 且 `skill` 工具可见时，agent 会在首次请求前收到一条持久的用户角色消息，列出每个 skill 的名称与有长度上限的描述；该消息告诉模型在着手任务前先用工具加载 skill，且绝不能仅凭摘要推断指令。
+- **会话目录。** 当存在模型可调用 skill 且 `skill` 工具可见时，agent 会在首次请求前收到一条持久的用户角色消息，列出每个 skill 的名称与有长度上限的描述。该消息说明何时加载适用技能，何时使用明确覆盖完整流程的直接工具路径；它绝不允许仅凭摘要推断技能指令。
 - **加载工具。** 模型以精确的 skill 名称调用 `skill`，并收到完整指令正文以及规范的 `<skill_content>` 块中的资源指引；该结果作为普通工具历史保留。
 - **用户显式调用。** 直接用户输入中的 `/name` token 若指名某个用户可调用 skill，会把该 skill 的指令注入该步骤，而无需模型自行加载。
 - **实时目录更新。** 后续成员关系、描述或可见性变化会追加完整的替换目录；删除全部 skill 时会追加空目录，停用较早的名称。
+
+只有工具文档覆盖完整请求，且用户或适用的 AGENTS.md 没有指定其他环境或库时，直接工具流程才可省去重复的技能加载。工具要求的检查仍然必须完成。定制创作、已有文件编辑、版式检查和不受支持的步骤仍须加载必要技能。这些指引不改变执行权限，也不代表已测得模型延迟下降。已有目录消息仍保留在追加式历史中；升级后，仅目录条目不变不会重新发布说明文字。
 
 ### 可观察的成功与失败
 
@@ -123,7 +125,8 @@ A skill is a reusable set of task-specific instructions. The following skills ar
 - `<name>`: <normalized-and-capped-description>
 </available_skills>
 
-If the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.
+If the user names a skill, call the `skill` tool with its exact name before taking task actions. Otherwise load applicable skills when the task clearly matches their descriptions, except for the direct-tool workflow below. This catalog contains summaries only; do not infer or follow unloaded skill instructions.
+Use an available tool directly only when it explicitly documents the complete workflow for this request, the request fits its supported scope, and neither the user nor applicable AGENTS.md requires another environment or library. Do not load a skill merely to repeat setup or checks the tool already performs. Preserve required checks, and load necessary skills before custom authoring, existing-file edits, layout review, or unsupported steps.
 A user may also invoke a skill directly; its <skill_content> block then appears in this conversation. Follow it, and do not call the `skill` tool again for that skill.
 </system-reminder>
 ```

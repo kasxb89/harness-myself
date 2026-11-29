@@ -381,7 +381,7 @@ Host 在原生目录 GET 中发送 `X-Yunshu-Media-Pricing-Version: 2`，以读�
 
 本地 `yunshu-media-agent` 技能通过现有原生工具编排创作，不调用网站私有 Agent。原生报价可显式关联 `plan_id`，并可指定 `shot_ids` 或 `asset_id`；关联前检查当前账号、聊天、工作区及计划目标。这些关联只写入原操作的本地日志，不改变服务端请求或其哈希。`get_creation_plan` 从归属匹配的日志派生 `native_operations`，保留原 UUID、归一化参数、整笔报价、任务状态和全部已保存产物。原回执存储不可用时单独说明，计划仍可读取。读取计划不会轮询、提交或恢复生成；真人另行要求的新作品即使用同一计划，也保留独立操作。
 
-内置工具通过 `list_media_models_v2`、`upload_media_asset`、`quote_media_operation`、`generate_media_operation` 和 `query_media_operation` 使用相同参数与回执。生成由当前账号的后台任务执行；查询和部分下载恢复只读取原任务，保存所有分层图片、GIF 和矢量文件。SVG 作为文件下载，不插入应用 DOM。停止本地等待不代表取消已被上游接受的任务。
+内置工具通过 `list_media_models_v2`、`upload_media_asset`、`quote_media_operation`、`generate_media_operation` 和 `query_media_operation` 使用相同参数与回执。生成由当前账号的后台任务执行。已确认类型为图片的任务使用 `imagePollIntervalMs`（默认 2000 毫秒）；其他类型和类型尚未确认的任务继续使用 `videoPollIntervalMs`（6000 毫秒）。浏览器表单使用的目录通用 `poll_after_ms` 提示保持独立。查询和部分下载恢复只读取原任务，保存所有分层图片、GIF 和矢量文件。SVG 作为文件下载，不插入应用 DOM。停止本地等待不代表取消已被上游接受的任务。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现

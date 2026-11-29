@@ -51,10 +51,12 @@ The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-a
 
 ### What the model gets
 
-- **A session catalog.** When model-invocable skills exist and the `skill` tool is visible, the agent receives a durable user-role message before its first request, listing each skill's name and a capped description; the message tells the model to load a skill with the tool before acting on it, and never to infer instructions from the summary alone.
+- **A session catalog.** When model-invocable skills exist and the `skill` tool is visible, the agent receives a durable user-role message before its first request, listing each skill's name and a capped description. The message explains when to load applicable skills or use an explicitly complete direct-tool workflow; it never permits inferring skill instructions from summaries.
 - **A loader tool.** The model calls `skill` with the exact skill name and receives the full instruction body plus resource guidance in a canonical `<skill_content>` block; the result is retained as ordinary tool history.
 - **Explicit user invocation.** A `/name` token in direct user input that names a user-invocable skill injects that skill's instructions into the step, without the model having to load it.
 - **Live catalog updates.** Later membership, description, or visibility changes append a complete replacement catalog; removing every skill appends an empty catalog that retires older names.
+
+A direct-tool workflow avoids a redundant skill load only when its documented scope covers the complete request and no user or applicable AGENTS.md requirement selects another environment or library. Tool-required checks remain mandatory. Custom authoring, existing-file edits, layout review and unsupported steps still load the necessary skills. This guidance does not change execution permissions or establish a measured reduction in model latency. Existing catalog messages stay in append-only history; unchanged catalog entries alone do not republish prose after an upgrade.
 
 ### Observable success and failures
 
@@ -123,7 +125,8 @@ A skill is a reusable set of task-specific instructions. The following skills ar
 - `<name>`: <normalized-and-capped-description>
 </available_skills>
 
-If the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.
+If the user names a skill, call the `skill` tool with its exact name before taking task actions. Otherwise load applicable skills when the task clearly matches their descriptions, except for the direct-tool workflow below. This catalog contains summaries only; do not infer or follow unloaded skill instructions.
+Use an available tool directly only when it explicitly documents the complete workflow for this request, the request fits its supported scope, and neither the user nor applicable AGENTS.md requires another environment or library. Do not load a skill merely to repeat setup or checks the tool already performs. Preserve required checks, and load necessary skills before custom authoring, existing-file edits, layout review, or unsupported steps.
 A user may also invoke a skill directly; its <skill_content> block then appears in this conversation. Follow it, and do not call the `skill` tool again for that skill.
 </system-reminder>
 ```

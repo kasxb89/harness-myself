@@ -1,0 +1,18 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`exposes all five named schemas through a real Loader and unregisters them on disposal 1`] = `
+[
+  {
+    "description": "Use this directly for an ordinary new editable Word document. Send all content once using native headings, paragraphs, tables, and local images; skip separate setup and structural checks because they are included. For complex designs, templates, tracked edits, or existing files use the Office skill. When visual_check_required is true, check the completed document once, batch real fixes, recheck affected pages, then present. Do not add unrequested outline approval or another design review.",
+    "name": "word_create",
+  },
+  {
+    "description": "Use this directly for an ordinary new 16:9 editable PowerPoint deck. Send the complete deck once using native text, tables, charts, notes, and local images. Each slide supports body text plus one image, table, or chart; structural checks are included. Custom layouts and existing decks use the Office skill. Check the completed deck in one review, batch real fixes, recheck affected slides, then present. Do not pause for per-slide review or unrequested outline approval.",
+    "name": "slides_create",
+  },
+  {
+    "description": "Use this directly for an ordinary new editable Excel workbook with typed data, header styles, widths, number formats, and explicit formulas. Send the complete workbook once; formulas are recalculated with bundled LibreOffice and checked, while data strings beginning = stay text. Do not repeat setup, structural checks, or successful recalculation. Deliver after applicable checks pass. Complex workbooks, large local data, charts, and existing-file edits use the Office skill.",
+    "name": "workbook_create",
+  },
+]
+`;

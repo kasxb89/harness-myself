@@ -2773,7 +2773,7 @@ export function apply(ctx: Context, config: Config): void {
       }
       return { planId, sessionId: owner.sessionId, workspaceRoot: owner.workspaceRoot, ...target }
     },
-    pollIntervalMs: resolved.videoPollIntervalMs,
+    pollIntervalMs: resolved.videoPollIntervalMs, imagePollIntervalMs: resolved.imagePollIntervalMs,
     taskTimeoutMs: Math.max(resolved.videoTaskTimeoutMs, resolved.imageTaskTimeoutMs),
     readAsset: (value, exec, maximum) => readMediaV2File(value, exec.agent?.session, ctx.get('attachments'), ctx.get('fs'), maximum, exec.signal) })
   const showcaseProxy = createShowcaseProxy({ ...demandProxyOptions,

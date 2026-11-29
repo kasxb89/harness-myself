@@ -317,7 +317,8 @@ describe('dsh-tool-skill', () => {
             '- `z-skill`: Long description Long description Long descript...',
             '</available_skills>',
             '',
-            "If the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.",
+            'If the user names a skill, call the `skill` tool with its exact name before taking task actions. Otherwise load applicable skills when the task clearly matches their descriptions, except for the direct-tool workflow below. This catalog contains summaries only; do not infer or follow unloaded skill instructions.',
+            'Use an available tool directly only when it explicitly documents the complete workflow for this request, the request fits its supported scope, and neither the user nor applicable AGENTS.md requires another environment or library. Do not load a skill merely to repeat setup or checks the tool already performs. Preserve required checks, and load necessary skills before custom authoring, existing-file edits, layout review, or unsupported steps.',
             'A user may also invoke a skill directly; its <skill_content> block then appears in this conversation. Follow it, and do not call the `skill` tool again for that skill.',
             '</system-reminder>',
           ].join('\n'),
@@ -509,6 +510,9 @@ describe('dsh-tool-skill', () => {
     if (addition?.type !== 'user/message') throw new Error('expected catalog addition')
     expect(JSON.stringify(addition.data.content)).toContain('first-skill')
     expect(JSON.stringify(addition.data.content)).toContain('second-skill')
+    expect(JSON.stringify(addition.data.content)).toContain('complete workflow for this request')
+    expect(JSON.stringify(addition.data.content)).toContain('neither the user nor applicable AGENTS.md requires another environment or library')
+    expect(JSON.stringify(addition.data.content)).toContain('load necessary skills before custom authoring, existing-file edits, layout review, or unsupported steps')
 
     disposeSecond()
     disposeFirst()

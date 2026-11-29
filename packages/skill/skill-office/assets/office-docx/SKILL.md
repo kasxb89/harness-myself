@@ -13,6 +13,8 @@ Keep source scripts, intermediate files, and final documents in the task workspa
 
 For supported existing-file edits, use `office_inspect` then `office_patch` with its exact `source_sha256`. It preserves unrelated package parts and publishes a new file. A compatibility warning or unsupported operation means continue the programmable workflow below rather than refuse the user’s request. A changed source requires a fresh inspection; do not overwrite or blindly retry against stale indices.
 
+Use the supplied brief and content to finish the document before checking it. Batch related paragraph, table, and style edits in one tool call or script rather than inspecting or rendering after each mutation. Do not add outline approval or a separate design review unless the user asks or essential information is missing.
+
 ## Create and edit
 
 For existing files, inspect paragraphs, runs, tables, sections, headers, and footers before changing the affected content. Save to a new file unless the user requests an in-place edit. Replacing a paragraph's `.text` destroys its run formatting; change the relevant runs when formatting must survive. Reconstructing the whole document can lose features outside python-docx's supported editing API.
@@ -35,7 +37,7 @@ python-docx does not paginate or render documents. Do not represent ordinary rep
 
 ## Check and deliver
 
-For a file created or changed by a custom script, run the shared checker with the selected Python executable; `<skill-directory>` is this loaded skill's resource base. `word_create` and `office_patch` already perform this check:
+After a custom script finishes the complete edit batch, run the shared checker once with the selected Python executable; `<skill-directory>` is this loaded skill's resource base. `word_create` and `office_patch` already perform this check:
 
 ```text
 <python> <skill-directory>/../scripts/check_office.py <document.docx> --out <checks.json>
@@ -55,7 +57,7 @@ Use the `libreofficeKit.node` and `libreofficeKit.cli` absolute paths supplied i
 
 Only for a user-requested PDF deliverable, run `"<node>" "<cli>" convert --input report.docx --output report.pdf`. Visual inspection alone does not require PDF conversion.
 
-Choose pages relevant to the requested edit; inspect all pages when whole-document layout is required. Batch selected pages in one call and use the returned manifest's page count, image paths, and missing-font diagnostics. Output directories and converted files must be new. Reuse images for the same saved document; render again only after a source change, for an unrendered page, or to diagnose a concrete failure. Check page breaks, clipped text, headings, and table widths. Do not repeatedly export unchanged documents or infer visual overflow solely from guessed text geometry.
+After the complete document or edit batch is saved, render the relevant pages together and inspect them once; inspect all pages when whole-document layout is required. Use the manifest's page count, images, and missing-font diagnostics to check page breaks, clipped text, headings, and table widths. Fix concrete defects together, then recheck changed pages and pages affected by reflow or shared styles. Output directories and converted files must be new. Reuse successful images of unchanged saved content; do not repeatedly export the document, infer visual overflow from guessed geometry, or start another aesthetic review after the brief and required checks pass.
 
 If this deployment explicitly disables the CLI but `render_document` is provided, use it without `pages` first and read its returned images only on a ready result; `status: "skipped"` ends visual checking. If neither renderer is available or rendering fails, preserve the usable source and report the inspection limit. Do not search for COM automation, install conversion packages, or build another rendering pipeline for routine QA. LibreOffice pagination can differ from Microsoft Word. Once the requested content and applicable checks pass, deliver the document.
 

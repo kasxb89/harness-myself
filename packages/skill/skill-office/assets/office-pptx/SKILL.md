@@ -13,6 +13,8 @@ Keep scripts and output files in the task workspace. The runtime and skill direc
 
 For supported existing-file edits, use `office_inspect` then `office_patch` with its exact `source_sha256`. It preserves unrelated package parts and publishes a new file. A compatibility warning or unsupported operation means continue the programmable workflow below rather than refuse the user’s request. A changed source requires a fresh inspection; do not overwrite or blindly retry against stale indices.
 
+Use the supplied brief and content to prepare the complete deck before checking it. Batch related edits in one tool call or script rather than stopping after each slide to inspect, render, or redesign. Do not add outline approval or a separate design review unless the user asks or essential information is missing.
+
 ## Create and edit
 
 Use `python-pptx` to inspect or modify an existing presentation. Inspect slide layouts, text runs, images, tables, and charts before editing. Change only the requested content, preserve mixed text formatting, and save to a new file unless the user requests an in-place edit. Rebuilding slides can discard unsupported animation, SmartArt, or other extension content.
@@ -61,7 +63,7 @@ Check that text and images fit the slide dimensions, titles form a useful sequen
 
 ## Check and deliver
 
-For a file created or changed by a custom script, run the shared checker with the selected Python executable; `<skill-directory>` is this loaded skill's resource base. `slides_create` and `office_patch` already perform this check:
+After a custom script finishes the complete edit batch, run the shared checker once with the selected Python executable; `<skill-directory>` is this loaded skill's resource base. `slides_create` and `office_patch` already perform this check:
 
 ```text
 <python> <skill-directory>/../scripts/check_office.py <presentation.pptx> --out <checks.json>
@@ -81,7 +83,7 @@ Use the `libreofficeKit.node` and `libreofficeKit.cli` absolute paths supplied i
 
 Only for a user-requested PDF deliverable, run `"<node>" "<cli>" convert --input report.pptx --output report.pdf`. Visual inspection alone does not require PDF conversion.
 
-Batch affected slides in one call; inspect every slide for a new deck or a whole-deck design review. Read the returned manifest and selected image paths, including missing-font diagnostics. Outputs must be new directories/files. Retain and reuse previews for the same saved source; rerender only after edits, for missing slides, or to diagnose a concrete failure. Check clipping, alignment, contrast, and chart labels. Do not substitute guessed geometry for visual evidence or repeat successful exports of unchanged slides.
+After the complete deck or edit batch is saved, render its required slides together and inspect them once. A new deck or whole-deck design review still requires every slide. Read the manifest, selected images, and missing-font diagnostics; check clipping, alignment, contrast, and chart labels. Fix concrete defects together, then recheck only changed slides and any related content affected by those fixes. Outputs must be new directories/files. Reuse successful previews of unchanged saved content; do not repeat successful exports, replace visual evidence with guessed geometry, or start another aesthetic review after the brief and required checks pass.
 
 If this deployment explicitly disables the CLI but `render_document` is provided, call it without `pages` first and inspect images only on a ready result; `status: "skipped"` ends visual checking. If rendering is unavailable or fails, retain the usable source and report the inspection limit. Do not search for COM automation, install conversion packages, or build another renderer for routine QA. LibreOffice previews do not certify pixel-identical PowerPoint or Keynote output, animation, or media playback. Deliver once the requested content and applicable checks pass.
 

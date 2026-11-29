@@ -64,7 +64,14 @@ describe('bundled Office skills', () => {
       }
       const assets = skill!.content.split('\n').filter(line => line.startsWith('Reuse local images supplied for this task first.'))
       expect(assets).toHaveLength(name === 'office-pptx' ? 1 : 0)
-      expect({ description: skill!.description, ordinary, programmable: paragraphs[2], pdf, assets }).toMatchSnapshot()
+      const delivery = paragraphs.filter(paragraph => paragraph.includes('Batch related') || paragraph.includes('recheck'))
+      expect(delivery.some(paragraph => paragraph.includes('before checking'))).toBe(true)
+      expect(delivery.some(paragraph => paragraph.includes('required checks pass') || paragraph.includes('structural and data checks pass'))).toBe(true)
+      expect(skill!.content).toContain('run the shared checker once')
+      if (name === 'office-pptx') expect(skill!.content).toContain('still requires every slide')
+      else if (name === 'office-docx') expect(skill!.content).toContain('pages affected by reflow or shared styles')
+      else expect(skill!.content).toContain('recheck the changed ranges and their dependent results')
+      expect({ description: skill!.description, ordinary, programmable: paragraphs[2], pdf, assets, delivery }).toMatchSnapshot()
     } finally {
       await ctx.fiber.dispose()
     }
