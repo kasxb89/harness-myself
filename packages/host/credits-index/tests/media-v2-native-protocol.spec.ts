@@ -77,6 +77,16 @@ describe('exact specification price metadata', () => {
   it.each(['exact_specification_pricing_v1', 'explicit_requote_v1'])('rejects nonboolean %s', (key) => {
     expect(() => parseMediaV2Catalog({ ...catalog, capabilities: { ...catalog.capabilities, [key]: 'true' } })).toThrow()
   })
+  it('retains empty optional string price selections without accepting empty identities or control characters', () => {
+    const selected = { ...row, parameters: { style: '', version: '', mode: 'text-to-image', count: 1 } }
+    const read = (candidate: Parameters<typeof readMediaV2SpecificationPricing>[0]['specification_rows']) =>
+      readMediaV2SpecificationPricing({ ...pricing, specification_rows: candidate })
+    expect(read([selected])?.specification_rows).toEqual([selected])
+    for (const changed of [{ ...selected, id: '' }, { ...selected, policy_revision: '' },
+      { ...selected, parameters: { style: '\u0000' } }, { ...selected, parameters: { version: 'v'.repeat(4001) } }]) {
+      expect(read([changed])).toBeNull()
+    }
+  })
   it('preserves malformed exact metadata locally but refuses to trust it, without breaking unrelated models', () => {
     const invalid = [{ ...row, total_cny: '1e3' }, { ...row, unit_price_cny: '-1' }, { ...row, quantity: 0 },
       { ...row, quantity: 0.5 }, { ...row, policy_revision: 'e'.repeat(64) }, { ...row, id: 'invalid id/path' },

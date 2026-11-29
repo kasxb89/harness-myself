@@ -272,7 +272,7 @@ MediaV2SpecificationPricing | null | undefined {
         for (const [name, value] of Object.entries(parameters)) {
           fieldName(name)
           if (name === 'prompt' || name === 'negative_prompt') invalid()
-          if (typeof value === 'string') values[name] = text(value, 4000)
+          if (typeof value === 'string') values[name] = value === '' ? '' : text(value, 4000)
           else if (typeof value === 'number' && Number.isFinite(value) || typeof value === 'boolean') values[name] = value
           else invalid()
         }
