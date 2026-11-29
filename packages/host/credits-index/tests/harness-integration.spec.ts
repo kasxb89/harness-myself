@@ -249,7 +249,7 @@ async function boot(
       if (url.pathname === '/harness/api/pricing') { answer(pricingRows); return }
       if (url.pathname === '/harness/v1/media-v2/models') {
         expect(request.headers.authorization).toBe(`Bearer ${relayKey}`)
-        expect(request.headers['x-yunshu-media-batch-version']).toBe('1')
+        expect(request.headers['x-yunshu-media-batch-version']).toBe('2')
         expect(request.headers['x-yunshu-media-pricing-version']).toBe('2')
         // This fixture represents the deployed legacy API before the native endpoint existed.
         response.writeHead(404); response.end('{}'); return

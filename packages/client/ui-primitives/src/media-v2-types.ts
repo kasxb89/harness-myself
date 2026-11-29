@@ -125,6 +125,8 @@ export interface MediaV2Quote {
   readonly credits: number
   readonly credits_per_yuan: number
   readonly expires_at: number
+  /** Original normalized values retain service-provided defaults without rewriting the submitted request. */
+  readonly parameters?: Readonly<Record<string, MediaV2Value>>
   readonly batch?: unknown
 }
 /** Host-owned original-operation view retained through quoting, acceptance and uncertain responses. */
@@ -145,6 +147,7 @@ export interface MediaV2Catalog {
     readonly material_conditions_v1?: boolean
     readonly parameter_conditions_v1?: boolean
     readonly native_video_batch_v1?: boolean
+    readonly native_media_batch_v2?: boolean
     readonly exact_specification_pricing_v1?: boolean
     readonly specification_pricing_v2?: boolean
     readonly pricing_units_v2?: readonly string[]
@@ -221,6 +224,7 @@ export function parseMediaV2Catalog(value: unknown): MediaV2Catalog {
   const materialConditions = capabilities?.material_conditions_v1
   const parameterConditions = capabilities?.parameter_conditions_v1
   const nativeBatch = capabilities?.native_video_batch_v1
+  const nativeMediaBatch = capabilities?.native_media_batch_v2
   const exactPricing = capabilities?.exact_specification_pricing_v1
   const pricingV2 = capabilities?.specification_pricing_v2
   const pricingUnits = capabilities?.pricing_units_v2
@@ -232,6 +236,7 @@ export function parseMediaV2Catalog(value: unknown): MediaV2Catalog {
   if (materialConditions !== undefined && typeof materialConditions !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
   if (parameterConditions !== undefined && typeof parameterConditions !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
   if (nativeBatch !== undefined && typeof nativeBatch !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
+  if (nativeMediaBatch !== undefined && typeof nativeMediaBatch !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
   if (exactPricing !== undefined && typeof exactPricing !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
   if (pricingV2 !== undefined && typeof pricingV2 !== 'boolean') throw new Error('MEDIA_V2_CATALOG_INVALID')
   if (pricingUnits !== undefined && (!Array.isArray(pricingUnits) || pricingUnits.length > 32
@@ -278,6 +283,7 @@ export function parseMediaV2Catalog(value: unknown): MediaV2Catalog {
       ...materialConditions === undefined ? {} : { material_conditions_v1: materialConditions },
       ...parameterConditions === undefined ? {} : { parameter_conditions_v1: parameterConditions },
       ...nativeBatch === undefined ? {} : { native_video_batch_v1: nativeBatch },
+      ...nativeMediaBatch === undefined ? {} : { native_media_batch_v2: nativeMediaBatch },
       ...exactPricing === undefined ? {} : { exact_specification_pricing_v1: exactPricing },
       ...pricingV2 === undefined ? {} : { specification_pricing_v2: pricingV2 },
       ...pricingUnits === undefined ? {} : { pricing_units_v2: pricingUnits },
@@ -331,9 +337,18 @@ export function parseMediaV2Record(value: unknown): MediaV2Record {
       || typeof quote.retail_cny !== 'string' || !/^\d+(?:\.\d+)?$/u.test(quote.retail_cny) || !finite(quote.credits) || quote.credits < 0
       || !finite(quote.credits_per_yuan) || quote.credits_per_yuan <= 0 || !finite(quote.expires_at)
       || quote.model_version !== undefined && !text(quote.model_version)) throw new Error('MEDIA_V2_RECORD_INVALID')
+    const quotedParameters = mediaV2Object(quote.parameters), admittedQuoteParameters: Record<string, MediaV2Value> = {}
+    if (quote.parameters !== undefined) {
+      if (quotedParameters === null) throw new Error('MEDIA_V2_RECORD_INVALID')
+      for (const [name, value] of Object.entries(quotedParameters)) {
+        if (!isMediaV2Value(value)) throw new Error('MEDIA_V2_RECORD_INVALID')
+        admittedQuoteParameters[name] = value
+      }
+    }
     admittedQuote = { quote_id: quote.quote_id, client_operation_id: quote.client_operation_id, request_sha256: quote.request_sha256,
       retail_cny: quote.retail_cny, credits: quote.credits, credits_per_yuan: quote.credits_per_yuan, expires_at: quote.expires_at,
       ...typeof quote.model_version === 'string' ? { model_version: quote.model_version } : {},
+      ...quote.parameters === undefined ? {} : { parameters: admittedQuoteParameters },
       ...quote.batch === undefined ? {} : { batch: quote.batch } }
   }
   const quoteFailure = mediaV2Object(row.quote_failure)
@@ -462,7 +477,7 @@ export function readMediaV2Quantity(value: unknown): MediaV2Quantity | null {
     || row.default !== 1 || row.semantics !== 'native_operation_main_outputs' || !batchMeter(row.meter)
     || row.admission_unit !== 'native_operation' || row.admission_weight !== 1
     || row.partial_policy !== 'retain_reservation_until_complete' || !policyHash(row.policy_revision)
-    || !Array.isArray(row.modes) || row.modes.length === 0 || row.modes.length > 32 || !row.modes.every(text)
+    || !Array.isArray(row.modes) || row.modes.length > 32 || !row.modes.every(text)
     || new Set(row.modes).size !== row.modes.length) return null
   return { maximum: row.maximum, modes: row.modes }
 }
@@ -502,25 +517,28 @@ export function readMediaV2Batch(value: unknown, kind: 'quote' | 'task'): MediaV
 /**
  * Check a retained quote against its original request without multiplying the server's aggregate price.
  * @param record - Original operation and raw frozen quote metadata.
- * @param kind - Current media workspace; image quantity retains its existing schema behavior.
+ * @param kind - Original media workspace used to validate the batch's output measure.
  * @returns Whether this quote has supported, matching batch facts or remains a compatible single-output quote.
  */
 export function mediaV2QuoteBatchValid(record: MediaV2Record, kind: MediaV2Kind): boolean {
-  const count = record.request.parameters.count ?? 1
-  if (record.quote?.batch === undefined) return kind !== 'video' || count === 1
+  const count = record.request.parameters.count ?? record.quote?.parameters?.count ?? 1
+  if (record.quote?.batch === undefined) return count === 1
   const batch = readMediaV2Batch(record.quote.batch, 'quote')
-  return batch !== null && batch.requested_output_count === count
+  return batch !== null && batch.requested_output_count === count && (kind === 'video' || kind === 'image'
+    && batch.meter === 'output_count' && batch.output_duration_seconds === 0 && batch.total_output_seconds === 0)
 }
 /**
- * Verify complete batch delivery from the original frozen quote and unique main video identities.
+ * Verify complete batch delivery from the original frozen quote and unique main image or video identities.
  * @param record - Retained original operation, quote, task and every artifact.
  * @returns True only for a terminal complete result; no new task or current catalog lookup is performed.
  */
 export function mediaV2TaskComplete(record: MediaV2Record): boolean {
   const task = record.task
   if (task?.status !== 'succeeded' || !task.is_final) return false
-  if (task.batch === undefined && record.quote?.batch === undefined) return true
-  if (task.kind !== 'video' || task.model !== record.request.model) return false
+  if (task.batch === undefined && record.quote?.batch === undefined) {
+    return (record.request.parameters.count ?? record.quote?.parameters?.count ?? 1) === 1
+  }
+  if (task.kind !== 'video' && task.kind !== 'image' || task.model !== record.request.model) return false
   const batch = readMediaV2Batch(task.batch, 'task'), quote = readMediaV2Batch(record.quote?.batch, 'quote')
   if (batch === null || quote === null || !batchFields.every(field => batch[field] === quote[field])
     || batch.completeness !== 'complete' || batch.failure_reason !== undefined || !mediaV2QuoteBatchValid(record, task.kind)) return false
@@ -532,7 +550,7 @@ export function mediaV2TaskComplete(record: MediaV2Record): boolean {
       if (!integer(artifact.output_index, 0, expected - 1) || artifact.output_id !== `main-${String(artifact.output_index + 1)}`) return false
     }
     if (artifact.role !== 'main') continue
-    if (artifact.type !== 'video' || typeof artifact.output_id !== 'string' || artifact.output_index === undefined || ids.has(artifact.output_id)) return false
+    if (artifact.type !== task.kind || typeof artifact.output_id !== 'string' || artifact.output_index === undefined || ids.has(artifact.output_id)) return false
     ids.add(artifact.output_id)
   }
   return ids.size === expected

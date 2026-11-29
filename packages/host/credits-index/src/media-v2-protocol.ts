@@ -54,6 +54,7 @@ export interface MediaV2Catalog {
     parameter_conditions_v1?: boolean
     selection_constraints_v1?: boolean
     native_video_batch_v1?: boolean
+    native_media_batch_v2?: boolean
     max_upload_bytes?: number
   }
   models: readonly MediaV2Model[]
@@ -344,11 +345,12 @@ export function parseMediaV2TaskBatch(value: unknown): MediaV2TaskBatch {
 export function mediaV2TaskComplete(task: MediaV2Task, frozenBatch?: MediaV2Value): boolean {
   if (task.status !== 'succeeded' || !task.is_final) return false
   if (task.batch === undefined) return frozenBatch === undefined
-  if (task.kind !== 'video' || frozenBatch === undefined) return false
+  if (task.kind !== 'image' && task.kind !== 'video' || frozenBatch === undefined) return false
   try {
-    const frozen = parseMediaV2Batch(frozenBatch), batch = parseMediaV2TaskBatch(task.batch), mains = task.artifacts.filter(item => item.role === 'main' && item.type === 'video')
+    const frozen = parseMediaV2Batch(frozenBatch), batch = parseMediaV2TaskBatch(task.batch), mains = task.artifacts.filter(item => item.role === 'main' && item.type === task.kind)
+    if (task.kind === 'image' && (frozen.meter !== 'output_count' || frozen.output_duration_seconds !== 0 || frozen.total_output_seconds !== 0)) return false
     return BATCH_FIELDS.every(key => frozen[key] === batch[key]) && batch.completeness === 'complete' && mains.length === batch.expected_main_output_count
-      && task.artifacts.every(item => item.role !== undefined && (item.role !== 'main' || item.type === 'video')
+      && task.artifacts.every(item => item.role !== undefined && (item.role !== 'main' || item.type === task.kind)
         && (item.output_index === undefined || item.output_index < batch.expected_main_output_count))
       && mains.every(item => item.output_index !== undefined && item.output_index < batch.expected_main_output_count
         && item.output_id === `main-${item.output_index + 1}`)
@@ -491,6 +493,7 @@ export function parseMediaV2Catalog(value: unknown): MediaV2Catalog {
     ...caps.parameter_conditions_v1 === undefined ? {} : { parameter_conditions_v1: bool(caps.parameter_conditions_v1) },
     ...caps.selection_constraints_v1 === undefined ? {} : { selection_constraints_v1: bool(caps.selection_constraints_v1) },
     ...caps.native_video_batch_v1 === undefined ? {} : { native_video_batch_v1: bool(caps.native_video_batch_v1) },
+    ...caps.native_media_batch_v2 === undefined ? {} : { native_media_batch_v2: bool(caps.native_media_batch_v2) },
     ...caps.max_upload_bytes === undefined ? {} : { max_upload_bytes: number(caps.max_upload_bytes, 1, true) },
   }, models, credits_per_yuan: number(row.credits_per_yuan, Number.MIN_VALUE),
   ...row.poll_after_ms === undefined ? {} : { poll_after_ms: number(row.poll_after_ms, 1, true) } }

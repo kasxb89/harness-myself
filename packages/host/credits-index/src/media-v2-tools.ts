@@ -38,8 +38,10 @@ function operationUUID(exec: ToolRunContext, parts: readonly string[]): string {
   return `${raw.slice(0, 8)}-${raw.slice(8, 12)}-4${raw.slice(13, 16)}-8${raw.slice(17, 20)}-${raw.slice(20, 32)}`
 }
 function result(record: MediaV2Record): Record<string, unknown> {
-  const completed = record.task !== undefined && mediaV2TaskComplete(record.task, record.quote?.batch)
-  const unconfirmedBatch = (record.quote?.batch !== undefined || record.task?.batch !== undefined)
+  const count = record.quote?.parameters.count ?? record.request.parameters.count ?? 1
+  const completed = record.task !== undefined && (count === 1 || record.quote?.batch !== undefined)
+    && mediaV2TaskComplete(record.task, record.quote?.batch)
+  const unconfirmedBatch = (count !== 1 || record.quote?.batch !== undefined || record.task?.batch !== undefined)
     && record.task?.status === 'succeeded' && !completed
   return { status: unconfirmedBatch ? 'unconfirmed' : record.task?.status ?? record.state, client_operation_id: record.request.client_operation_id,
     model: record.request.model, intent: record.request.intent,

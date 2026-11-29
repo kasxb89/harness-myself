@@ -1315,6 +1315,161 @@ it('retains an excessive video count visibly but blocks quote until published ca
   expect(calls(api.transport, `${prefix}/quotes`)).toBe(0)
   expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
 })
+
+const genericImageBatch = { schema_version: 1, requested_output_count: 2, expected_main_output_count: 2,
+  output_duration_seconds: 0, total_output_seconds: 0, meter: 'output_count', admission_unit: 'native_operation', admission_weight: 1,
+  partial_policy: 'retain_reservation_until_complete', policy_revision: 'a'.repeat(64) }
+const modelessImage: MediaV2Model = { ...source, id: 'modeless-batch-image', asset_fields: [],
+  quantity: { schema_version: 1, parameter: 'count', minimum: 1, maximum: 50, default: 1,
+    semantics: 'native_operation_main_outputs', meter: 'output_count', admission_unit: 'native_operation', admission_weight: 1,
+    partial_policy: 'retain_reservation_until_complete', policy_revision: 'a'.repeat(64), modes: [] },
+  parameters_schema: { properties: { prompt: { type: 'string' },
+    count: { type: 'integer', minimum: 1, maximum: 50, default: 1, 'x-ycapi-contract': { label: { zh: '数量' } } } } } }
+
+it('keeps a modeless image batch as one operation and saves every original output only after complete recovery', async () => {
+  const api = backend([modelessImage])
+  const artifacts = Array.from({ length: 2 }, (_value, index) => ({ key: `image-${String(index + 1)}`, type: 'image' as const,
+    mime_type: 'image/png', order: index, role: 'main', output_id: `main-${String(index + 1)}`, output_index: index }))
+  let original: MediaV2Record | undefined, reads = 0
+  const transport = vi.fn<MediaV2Transport>(async (path, init) => {
+    if (path === `${prefix}/models`) return envelope({ models: [modelessImage], credits_per_yuan: 1000,
+      capabilities: { native_media_batch_v2: true } })
+    if (path === `${prefix}/quotes`) {
+      const quotedRecord = quoted(readBody(init) as MediaV2Request)
+      if (quotedRecord.quote === undefined) throw new Error('Expected original quote')
+      original = { ...quotedRecord, quote: { ...quotedRecord.quote, batch: genericImageBatch } }
+      return envelope(original)
+    }
+    if (path === `${prefix}/tasks`) {
+      if (original === undefined) throw new Error('Expected original operation')
+      expect(readBody(init)).toEqual({ client_operation_id: original.request.client_operation_id })
+      original = { ...original, state: 'accepted', task: { id: 'original-image-batch', model: modelessImage.id,
+        kind: 'image', status: 'succeeded', is_final: true, artifacts: artifacts.slice(0, 1),
+        batch: { ...genericImageBatch, received_main_output_count: 1, completeness: 'partial' } } }
+      return envelope(original)
+    }
+    if (path.startsWith(`${prefix}/operations/`)) {
+      if (original?.task === undefined) throw new Error('Expected original accepted task')
+      expect(path).toBe(`${prefix}/operations/${original.request.client_operation_id}`)
+      reads += 1
+      original = { ...original, task: { ...original.task, artifacts,
+        batch: { ...genericImageBatch, received_main_output_count: 2, completeness: reads === 1 ? 'mismatch' : 'complete' } } }
+      return envelope(original)
+    }
+    if (path === `${prefix}/save`) {
+      if (original?.task === undefined) throw new Error('Expected recovered original task')
+      expect(readBody(init)).toEqual({ client_operation_id: original.request.client_operation_id })
+      return envelope({ ...original, saved: artifacts.map(item => ({ key: item.key, path: `/artifacts/${item.key}.png` })) })
+    }
+    return api.transport(path, init)
+  })
+  await opened(transport)
+  expect(screen.getByLabelText('数量').getAttribute('max')).toBe('50')
+  expect(screen.queryByLabelText('mode')).toBeNull()
+  fireEvent.change(screen.getByLabelText('数量'), { target: { value: '2' } })
+  fireEvent.click(screen.getByRole('button', { name: '获取准确积分' }))
+  await screen.findByText('本次费用: 250 积分')
+  expect(screen.getByText('本次主产物数量: 2')).toBeDefined()
+  expect(screen.queryByText('本次费用: 500 积分')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '确认生成' }))
+  await screen.findByText(/已收到主产物: 1 \/ 2/u)
+  expect(screen.queryByText('已完成')).toBeNull()
+  expect(screen.getByRole('button', { name: '保存全部产物' })).toHaveProperty('disabled', true)
+  const request = transport.mock.calls.find(([path]) => path === `${prefix}/quotes`)
+  const before = JSON.stringify(readBody(request?.[1]))
+  expect(mediaV2Object(readBody(request?.[1]))?.parameters).toEqual({ count: 2 })
+  fireEvent.click(screen.getByRole('button', { name: '更新原任务' }))
+  await screen.findByText(/已收到主产物: 2 \/ 2 · 产物数量或对应关系待核对/u)
+  expect(screen.queryByText('已完成')).toBeNull()
+  expect(screen.getByRole('button', { name: '保存全部产物' })).toHaveProperty('disabled', true)
+  fireEvent.click(screen.getByRole('button', { name: '更新原任务' }))
+  await screen.findByText(/已收到主产物: 2 \/ 2 · 全部完成/u)
+  expect(screen.getByRole('button', { name: '保存全部产物' })).toHaveProperty('disabled', false)
+  expect(screen.getAllByRole('link', { name: '下载原文件' })).toHaveLength(2)
+  expect(screen.getByText('第1个输出 · 主产物')).toBeDefined()
+  expect(screen.getByText('第2个输出 · 主产物')).toBeDefined()
+  fireEvent.click(screen.getByRole('button', { name: '保存全部产物' }))
+  await screen.findByText('/artifacts/image-2.png')
+  expect(JSON.stringify(readBody(request?.[1]))).toBe(before)
+  expect(calls(transport, `${prefix}/quotes`)).toBe(1)
+  expect(calls(transport, `${prefix}/tasks`)).toBe(1)
+  expect(calls(transport, `${prefix}/save`)).toBe(1)
+  expect(transport.mock.calls.filter(([path]) => path.startsWith(`${prefix}/assets`))).toHaveLength(0)
+})
+
+it.each([undefined, { schema_version: 999 }, { ...genericImageBatch, output_duration_seconds: 1, total_output_seconds: 2 }])(
+  'blocks a new generic image count above one when the original quote lacks matching batch facts: %j', async (batch) => {
+    const api = backend([modelessImage]), transport = vi.fn<MediaV2Transport>(async (path, init) => {
+      if (path === `${prefix}/models`) return envelope({ models: [modelessImage], credits_per_yuan: 1000,
+        capabilities: { native_media_batch_v2: true } })
+      if (path === `${prefix}/quotes`) {
+        const original = quoted(readBody(init) as MediaV2Request)
+        return envelope({ ...original, quote: { ...original.quote, ...batch === undefined ? {} : { batch } } })
+      }
+      return api.transport(path, init)
+    })
+    await opened(transport)
+    fireEvent.change(screen.getByLabelText('数量'), { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: '获取准确积分' }))
+    await screen.findByText('本次费用: 250 积分')
+    expect(screen.getByRole('button', { name: '确认生成' })).toHaveProperty('disabled', true)
+    expect(screen.getByText('批量结果尚未确认，请更新原任务；不会自动重新提交')).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: '确认生成' }))
+    expect(calls(transport, `${prefix}/tasks`)).toBe(0)
+  })
+
+it('preserves modeless image values but refuses a larger new batch when the catalog lacks the generic capability', async () => {
+  const api = backend([modelessImage]); await opened(api.transport)
+  expect(screen.getByLabelText('数量').getAttribute('max')).toBe('1')
+  fireEvent.change(screen.getByLabelText('数量'), { target: { value: '2' } })
+  expect(screen.getByLabelText('数量')).toHaveProperty('value', '2')
+  expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
+  expect(calls(api.transport, `${prefix}/quotes`)).toBe(0)
+  expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+})
+
+it('edits modeless image quantity preferences without inventing a native mode or issuing any transport request', async () => {
+  const transport = vi.fn<MediaV2Transport>(), onValidity = vi.fn<(valid: boolean) => void>()
+  let parameters: Record<string, MediaV2Value> = {}
+  const onChange = vi.fn((next: Record<string, MediaV2Value>) => { parameters = next; view.rerender(editor()) })
+  const editor = () => <MediaV2Composer kind="image" accountKey="account-a" transport={transport} onExit={() => undefined}
+    preferences={{ model: modelessImage, parameters, disabled: false, onChange, onValidity }} />
+  const view = render(editor())
+  await waitFor(() => { expect(onValidity).toHaveBeenLastCalledWith(true) })
+  expect(screen.getByLabelText('数量').getAttribute('max')).toBe('50')
+  fireEvent.change(screen.getByLabelText('数量'), { target: { value: '50' } })
+  expect(parameters).toEqual({ count: 50 })
+  expect(onValidity).toHaveBeenLastCalledWith(true)
+  expect(screen.queryByLabelText('mode')).toBeNull()
+  expect(transport).not.toHaveBeenCalled()
+  expect(sessionStorage.length).toBe(0)
+})
+
+it.each([false, true])('keeps a legacy accepted image receipt queryable but unconfirmed without batch metadata, service default=%s', async (defaulted) => {
+  const value = quoted({ client_operation_id: '10000000-0000-4000-8000-000000000083', model: modelessImage.id,
+    model_version: 'old-v1', intent: 'text', parameters: defaulted ? {} : { count: 2 }, assets: {} })
+  if (value.quote === undefined) throw new Error('Expected retained legacy quote')
+  const original: MediaV2Record = { ...value, quote: { ...value.quote, ...defaulted ? { parameters: { count: 2 } } : {} },
+    state: 'accepted', task: { id: 'legacy-image', model: modelessImage.id,
+      kind: 'image', status: 'succeeded', is_final: true,
+      artifacts: [{ key: 'legacy-file', type: 'image', mime_type: 'image/png', order: 0 }] } }
+  const before = JSON.stringify(original), api = backend([modelessImage], [original])
+  const transport = vi.fn<MediaV2Transport>((path, init) => path === `${prefix}/models`
+    ? Promise.resolve(envelope({ models: [modelessImage], credits_per_yuan: 1000, capabilities: { native_media_batch_v2: true } }))
+    : api.transport(path, init))
+  await opened(transport)
+  expect(screen.queryByText('已完成')).toBeNull()
+  expect(screen.getByText('批量结果尚未确认，请更新原任务；不会自动重新提交')).toBeDefined()
+  expect(screen.getByRole('link', { name: '下载原文件' })).toBeDefined()
+  expect(screen.getByRole('button', { name: '保存全部产物' })).toHaveProperty('disabled', true)
+  fireEvent.click(screen.getByRole('button', { name: '保存全部产物' }))
+  fireEvent.click(screen.getByRole('button', { name: '更新原任务' }))
+  await waitFor(() => { expect(calls(transport, `${prefix}/operations/${original.request.client_operation_id}`)).toBe(1) })
+  expect(JSON.stringify(api.records()[0])).toBe(before)
+  expect(calls(transport, `${prefix}/quotes`)).toBe(0)
+  expect(calls(transport, `${prefix}/tasks`)).toBe(0)
+  expect(calls(transport, `${prefix}/save`)).toBe(0)
+})
 it.each([undefined, { schema_version: 999, future_batch: true }])('does not confirm a multi-output quote without a supported matching frozen batch: %j', async (quoteBatch) => {
   const quantity = { schema_version: 1, parameter: 'count', minimum: 1, maximum: 3, default: 1,
     semantics: 'native_operation_main_outputs', meter: 'output_count', admission_unit: 'native_operation', admission_weight: 1,

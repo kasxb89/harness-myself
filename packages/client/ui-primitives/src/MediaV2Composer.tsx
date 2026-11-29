@@ -48,6 +48,10 @@ const recordView = (value: unknown): ViewRecord => {
   }) : []
   return { record, saved }
 }
+function requiresBatchConfirmation(record: MediaV2Record): boolean {
+  return record.quote?.batch !== undefined || record.task?.batch !== undefined
+    || (record.request.parameters.count ?? record.quote?.parameters?.count ?? 1) !== 1
+}
 function fieldName(model: MediaV2Model, name: string, language: 'zh' | 'en', labels: MediaV2Labels): string {
   const native = mediaV2Fields(model).find(field => field.name === name)?.native
   const label = mediaV2Object(native?.label)
@@ -107,6 +111,7 @@ interface ParameterFieldsProps {
   readonly labels: MediaV2Labels
   readonly locked: boolean
   readonly nativeVideoBatch: boolean
+  readonly nativeMediaBatch: boolean
   readonly staticOnly?: boolean
   readonly issues: ReturnType<typeof mediaV2FormIssues>
   readonly update: (name: string, value: MediaV2Value | undefined) => void
@@ -120,15 +125,15 @@ function issueText(reason: ReturnType<typeof mediaV2FormIssues>[number]['reason'
 }
 /** Both creation and preference editing draw the same backend-owned parameter controls. */
 function ParameterFields({ model, parameters, choiceValues, assets, now, language, labels, locked,
-  nativeVideoBatch, staticOnly = false, issues, update, onJsonValidity }: ParameterFieldsProps): ReactNode {
+  nativeVideoBatch, nativeMediaBatch, staticOnly = false, issues, update, onJsonValidity }: ParameterFieldsProps): ReactNode {
   const fields = mediaV2Fields(model)
   const visible = fields.filter(field => !model.asset_fields.some(asset => asset.name === field.name)
     && (!staticOnly || !preferenceExcluded(model, field.name)))
   return <><div className={css.fields}>{visible.map((field) => {
     const value = parameters[field.name], choices = mediaV2Choices(field, choiceValues, model, assets, now)
     const available = mediaV2Available(field.native.available_when, choiceValues)
-    const quantityMaximum = model.kind === 'video' && field.name === 'count'
-      ? nativeVideoBatch ? readMediaV2Quantity(model.quantity)?.maximum ?? 1 : 1 : undefined
+    const quantityMaximum = (model.kind === 'video' || model.quantity !== undefined) && field.name === 'count'
+      ? nativeMediaBatch || model.kind === 'video' && nativeVideoBatch ? readMediaV2Quantity(model.quantity)?.maximum ?? 1 : 1 : undefined
     const label = fieldName(model, field.name, language, labels), fieldIssues = issues.filter(issue => issue.field === field.name)
     const multiple = field.schema.type === 'array' || field.native.type === 'multi_enum'
     return <div key={field.name} className={`${css.field} ${field.name === 'prompt' ? css.wide : ''}`}>
@@ -167,8 +172,8 @@ function preferenceIssues(
   model: MediaV2Model, intent: MediaV2Intent | undefined,
   parameters: Readonly<Record<string, MediaV2Value>>, effective: Readonly<Record<string, MediaV2Value>>,
 ): ReturnType<typeof mediaV2FormIssues> {
-  const fields = mediaV2Fields(model), quantityIssues = mediaV2QuantityIssues(model, effective, true)
-  const issues = mediaV2FormIssues(model, intent ?? 'text', effective, [], 0, true).filter((issue) => {
+  const fields = mediaV2Fields(model), quantityIssues = mediaV2QuantityIssues(model, effective, true, true)
+  const issues = mediaV2FormIssues(model, intent ?? 'text', effective, [], 0, true, true).filter((issue) => {
     if (issue.reason === 'unsupported') return true
     if (issue.field === 'parameters') return issue.reason === 'parameterCondition' && !mediaV2SelectionAvailable(model, effective, [], 0)
     if (issue.field === 'intent') return intent !== undefined && !model.intents.some(choice => choice.id === intent)
@@ -219,7 +224,7 @@ function MediaPreferenceFields({ kind, language = 'zh', preferences }: Pick<Medi
         && <option value={preferences.intent}>{labels[preferences.intent === 'text' ? 'intentText' : preferences.intent === 'reference' ? 'intentReference' : preferences.intent === 'frames' ? 'intentFrames' : 'intentTransform']}</option>}
       {model.intents.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>
     <ParameterFields model={model} parameters={preferences.parameters} choiceValues={effective} assets={[]} now={0}
-      language={language} labels={labels} locked={preferences.disabled} nativeVideoBatch={true}
+      language={language} labels={labels} locked={preferences.disabled} nativeVideoBatch={true} nativeMediaBatch={true}
       staticOnly={true} issues={issues} update={update} onJsonValidity={(name, value) => {
         setInvalidJson(previous => previous[name] === !value ? previous : { ...previous, [name]: !value })
       }} />
@@ -251,6 +256,7 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
   const [configurationRequote, setConfigurationRequote] = useState(false)
   const [explicitRequote, setExplicitRequote] = useState(false)
   const [nativeVideoBatch, setNativeVideoBatch] = useState(false)
+  const [nativeMediaBatch, setNativeMediaBatch] = useState(false)
   const [pollAfterMs, setPollAfterMs] = useState<number | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -268,9 +274,10 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
   const configurationRequoteAllowed = configurationRequote || explicitRequote
   const originalUnsettled = currentId !== null && (current === undefined || current.record.state !== 'quoted')
   const locked = busy || originalUnsettled
-  const issues = useMemo(() => model === null ? [] : [...mediaV2FormIssues(model, intent, parameters, assets, now, nativeVideoBatch),
+  const issues = useMemo(() => model === null ? [] : [
+    ...mediaV2FormIssues(model, intent, parameters, assets, now, nativeVideoBatch, nativeMediaBatch),
     ...Object.keys(invalidJson).filter(name => invalidJson[name]).map(field => ({ field, reason: 'invalid' as const }))],
-  [model, intent, parameters, assets, now, invalidJson, nativeVideoBatch])
+  [model, intent, parameters, assets, now, invalidJson, nativeVideoBatch, nativeMediaBatch])
   const indicativePricing = model === null ? undefined : readMediaV2SpecificationPricing(model.pricing, model.kind)
   const priceParameters = Object.entries(parameters).filter(([name]) => name !== 'prompt' && name !== 'negative_prompt')
   const indicativePrice = assets.some(item => item.role === 'generation') ? undefined : indicativePricing?.specification_rows?.find(row =>
@@ -329,6 +336,7 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
       setConfigurationRequote(catalog.capabilities.same_operation_configuration_requote)
       setExplicitRequote(catalog.capabilities.explicit_requote_v1 === true)
       setNativeVideoBatch(catalog.capabilities.native_video_batch_v1 === true)
+      setNativeMediaBatch(catalog.capabilities.native_media_batch_v2 === true)
       setModels(catalog.models.filter(item => item.kind === kind && item.enabled))
       setRecords(views)
       const savedId = typeof restored?.modelId === 'string' && restored.modelId !== '' ? restored.modelId : undefined
@@ -351,7 +359,8 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
   useEffect(() => {
     epoch.current += 1
     setModels([]); setRecords([]); setAssets([]); setCurrentId(null); setOriginalIds([]); setModelId(''); setParameters({}); setPollAfterMs(undefined)
-    setBusy(false); setConfigurationRequote(false); setExplicitRequote(false); setNativeVideoBatch(false); setInvalidJson({})
+    setBusy(false); setConfigurationRequote(false); setExplicitRequote(false)
+    setNativeVideoBatch(false); setNativeMediaBatch(false); setInvalidJson({})
     void load()
     return () => { epoch.current += 1 }
   }, [load])
@@ -511,8 +520,7 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
     finally { inFlight.current = false; if (captured === epoch.current) setBusy(false) }
   }
   const save = async (view: ViewRecord): Promise<void> => {
-    if (inFlight.current || (view.record.quote?.batch !== undefined || view.record.task?.batch !== undefined)
-      && !mediaV2TaskComplete(view.record)) return
+    if (inFlight.current || requiresBatchConfirmation(view.record) && !mediaV2TaskComplete(view.record)) return
     const captured = epoch.current
     inFlight.current = true; setBusy(true)
     try {
@@ -573,7 +581,8 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
       </div>
       {model.description !== undefined && <p className={css.hint}>{model.description}</p>}
       <ParameterFields model={model} parameters={parameters} choiceValues={parameters} assets={assets} now={now}
-        language={language} labels={labels} locked={locked} nativeVideoBatch={nativeVideoBatch} issues={issues} update={update}
+        language={language} labels={labels} locked={locked} nativeVideoBatch={nativeVideoBatch} nativeMediaBatch={nativeMediaBatch}
+        issues={issues} update={update}
         onJsonValidity={(name, valid) => {
           setInvalidJson(previous => previous[name] === !valid ? previous : { ...previous, [name]: !valid })
         }} />
@@ -609,7 +618,7 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
         {current?.record.quote !== undefined && <div className={css.price}>
           <strong>{labels.price}: {current.record.quote.credits.toLocaleString()} {labels.credits}</strong>
           <span>¥{current.record.quote.retail_cny}</span>
-          {readMediaV2Batch(current.record.quote.batch, 'quote') !== null && <span>{labels.batchCount}: {readMediaV2Batch(current.record.quote.batch, 'quote')?.requested_output_count}</span>}
+          {readMediaV2Batch(current.record.quote.batch, 'quote') !== null && <span>{kind === 'image' ? labels.batchImageCount : labels.batchCount}: {readMediaV2Batch(current.record.quote.batch, 'quote')?.requested_output_count}</span>}
           {current.record.quote.expires_at <= now && current.record.state === 'quoted' && <span className={css.error}>{labels.expires}</span>}</div>}
         {current?.record.state === 'quoted' && !mediaV2QuoteBatchValid(current.record, kind) && <p className={css.error}>{labels.batchUnknown}</p>}
         {current?.record.state === 'quoted' && <button type="button" className={css.primary} disabled={busy || issues.length > 0 || current.record.quote === undefined || current.record.quote.expires_at <= now || configurationChanged || !mediaV2QuoteBatchValid(current.record, kind)} onClick={() => { void submit() }}>{labels.submit}</button>}
@@ -630,7 +639,7 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
       </article>)}
       {[...records].reverse().map((view) => {
         const record = view.record, task = record.task
-        const batchPresent = record.quote?.batch !== undefined || task?.batch !== undefined
+        const batchPresent = requiresBatchConfirmation(record)
         const batch = readMediaV2Batch(task?.batch, 'task'), complete = mediaV2TaskComplete(record)
         const state = task === undefined ? record.state === 'quoted' ? labels.quoted
           : record.state === 'quote-rejected' ? labels.quoteRejected : labels.unknown : batchPresent && task.status === 'succeeded' && !complete ? labels.unknown : labels[task.status === 'pending' ? 'queued' : task.status === 'unknown' ? 'unknown' : task.status]
@@ -643,7 +652,7 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
           {record.quote_failure !== undefined && <p className={css.error}>{record.quote_failure.message}</p>}
           {task?.failure !== undefined && <p className={css.error}>{task.failure.message}</p>}
           {task !== undefined && batchPresent && <p className={complete ? css.hint : css.error} role="status">
-            {batch === null ? labels.batchUnknown : `${labels.batchReceived}: ${String(batch.received_main_output_count)} / ${String(batch.expected_main_output_count)} · ${complete ? labels.batchComplete : batch.completeness === 'partial' ? labels.batchPartial : batch.completeness === 'mismatch' ? labels.batchMismatch : labels.batchPending}`}
+            {batch === null ? labels.batchUnknown : `${task.kind === 'image' ? labels.batchImageReceived : labels.batchReceived}: ${String(batch.received_main_output_count)} / ${String(batch.expected_main_output_count)} · ${complete ? labels.batchComplete : batch.completeness === 'partial' ? labels.batchPartial : batch.completeness === 'mismatch' ? labels.batchMismatch : labels.batchPending}`}
           </p>}
           <div className={css.actions}><button type="button" disabled={busy} onClick={() => { void recover(record.request.client_operation_id) }}>{labels.recover}</button>
             {task?.is_final === true && task.artifacts.length > 0 && <button type="button" disabled={busy || batchPresent && !complete} onClick={() => { void save(view) }}>{labels.save}</button>}

@@ -495,6 +495,160 @@ function objectQuote(value: unknown): Record<string, unknown> {
 }
 
 describe('native batch receipt safety', () => {
+  const imageBatch = { ...nativeBatch, meter: 'output_count', output_duration_seconds: 0, total_output_seconds: 0 }
+  const imageRequest = { ...request, parameters: { ...request.parameters, count: 2 } }
+  const imageQuote = { ...quote, ...imageRequest, retail_cny: '0.48', batch: imageBatch }
+  const imageTask = { ...nativeBatchTask, kind: 'image', batch: { ...imageBatch, received_main_output_count: 2, completeness: 'complete' },
+    artifacts: nativeBatchTask.artifacts.map(item => ({ ...item, type: 'image', mime_type: 'image/png' })) }
+  async function retainLegacyImageReceipt(f: Awaited<ReturnType<typeof batchSetup>>, state: 'quoted' | 'unknown') {
+    const [owner] = await readdir(f.directory), path = join(f.directory, owner!, `${id}.json`)
+    const raw: unknown = JSON.parse(await readFile(path, 'utf8')), record = objectQuote(raw)
+    delete objectQuote(record.quote).batch
+    record.state = state
+    await writeFile(path, JSON.stringify(record))
+  }
+  it('rejects a new two-image quote without frozen batch before any task POST', async () => {
+    const f = await batchSetup({ ...imageQuote, batch: undefined }, imageTask)
+    await expect(f.client.quote(f.account, imageRequest, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'quote_changed' })
+    expect((await f.client.record(f.account, id)).state).toBe('quoting')
+    expect(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/tasks'))).toHaveLength(0)
+  })
+  it('refuses a retained unaccepted two-image nil-batch quote before submitting or changing its state', async () => {
+    const f = await batchSetup(imageQuote, imageTask), signal = new AbortController().signal
+    await f.client.quote(f.account, imageRequest, signal)
+    await retainLegacyImageReceipt(f, 'quoted')
+    await expect(f.client.submit(f.account, id, signal)).rejects.toMatchObject({ code: 'quote_changed' })
+    expect((await f.client.record(f.account, id)).state).toBe('quoted')
+    expect(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/tasks'))).toHaveLength(0)
+  })
+  it('validates a server-defaulted output count without inventing a single-output quote', async () => {
+    const missing = await batchSetup({ ...imageQuote, batch: undefined }, imageTask)
+    await expect(missing.client.quote(missing.account, request, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'quote_changed' })
+    expect(missing.calls.filter(call => call.path.endsWith('/tasks'))).toHaveLength(0)
+    const complete = await batchSetup(imageQuote, imageTask)
+    expect((await complete.client.quote(complete.account, request, new AbortController().signal)).quote?.batch).toEqual(imageBatch)
+    expect((await complete.client.record(complete.account, id)).request).toEqual(request)
+  })
+  it('keeps an accepted legacy nil-batch query readable without claiming that one image completes two outputs', async () => {
+    const legacyTask = { ...imageTask, batch: undefined, artifacts: imageTask.artifacts.slice(0, 1) }
+    const f = await batchSetup(imageQuote, legacyTask), signal = new AbortController().signal
+    await f.client.quote(f.account, imageRequest, signal)
+    await retainLegacyImageReceipt(f, 'unknown')
+    f.state.quote = { ...imageQuote, batch: undefined }
+    const recovered = await f.client.query(f.account, id, signal)
+    expect(recovered).toMatchObject({ state: 'accepted', task: { id: legacyTask.id, artifacts: legacyTask.artifacts } })
+    expect(recovered.task?.batch).toBeUndefined()
+    await expect(f.client.saveArtifacts(f.account, id, signal)).rejects.toMatchObject({ code: 'operation_unknown' })
+    expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(1)
+    expect(f.calls.filter(call => call.path.endsWith('/content'))).toHaveLength(0)
+  })
+  it('enriches an original accepted protocol1 image batch by GET and saves every original output without another submit', async () => {
+    const f = await batchSetup(imageQuote, imageTask), signal = new AbortController().signal
+    await f.client.quote(f.account, imageRequest, signal)
+    await retainLegacyImageReceipt(f, 'unknown')
+    const originalSend = f.send.getMockImplementation()!, png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1])
+    f.send.mockImplementation(async (path, init) => {
+      if (!path.endsWith('/content')) return await originalSend(path, init)
+      f.calls.push({ path, method: init.method ?? 'GET', body: undefined })
+      return new Response(png, { headers: { 'content-type': 'image/png' } })
+    })
+    const recovered = await f.client.submit(f.account, id, signal)
+    expect(recovered).toMatchObject({ state: 'accepted', request: imageRequest,
+      quote: { quote_id: imageQuote.quote_id, batch: imageBatch, retail_cny: '0.48' }, task: imageTask })
+    const saved = await f.client.saveArtifacts(f.account, id, signal)
+    expect(saved.saved).toHaveLength(2)
+    for (const output of saved.saved ?? []) expect(await readFile(output.path)).toEqual(png)
+    expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(1)
+    expect(f.calls.filter(call => call.path.endsWith('/content'))).toHaveLength(2)
+  })
+  it.each(['amount', 'hash', 'defaults', 'count', 'version'] as const)(
+    'rejects %s drift while enriching an original accepted protocol1 batch', async (change) => {
+      const f = await batchSetup({ ...imageQuote, parameters: { ...imageQuote.parameters, seed: 7 } }, imageTask)
+      const signal = new AbortController().signal
+      await f.client.quote(f.account, imageRequest, signal)
+      await retainLegacyImageReceipt(f, 'unknown')
+      f.state.quote = { ...objectQuote(f.state.quote),
+        ...change === 'amount' ? { retail_cny: '0.49' } : {},
+        ...change === 'hash' ? { request_sha256: 'e'.repeat(64) } : {},
+        ...change === 'version' ? { model_version: 'unrelated-version' } : {},
+        ...change === 'defaults' || change === 'count' ? { parameters: { ...imageQuote.parameters,
+          seed: change === 'defaults' ? 8 : 7, count: change === 'count' ? 3 : 2 } } : {} }
+      await expect(f.client.query(f.account, id, signal)).rejects.toMatchObject({
+        code: change === 'count' || change === 'version' ? 'quote_changed' : 'operation_conflict' })
+      expect((await f.client.record(f.account, id)).quote?.batch).toBeUndefined()
+      expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(1)
+    })
+  it('saves every generic image output and companion, recovers the original UUID by GET and never multiplies the whole price', async () => {
+    const artifacts = [...imageTask.artifacts, { ...imageTask.artifacts[0], key: 'duplicate', role: 'duplicate', order: 2 },
+      { ...imageTask.artifacts[0], key: 'preview', role: 'preview', order: 3 }]
+    const f = await batchSetup(imageQuote, { ...imageTask, artifacts }), originalSend = f.send.getMockImplementation()!
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1])
+    f.send.mockImplementation(async (path, init) => {
+      if (!path.endsWith('/content')) return await originalSend(path, init)
+      f.calls.push({ path, method: init.method ?? 'GET', body: undefined })
+      return new Response(png, { headers: { 'content-type': 'image/png' } })
+    })
+    const signal = new AbortController().signal
+    const quoted = await f.client.quote(f.account, imageRequest, signal)
+    expect(quoted.request).toEqual(imageRequest)
+    expect(quoted.quote).toMatchObject({ retail_cny: '0.48', credits: 480, batch: imageBatch })
+    await Promise.all(Array.from({ length: 4 }, () => f.client.submit(f.account, id, signal)))
+    const saved = await f.client.saveArtifacts(f.account, id, signal)
+    expect(saved.task).toMatchObject({ kind: 'image', batch: imageTask.batch, artifacts })
+    expect(saved.saved).toHaveLength(4)
+    for (const file of saved.saved ?? []) {
+      expect(await readFile(file.path)).toEqual(png)
+      expect(file.sha256).toBe(createHash('sha256').update(png).digest('hex'))
+    }
+    const restarted = new MediaV2Client({ baseUrl: 'http://127.0.0.1:1/harness', directory: f.directory,
+      timeoutMs: 1000, creditsPerYuan: 1000 })
+    const recovered = await restarted.quote(f.account, imageRequest, signal)
+    expect(recovered).toMatchObject({ state: 'accepted', request: imageRequest,
+      quote: { retail_cny: '0.48', batch: imageBatch }, task: { id: imageTask.id, artifacts } })
+    expect(f.calls.filter(call => call.path.endsWith('/quotes'))).toHaveLength(1)
+    expect(f.calls.filter(call => call.path.endsWith('/tasks') && call.method === 'POST')).toHaveLength(1)
+    expect(f.calls.filter(call => call.path.endsWith('/content'))).toHaveLength(4)
+    expect(f.calls.filter(call => call.path.endsWith('/quotes'))[0]?.body).toEqual(imageRequest)
+    expect(f.calls.some(call => call.path.endsWith('/models'))).toBe(false)
+  })
+  it.each(['missing-batch', 'missing-main', 'duplicate-main', 'partial', 'mismatch'] as const)(
+    'retains an original image %s task without a completed save or a second task POST', async (variant) => {
+      const missing = variant === 'missing-batch'
+      const task = { ...imageTask, ...missing ? { batch: undefined } : {},
+        ...variant === 'missing-main' ? { artifacts: imageTask.artifacts.slice(0, 1) }
+          : variant === 'duplicate-main' ? { artifacts: imageTask.artifacts.map(item => ({ ...item, output_id: 'main-1', output_index: 0 })) }
+            : variant === 'partial' || variant === 'mismatch' ? { status: 'unknown', is_final: false, artifacts: [],
+              batch: { ...imageTask.batch, completeness: variant, received_main_output_count: variant === 'partial' ? 1 : 3 } } : {} }
+      const f = await batchSetup(imageQuote, task), signal = new AbortController().signal
+      await f.client.quote(f.account, imageRequest, signal)
+      if (variant === 'partial' || variant === 'mismatch') await f.client.submit(f.account, id, signal)
+      else await expect(f.client.submit(f.account, id, signal)).rejects.toMatchObject({ code: 'operation_conflict' })
+      const invalidMains = variant === 'missing-main' || variant === 'duplicate-main'
+      await expect(f.client.saveArtifacts(f.account, id, signal)).rejects.toMatchObject({
+        code: invalidMains ? 'operation_conflict' : 'operation_unknown',
+      })
+      if (invalidMains) await expect(f.client.submit(f.account, id, signal)).rejects.toMatchObject({ code: 'operation_conflict' })
+      else expect(await f.client.submit(f.account, id, signal)).toMatchObject({ state: 'accepted' })
+      const retained = (await f.client.records(f.account))[0]
+      expect(retained).toMatchObject({ request: imageRequest, quote: { retail_cny: '0.48', batch: imageBatch } })
+      expect(f.calls.filter(call => call.path.endsWith('/quotes'))).toHaveLength(1)
+      expect(f.calls.filter(call => call.path.endsWith('/tasks') && call.method === 'POST')).toHaveLength(1)
+      expect(f.calls.some(call => call.path.endsWith('/content'))).toBe(false)
+    },
+  )
+  it('keeps the original image kind after acceptance even when a later same-ID task claims complete video outputs', async () => {
+    const f = await batchSetup(imageQuote, imageTask), signal = new AbortController().signal
+    await f.client.quote(f.account, imageRequest, signal)
+    await f.client.submit(f.account, id, signal)
+    f.state.task = { ...imageTask, kind: 'video', artifacts: imageTask.artifacts.map(item => ({ ...item,
+      type: 'video', mime_type: 'video/mp4' })) }
+    await expect(f.client.query(f.account, id, signal)).rejects.toMatchObject({ code: 'operation_conflict' })
+    expect((await f.client.records(f.account))[0]?.task?.kind).toBe('image')
+    expect(f.calls.filter(call => call.path.endsWith('/tasks') && call.method === 'POST')).toHaveLength(1)
+    expect(f.calls.some(call => call.path.endsWith('/content'))).toBe(false)
+  })
   it('freezes aggregate price and all logical outputs, sends once, and restores every original file by GET', async () => {
     const { client, account, calls, mp4 } = await batchSetup()
     const first = await client.quote(account, nativeBatchRequest, new AbortController().signal)
@@ -567,7 +721,7 @@ describe('native batch receipt safety', () => {
 })
 
 
-it('declares batch protocol1 on existing catalog, quote, submit and original-GET requests without changing the body', async () => {
+it('declares generic batch protocol2 on existing catalog, quote, submit and original-GET requests without changing the body', async () => {
   const { client, account, send, calls } = await setup(), originalSend = send.getMockImplementation()!
   const headers: { path: string; method: string; version: string | null }[] = []
   send.mockImplementation(async (path, init) => {
@@ -584,7 +738,7 @@ it('declares batch protocol1 on existing catalog, quote, submit and original-GET
   expect(headers.map(item => [item.path.split('/').at(-1), item.method])).toEqual([
     ['models', 'GET'], ['quotes', 'POST'], ['tasks', 'POST'], [id, 'GET'], [task.id, 'GET'],
   ])
-  expect(headers.every(item => item.version === '1')).toBe(true)
+  expect(headers.every(item => item.version === '2')).toBe(true)
   expect(calls.filter(item => item.method === 'POST').map(item => item.body)).toEqual([
     request, { quote_id: quote.quote_id, client_operation_id: id, request_sha256: quote.request_sha256 },
   ])

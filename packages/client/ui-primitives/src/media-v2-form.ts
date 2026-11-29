@@ -219,13 +219,14 @@ function assetMetadataIssue(asset: MediaV2Asset, native: Readonly<Record<string,
  * @param values - Current primitive controls, including explicit values that need correction.
  * @param assets - Every retained material with its explicit generation or writing-only use.
  * @param now - Current Unix time in seconds for checking receipt expiry.
- * @param nativeVideoBatch - Explicit catalog capability; omission retains the single-output video limit.
+ * @param nativeVideoBatch - Explicit legacy video batch capability; omission retains the single-output video limit.
+ * @param nativeMediaBatch - Explicit generic image/video batch capability, including genuinely modeless quantities.
  * @returns Field issues for the implemented local checks; no material is removed or rewritten.
  */
 export function mediaV2FormIssues(model: MediaV2Model, intent: MediaV2Intent, values: Readonly<Record<string, MediaV2Value>>,
-  assets: readonly MediaV2SelectedAsset[], now: number, nativeVideoBatch = false): readonly MediaV2FormIssue[] {
+  assets: readonly MediaV2SelectedAsset[], now: number, nativeVideoBatch = false, nativeMediaBatch = false): readonly MediaV2FormIssue[] {
   const issues: MediaV2FormIssue[] = [...mediaV2MaterialIssues(model, values, assets, now), ...mediaV2ParameterIssues(model, values),
-    ...mediaV2QuantityIssues(model, values, nativeVideoBatch), ...mediaV2SelectionIssues(model, values, assets, now)]
+    ...mediaV2QuantityIssues(model, values, nativeVideoBatch, nativeMediaBatch), ...mediaV2SelectionIssues(model, values, assets, now)]
   if (readMediaV2SpecificationPricing(model.pricing, model.kind) === null) issues.push({ field: 'parameters', reason: 'unsupported' })
   if (['$ref', 'oneOf', 'allOf', 'anyOf', 'not', 'if', 'then', 'else', 'dependentSchemas', 'patternProperties', 'unevaluatedProperties']
     .some(key => model.parameters_schema[key] !== undefined)) issues.push({ field: 'parameters', reason: 'unsupported' })
@@ -307,33 +308,35 @@ export function mediaV2FormIssues(model: MediaV2Model, intent: MediaV2Intent, va
 }
 
 /**
- * Guard native video quantity independently from legacy image counts and without broadening published schema limits.
+ * Guard reviewed native batches without broadening published schema limits or changing legacy image counts.
  * @param model - Selected model, its current controls and optional reviewed quantity metadata.
  * @param values - Exact draft parameters; missing count retains the published single-output default.
- * @param nativeVideoBatch - Explicit catalog capability required for count above one.
+ * @param nativeVideoBatch - Legacy capability for named video batch modes.
+ * @param nativeMediaBatch - Generic capability for image/video batches and genuinely modeless quantities.
  * @returns A local issue for incompatible quantity or unsupported policy, preserving the draft.
  */
 export function mediaV2QuantityIssues(model: MediaV2Model, values: Readonly<Record<string, MediaV2Value>>,
-  nativeVideoBatch: boolean): readonly MediaV2FormIssue[] {
+  nativeVideoBatch: boolean, nativeMediaBatch = false): readonly MediaV2FormIssue[] {
   if (model.quantity === undefined) return model.kind === 'video' && typeof values.count === 'number' && values.count > 1
     ? [{ field: 'count', reason: 'limit' }] : []
   const quantity = readMediaV2Quantity(model.quantity)
   if (quantity === null) return [{ field: 'parameters', reason: 'unsupported' }]
-  if (model.kind !== 'video') return []
   const properties = mediaV2Object(model.parameters_schema.properties), count = mediaV2Object(properties?.count)
-  if (count?.type !== 'integer' || count.minimum !== 1 || count.default !== 1
+  const hasMode = properties !== null && Object.hasOwn(properties, 'mode')
+  if (model.kind !== 'video' && model.kind !== 'image' || count?.type !== 'integer' || count.minimum !== 1 || count.default !== 1
     || typeof count.maximum !== 'number' || !Number.isSafeInteger(count.maximum) || count.maximum < quantity.maximum) {
     return [{ field: 'parameters', reason: 'unsupported' }]
   }
+  if (hasMode && quantity.modes.length === 0 || !hasMode && quantity.modes.length > 0) return [{ field: 'parameters', reason: 'unsupported' }]
   const result: MediaV2FormIssue[] = []
   const selected = values.count ?? 1
-  if (typeof selected === 'number' && (selected > quantity.maximum || !nativeVideoBatch && selected > 1)) {
+  const allowed = nativeMediaBatch || model.kind === 'video' && nativeVideoBatch && hasMode
+  if (typeof selected === 'number' && (selected > quantity.maximum || !allowed && selected > 1)) {
     result.push({ field: 'count', reason: 'limit' })
   }
   const mode = values.mode ?? mediaV2Object(properties?.mode)?.default
-  if (typeof selected === 'number' && selected > 1 && (typeof mode !== 'string' || !quantity.modes.includes(mode))) {
-    result.push(properties?.mode === undefined
-      ? { field: 'parameters', reason: 'unsupported' } : { field: 'mode', reason: 'unavailable' })
+  if (hasMode && typeof selected === 'number' && selected > 1 && (typeof mode !== 'string' || !quantity.modes.includes(mode))) {
+    result.push({ field: 'mode', reason: 'unavailable' })
   }
   return result
 }

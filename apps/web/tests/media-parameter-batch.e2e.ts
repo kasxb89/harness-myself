@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { chromium, type Browser, type Page } from 'playwright'
 import { expect, it, onTestFinished } from 'vitest'
-import type { MediaV2Record, MediaV2Request } from '../../../packages/client/ui-primitives/src/media-v2-types.ts'
+import { parseMediaV2Record, type MediaV2Record, type MediaV2Request } from '../../../packages/client/ui-primitives/src/media-v2-types.ts'
 import { launchWebScaffold, watchConsole, type WebScaffold } from './scaffold.ts'
 import { connectFreshWorkspace, newEnglishPage } from './support.ts'
 
@@ -350,4 +350,270 @@ it('keeps engine rules, aggregate batch pricing and original partial-to-complete
     decoder, versions, captions, originalId, frozenRequest, uploads, quoteAttempts, submissions, queries, saves, saved,
     files: outputs.map(artifact => ({ key: artifact.key, sha256: hash(bytesFor(artifact.key)), bytes: bytesFor(artifact.key).length })),
     contentReads, external, unexpected, sentinelCalls, screenshots, console: tripwire }, null, 2) + '\n')
+})
+
+it('delivers a modeless two-image batch through the built Host and preserves every original output after reload', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-generic-image-batch-browser-'))
+  const output = process.env.DSH_PARAMETER_BATCH_BROWSER_EVIDENCE ?? join(process.cwd(), '.artifacts')
+  await mkdir(output, { recursive: true })
+  const evidence = await mkdtemp(join(output, 'generic-image-batch-'))
+  const cleanup: { scaffold?: WebScaffold; browser?: Browser; page?: Page } = {}
+  const calls: { method: string; path: string; batchVersion: string | undefined; authenticated: boolean }[] = []
+  const forbidden: string[] = [], external: string[] = [], handlers = new Set<Promise<void>>()
+  const quotePosts: MediaV2Request[] = [], taskPosts: Record<string, unknown>[] = [], operationReads: string[] = []
+  const contentReads: { key: string; method: string; status: number }[] = []
+  const relay = 'sk-synthetic-generic-image-batch', taskId = 'synthetic-original-two-images'
+  const imageModel = { id: 'synthetic-modeless-batch-image', kind: 'image', display_name: 'Modeless batch image',
+    model_version: 'synthetic-modeless-image-v2', enabled: true, quantity: { ...quantity, maximum: 50, modes: [] },
+    parameters_schema: { type: 'object', additionalProperties: false, required: ['prompt'], properties: {
+      prompt: { type: 'string' }, count: { type: 'integer', minimum: 1, maximum: 50, default: 1 },
+    } }, asset_fields: [], intents: [{ id: 'text', label: 'Text generation', requires_assets: false }],
+    pricing: { display: 'Synthetic whole-order amount', quote_required: true, credits_per_yuan: 1000 } }
+  const frozenBatch = { schema_version: 1, requested_output_count: 2, expected_main_output_count: 2,
+    output_duration_seconds: 0, total_output_seconds: 0, meter: 'output_count', admission_unit: 'native_operation', admission_weight: 1,
+    partial_policy: 'retain_reservation_until_complete', policy_revision: policyRevision }
+  const outputs = [1, 2].map((n, order) => ({ key: `image-${n}`, type: 'image' as const, mime_type: 'image/png',
+    role: 'main', output_id: `main-${n}`, output_index: order, order, filename: `original-image-${n}.png`,
+    content_url: `/v1/tasks/${taskId}/artifacts/image-${n}/content`, bytes: png.length, sha256: hash(png) }))
+  const artifacts = [...outputs, { ...outputs[0]!, key: 'preview', role: 'preview', order: 2, filename: 'original-preview.png',
+    content_url: `/v1/tasks/${taskId}/artifacts/preview/content` }]
+  let request: MediaV2Request | undefined, accepted = false, completionAllowed = false
+  const quote = () => {
+    if (request === undefined) throw new Error('Expected the original synthetic quote request')
+    return { ...request, quote_id: 'synthetic-image-batch-quote', request_sha256: 'e'.repeat(64), retail_cny: '0.30',
+      expires_at: Math.floor(Date.now() / 1000) + 600, operation_state: accepted ? 'accepted' : 'quoted',
+      batch: frozenBatch, ...accepted ? { task: task() } : {} }
+  }
+  const task = () => ({ id: taskId, model: imageModel.id, kind: 'image', status: completionAllowed ? 'succeeded' : 'pending',
+    is_final: completionAllowed, created_at: 1, updated_at: 2, artifacts: completionAllowed ? artifacts : [],
+    batch: { ...frozenBatch, received_main_output_count: completionAllowed ? 2 : 0,
+      completeness: completionAllowed ? 'complete' : 'pending' } })
+  const upstream = createServer((incoming, response) => {
+    const handled = (async () => {
+      const path = new URL(incoming.url ?? '/', 'http://127.0.0.1').pathname, method = incoming.method ?? 'GET'
+      const batchVersion = typeof incoming.headers['x-yunshu-media-batch-version'] === 'string'
+        ? incoming.headers['x-yunshu-media-batch-version'] : undefined
+      calls.push({ method, path, batchVersion, authenticated: incoming.headers.authorization !== undefined })
+      const chunks: Buffer[] = []
+      let size = 0
+      for await (const chunk of incoming) if (Buffer.isBuffer(chunk)) {
+        size += chunk.length
+        if (size > 65536) throw new Error('Synthetic image request exceeded its bounded fixture input')
+        chunks.push(chunk)
+      }
+      response.setHeader('content-type', 'application/json')
+      const answer = (data: unknown): void => { response.end(JSON.stringify({ success: true, data })) }
+      const reject = (): void => { forbidden.push(`${method} ${path}`); response.statusCode = 405; answer({}) }
+      if (path.startsWith('/harness/v1/media-v2/')) {
+        if (incoming.headers.authorization !== `Bearer ${relay}` || batchVersion !== '2') { reject(); return }
+        if (path === '/harness/v1/media-v2/models' && method === 'GET') {
+          expect(incoming.headers['x-yunshu-media-pricing-version']).toBe('2')
+          answer({ models: [imageModel], credits_per_yuan: 1000, capabilities: { media_generation_v2: true,
+            quote_required: true, all_artifacts: true, durable_operation_receipt: true, native_media_batch_v2: true,
+            max_upload_bytes: 1048576 } }); return
+        }
+        if (path === '/harness/v1/media-v2/quotes' && method === 'POST') {
+          const value = object(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+          expect(quotePosts).toHaveLength(0)
+          expect(value).toMatchObject({ model: imageModel.id, model_version: imageModel.model_version, intent: 'text',
+            parameters: { prompt: 'Two original image outputs', count: 2 }, assets: {} })
+          expect(object(value.parameters)).toEqual({ prompt: 'Two original image outputs', count: 2 })
+          if (typeof value.client_operation_id !== 'string') throw new Error('Missing original operation UUID')
+          request = { client_operation_id: value.client_operation_id, model: imageModel.id, model_version: imageModel.model_version,
+            intent: 'text', parameters: { prompt: 'Two original image outputs', count: 2 }, assets: {} }
+          quotePosts.push(request); answer(quote()); return
+        }
+        if (path === '/harness/v1/media-v2/tasks' && method === 'POST') {
+          if (request === undefined) throw new Error('Task preceded the original quote')
+          const value = object(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+          expect(taskPosts).toHaveLength(0)
+          expect(value).toEqual({ quote_id: 'synthetic-image-batch-quote', client_operation_id: request.client_operation_id,
+            request_sha256: 'e'.repeat(64) })
+          taskPosts.push(value); accepted = true; answer({ task: task() }); return
+        }
+        if (method === 'GET' && path.startsWith('/harness/v1/media-v2/operations/')) {
+          if (request === undefined) throw new Error('Original query preceded the quote')
+          const id = path.slice('/harness/v1/media-v2/operations/'.length)
+          expect(id).toBe(request.client_operation_id); operationReads.push(id)
+          answer({ client_operation_id: id, state: accepted ? 'accepted' : 'quoted', quote_id: 'synthetic-image-batch-quote',
+            quote: quote(), ...accepted ? { task: task() } : {} }); return
+        }
+        if (method === 'GET' && path === `/harness/v1/media-v2/tasks/${taskId}`) { answer({ task: task() }); return }
+        reject(); return
+      }
+      const content = /^\/harness\/v1\/tasks\/synthetic-original-two-images\/artifacts\/([a-z0-9-]+)\/content$/u.exec(path)
+      if (content !== null && (method === 'GET' || method === 'HEAD')) {
+        const key = content[1]!
+        if (!completionAllowed || !artifacts.some(item => item.key === key)
+          || incoming.headers.authorization !== `Bearer ${relay}`) { reject(); return }
+        const range = /^bytes=(\d+)-(\d*)$/u.exec(incoming.headers.range ?? '')
+        const start = range === null ? 0 : Number(range[1])
+        const end = range === null || range[2] === '' ? png.length - 1 : Math.min(Number(range[2]), png.length - 1)
+        if (start < 0 || start > end || start >= png.length) throw new Error('Unexpected synthetic image byte range')
+        response.statusCode = range === null ? 200 : 206
+        response.setHeader('content-type', 'image/png'); response.setHeader('accept-ranges', 'bytes')
+        response.setHeader('content-length', String(end - start + 1))
+        if (range !== null) response.setHeader('content-range', `bytes ${start}-${end}/${png.length}`)
+        contentReads.push({ key, method, status: response.statusCode })
+        response.end(method === 'HEAD' ? undefined : png.subarray(start, end + 1)); return
+      }
+      if (path === '/harness/api/status' && method === 'GET') {
+        answer({ quota_per_unit: 500000, usd_exchange_rate: 6.7138,
+          client_model_config: { schema_version: 1, default_chat_model: 'synthetic-image-batch-chat', model_order: [] },
+          client_media_defaults: { schema_version: 1, default_image_model: imageModel.id } }); return
+      }
+      if (path === '/harness/v1/models' && method === 'GET') {
+        response.end(JSON.stringify({ data: [{ id: 'synthetic-image-batch-chat', kind: 'text' }] })); return
+      }
+      if (path === '/harness/api/pricing' && method === 'GET') {
+        answer([{ model_name: 'synthetic-image-batch-chat', supported_endpoint_types: ['openai'] }]); return
+      }
+      if (path === '/harness/api/user/self' && method === 'GET') {
+        answer({ id: 7, username: 'synthetic-image-batch', group: 'default', quota: 500000 }); return
+      }
+      if (path.endsWith('/client-activity/heartbeat') && method === 'POST') {
+        answer({ server_time: Math.floor(Date.now() / 1000), heartbeat_interval_seconds: 60 }); return
+      }
+      if (path === '/harness/api/log/self' && method === 'GET') { answer({ total: 0, items: [] }); return }
+      if (method !== 'GET' || /media-v2|images|videos|recharge|payment|funding|refund/u.test(path)) { reject(); return }
+      response.statusCode = 404; answer({})
+    })().catch((error: unknown) => { forbidden.push(String(error)); response.destroy() })
+    handlers.add(handled)
+    void handled.finally(() => { handlers.delete(handled) })
+  })
+  onTestFinished(async ({ task: result }) => {
+    try {
+      if (result.result?.state === 'fail' && cleanup.page !== undefined && !cleanup.page.isClosed()) {
+        await cleanup.page.screenshot({ path: join(evidence, 'failure.png'), fullPage: true, animations: 'disabled' })
+        await writeFile(join(evidence, 'failure-aria.txt'), await cleanup.page.locator('body').ariaSnapshot())
+      }
+    } finally {
+      try { await cleanup.browser?.close() } finally {
+        try { await cleanup.scaffold?.close() } finally {
+          try {
+            if (upstream.listening) await new Promise<void>((resolve, reject) => {
+              upstream.close((error) => { if (error === undefined) resolve(); else reject(error) }); upstream.closeAllConnections()
+            })
+            await Promise.allSettled([...handlers])
+            await writeFile(join(evidence, 'observed.json'), JSON.stringify({ calls, quotePosts, taskPosts, operationReads,
+              contentReads, forbidden, external, pendingHandlers: handlers.size, upstreamListening: upstream.listening,
+              paidSupplierRequests: 0, syntheticLoopbackOnly: true }, null, 2) + '\n')
+          } finally { await rm(root, { recursive: true, force: true }) }
+        }
+      }
+    }
+  })
+  await new Promise<void>((resolve, reject) => { upstream.once('error', reject); upstream.listen(0, '127.0.0.1', resolve) })
+  const address = upstream.address()
+  if (address === null || typeof address === 'string') throw new Error('Expected owned loopback listener')
+  const state = join(root, 'credits'); await mkdir(state)
+  await writeFile(join(state, 'session.json'), JSON.stringify({ token: 'synthetic-image-batch-product',
+    expiresAt: '9999-01-01T00:00:00Z', account: { id: '7', phone: '13800000000' },
+    upstream: { token: 'synthetic-image-batch-access', expiresAt: '9999-01-01T00:00:00Z' },
+    relay: { key: relay, id: 7 } }), { mode: 0o600 })
+  const overlay = join(root, 'generic-image-batch.patch.yml')
+  await writeFile(overlay, JSON.stringify([
+    { id: 'credits-index', config: { newApiBaseUrl: `http://127.0.0.1:${address.port}/harness`, baseUrl: '', bridgeBaseUrl: '',
+      stateDir: state, creditsPerYuan: 1000 } },
+    ...['dsh-market', 'dsh-skin-market'].map(id => ({ id, disabled: true })),
+  ]))
+  const scaffold = await launchWebScaffold({ extraOverlayPath: overlay }); cleanup.scaffold = scaffold
+  const modelResponse = await scaffold.hostFetch(`${prefix}/models`)
+  expect(modelResponse.ok).toBe(true)
+  const catalog = object(object(await modelResponse.json()).data)
+  expect(object(catalog.capabilities).native_media_batch_v2).toBe(true)
+  expect(catalog.models).toMatchObject([{ id: imageModel.id, quantity: { maximum: 50, modes: [] } }])
+  const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+  const browser = await chromium.launch(executablePath === undefined ? {} : { executablePath }); cleanup.browser = browser
+  const page = await newEnglishPage(browser); cleanup.page = page
+  const console = watchConsole(page), origin = new URL(scaffold.baseUrl).origin
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url())
+    if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== origin) {
+      external.push(url.origin); await route.abort('blockedbyclient'); return
+    }
+    await route.continue()
+  })
+  await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' }); await connectFreshWorkspace(page, scaffold.workspaceCwd)
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await page.getByRole('tab', { name: 'Images', exact: true }).click()
+  await page.getByRole('button', { name: 'Models and processing', exact: true }).click()
+  const composer = page.getByRole('region', { name: 'Models and processing', exact: true })
+  await composer.getByRole('textbox', { name: 'Description', exact: true }).fill('Two original image outputs')
+  expect(await composer.getByLabel('mode', { exact: true }).count()).toBe(0)
+  expect(await composer.getByRole('spinbutton', { name: 'count', exact: true }).getAttribute('max')).toBe('50')
+  await composer.getByRole('spinbutton', { name: 'count', exact: true }).fill('2')
+  await composer.getByRole('button', { name: 'Get exact credits', exact: true }).click()
+  await composer.getByText('This request: 300 credits', { exact: true }).waitFor()
+  expect(await composer.getByText('¥0.30', { exact: true }).count()).toBe(1)
+  expect(await composer.getByText('Main artifacts in this request: 2', { exact: true }).count()).toBe(1)
+  await composer.getByRole('button', { name: 'Confirm generation', exact: true }).click()
+  await expect.poll(() => taskPosts.length).toBe(1)
+  const original = quotePosts[0]
+  if (original === undefined) throw new Error('Missing exact original quote request')
+  const frozenRequest = JSON.stringify(original), originalId = original.client_operation_id
+  completionAllowed = true
+  const card = composer.locator('article').filter({ hasText: originalId })
+  await card.getByRole('button', { name: 'Update original operation', exact: true }).click()
+  await card.getByRole('status').filter({ hasText: 'Main artifacts received: 2 / 2' }).waitFor()
+  expect(operationReads.length).toBeGreaterThanOrEqual(1)
+  expect(operationReads.every(id => id === originalId)).toBe(true)
+  expect(await card.getByText('Completed', { exact: true }).count()).toBe(1)
+  expect(await card.getByRole('link', { name: 'Download original', exact: true }).count()).toBe(3)
+  for (const caption of ['Output 1 · Main artifact', 'Output 2 · Main artifact', 'Output 1 · Preview']) {
+    expect(await card.getByText(caption, { exact: true }).count()).toBe(1)
+  }
+  for (const artifact of artifacts) {
+    const image = card.getByRole('img', { name: artifact.filename, exact: true })
+    await image.scrollIntoViewIfNeeded()
+    await expect.poll(() => image.evaluate(element => element instanceof HTMLImageElement ? element.naturalWidth : 0)).toBe(1)
+    const downloaded = page.waitForEvent('download')
+    await card.locator('figure').filter({ has: page.getByRole('img', { name: artifact.filename, exact: true }) })
+      .getByRole('link', { name: 'Download original', exact: true }).click()
+    const path = await (await downloaded).path()
+    if (path === null) throw new Error('Expected an owned browser download path')
+    expect(hash(await readFile(path))).toBe(hash(png))
+  }
+  await card.getByRole('button', { name: 'Save every artifact', exact: true }).click()
+  const savedResult = async () => {
+    const reply = object(object(await (await scaffold.hostFetch(`${prefix}/operations`)).json()).data)
+    if (!Array.isArray(reply.operations)) throw new Error('Expected local Host operation records')
+    return reply.operations.map((value: unknown) => {
+      const row = object(value), record = parseMediaV2Record(row)
+      const saved = Array.isArray(row.saved) ? row.saved.map((entry: unknown) => {
+        const file = object(entry)
+        if (typeof file.key !== 'string' || typeof file.path !== 'string' || typeof file.bytes !== 'number'
+          || typeof file.sha256 !== 'string') throw new Error('Expected actual Host save receipt')
+        return { key: file.key, path: file.path, bytes: file.bytes, sha256: file.sha256 }
+      }) : []
+      return { ...record, saved }
+    }).find(item => item.request.client_operation_id === originalId)
+  }
+  await expect.poll(async () => (await savedResult())?.saved?.length).toBe(3)
+  const retained = await savedResult()
+  if (retained?.saved === undefined) throw new Error('Missing actual Host save receipts')
+  expect(retained.task?.artifacts).toHaveLength(3)
+  for (const item of retained.saved) {
+    expect(item.path.startsWith(scaffold.harnessHome) || item.path.startsWith(scaffold.workspaceCwd)
+      || item.path.startsWith(root)).toBe(true)
+    const bytes = await readFile(item.path)
+    expect(item.bytes).toBe(png.length); expect(item.sha256).toBe(hash(png)); expect(hash(bytes)).toBe(hash(png))
+    await writeFile(join(evidence, `${item.key}.png`), bytes)
+  }
+  await page.screenshot({ path: join(evidence, 'complete-two-main-images.png'), animations: 'disabled' })
+  await page.reload({ waitUntil: 'load' })
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await page.getByRole('tab', { name: 'Images', exact: true }).click()
+  await page.getByRole('button', { name: 'Models and processing', exact: true }).click()
+  await card.getByRole('status').filter({ hasText: 'Main artifacts received: 2 / 2' }).waitFor()
+  expect(await composer.getByRole('spinbutton', { name: 'count', exact: true }).inputValue()).toBe('2')
+  expect(JSON.stringify(quotePosts[0])).toBe(frozenRequest)
+  expect(quotePosts).toHaveLength(1); expect(taskPosts).toHaveLength(1)
+  expect((await savedResult())?.saved).toEqual(retained.saved)
+  expect(forbidden).toEqual([]); expect(external).toEqual([]); expect(console.pageErrors).toEqual([])
+  await page.screenshot({ path: join(evidence, 'reloaded-original-image-operation.png'), animations: 'disabled' })
+  await writeFile(join(evidence, 'result.json'), JSON.stringify({ status: 'passed', actualBuiltHostAndClient: true,
+    syntheticLoopbackOnly: true, originalId, frozenRequest, catalog, quotePosts, taskPosts, operationReads, contentReads,
+    saved: retained.saved, calls, forbidden, external, pageErrors: console.pageErrors, supplierPaidRequests: 0,
+    limits: 'Actual built Host and browser with an owned HTTP fixture; not continuous Go, a supplier, or a live billing qualification.' }, null, 2) + '\n')
 })

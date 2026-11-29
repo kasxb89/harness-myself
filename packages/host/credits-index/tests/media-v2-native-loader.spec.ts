@@ -70,10 +70,16 @@ async function boot(script: StreamChunk[][], scenario?: NativePreferenceScenario
       return Response.json(scenario === undefined ? actualGo : { success: true, data: scenario.catalog })
     }
     if (scenario !== undefined && path === '/v1/media-v2/quotes' && init.method === 'POST' && typeof init.body === 'string') {
-      expect(new Headers(init.headers).get('X-Yunshu-Media-Batch-Version')).toBe('1')
+      expect(new Headers(init.headers).get('X-Yunshu-Media-Batch-Version')).toBe('2')
       const request = parseMediaV2Request(JSON.parse(init.body))
       quotations.push(request)
       return Response.json({ success: true, data: { ...request, quote_id: 'synthetic-free-quote', request_sha256: 'b'.repeat(64),
+        ...typeof request.parameters.count === 'number' && request.parameters.count > 1 ? { batch: {
+          schema_version: 1, requested_output_count: request.parameters.count, expected_main_output_count: request.parameters.count,
+          meter: 'output_count', output_duration_seconds: 0, total_output_seconds: 0,
+          admission_unit: 'native_operation', admission_weight: 1, partial_policy: 'retain_reservation_until_complete',
+          policy_revision: 'c'.repeat(64),
+        } } : {},
         retail_cny: '0.25', credits: 250, credits_per_yuan: 1000, operation_state: 'quoted', expires_at: Date.now() / 1000 + 3600 } })
     }
     throw new Error('This scenario permits only catalog GET and its explicit synthetic free quote, never generation')

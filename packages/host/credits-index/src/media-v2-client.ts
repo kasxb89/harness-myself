@@ -167,7 +167,7 @@ export class MediaV2Client {
   }
   private async json(account: MediaV2Account, path: string, method: 'GET' | 'POST', body: unknown, signal: AbortSignal, reconfirmPrice = false): Promise<unknown> {
     const response = await account.fetch(`/v1/media-v2${path}`, { method, headers: { accept: 'application/json',
-      'X-Yunshu-Media-Batch-Version': '1',
+      'X-Yunshu-Media-Batch-Version': '2',
       ...method === 'GET' && path === '/models' ? { 'X-Yunshu-Media-Pricing-Version': '2' } : {},
       ...reconfirmPrice && method === 'POST' && path === '/quotes' ? { 'X-Yunshu-Media-Requote': '1' } : {},
       ...method === 'GET' ? {} : { 'content-type': 'application/json' } },
@@ -364,14 +364,18 @@ export class MediaV2Client {
     return quote
   }
   private matchQuoteBatch(request: MediaV2Request, quote: MediaV2Quote, recovery: boolean): void {
-    if (quote.batch === undefined) return
+    const count = request.parameters.count ?? quote.parameters.count ?? 1
+    if (quote.batch === undefined) {
+      if (!recovery && count !== 1) throw new MediaV2Error('quote_changed', '多产物报价缺少完整批次回执，尚未提交生成。')
+      return
+    }
     let batch
     try { batch = parseMediaV2Batch(quote.batch) }
     catch {
       if (recovery) return // Future metadata stays readable but cannot authorize submission or completed output.
       throw new MediaV2Error('quote_changed', '当前批量报价规则无法核对，尚未提交生成。')
     }
-    if ((request.parameters.count ?? 1) !== batch.requested_output_count) {
+    if (count !== batch.requested_output_count) {
       throw new MediaV2Error('quote_changed', '批量报价数量与原请求不一致，尚未提交生成。')
     }
     if (batch.output_duration_seconds > 0) {
@@ -393,8 +397,14 @@ export class MediaV2Client {
     const snapshot = requests.find(request => request.model_version === quote.model_version)
     if (snapshot === undefined) throw new MediaV2Error('quote_changed', '报价版本不属于原操作的明确请求，不能提交。')
     this.matchQuote(snapshot, quote, recovery)
+    // Protocol1 omitted image batches. Only an accepted original GET can add the now-visible frozen policy.
+    const enrichAcceptedBatch = recovery && quote.operation_state === 'accepted'
+      && quote.task !== undefined && record.quote?.quote_id === quote.quote_id
+      && record.quote.batch === undefined && quote.batch !== undefined
+      && isDeepStrictEqual(record.quote.parameters, quote.parameters)
+    if (enrichAcceptedBatch) this.matchQuoteBatch(snapshot, quote, false)
     if (record.quote?.quote_id === quote.quote_id && (record.quote.retail_cny !== quote.retail_cny
-      || !isDeepStrictEqual(record.quote.batch, quote.batch))) {
+      || !isDeepStrictEqual(record.quote.batch, quote.batch) && !enrichAcceptedBatch)) {
       throw new MediaV2Error('operation_conflict', '原报价金额或批量规则已变化，请保留原操作。')
     }
     const hashes = [record.quote?.request_sha256,
@@ -516,7 +526,10 @@ export class MediaV2Client {
     })
   }
   private matchTask(record: MediaV2Record, task: MediaV2Task, recovery = false): MediaV2Task {
-    if (task.model !== record.request.model || record.task !== undefined && task.id !== record.task.id) throw new MediaV2Error('operation_conflict', '原任务身份不匹配，保留原操作并停止恢复。')
+    if (task.model !== record.request.model
+      || record.task !== undefined && (task.id !== record.task.id || task.kind !== record.task.kind)) {
+      throw new MediaV2Error('operation_conflict', '原任务身份不匹配，保留原操作并停止恢复。')
+    }
     if (record.quote?.batch !== undefined || task.batch !== undefined) {
       let frozen, current
       try {
@@ -625,7 +638,9 @@ export class MediaV2Client {
   async saveArtifacts(account: MediaV2Account, id: string, signal: AbortSignal): Promise<MediaV2Record> {
     return await this.single(account, id, async () => {
       const record = await this.queryOriginal(account, id, signal), task = record.task
-      if (task === undefined || !mediaV2TaskComplete(task, record.quote?.batch) || task.artifacts.length === 0) throw new MediaV2Error('operation_unknown', '原任务产物尚未齐备，请继续查询原任务。')
+      const count = record.quote?.parameters.count ?? record.request.parameters.count ?? 1
+      if (task === undefined || count !== 1 && record.quote?.batch === undefined
+        || !mediaV2TaskComplete(task, record.quote?.batch) || task.artifacts.length === 0) throw new MediaV2Error('operation_unknown', '原任务产物尚未齐备，请继续查询原任务。')
       if (this.options.output === undefined) throw new MediaV2Error('artifact_destination_unavailable', '当前产物保存位置不可用，请保留原任务。')
       const output = await this.options.output(signal)
       for (const artifact of [...task.artifacts].sort((a, b) => a.order - b.order)) {

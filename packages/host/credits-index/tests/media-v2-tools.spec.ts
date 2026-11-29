@@ -292,6 +292,24 @@ it('binds separate shot operations and returns the original plan and every saved
   expect(JSON.stringify(f.calls)).not.toContain('planId')
 })
 
+it('does not call an accepted legacy count2 nil-batch receipt complete in a model-facing quote recovery', async () => {
+  const f = await planToolFixture()
+  await f.call('quote_media_operation', f.input)
+  const original = (await f.client.records(f.account))[0]!
+  vi.spyOn(f.client, 'quote').mockResolvedValue({ ...original, state: 'accepted',
+    request: { ...original.request, parameters: { ...original.request.parameters, count: 2 } },
+    quote: { ...original.quote!, parameters: { ...original.quote!.parameters, count: 2 } },
+    task: { id: 'retained-legacy-image-task', model: f.input.model, kind: 'image', status: 'succeeded', is_final: true,
+      created_at: 1, updated_at: 2, artifacts: [{ key: 'only-image', order: 0, type: 'image', mime_type: 'image/png',
+        content_url: '/v1/tasks/retained-legacy-image-task/artifacts/only-image/content' }] } })
+  const recovered = await f.call('quote_media_operation', f.input)
+  expect(recovered.status).toBe('unconfirmed')
+  expect(recovered.client_operation_id).toBe(original.request.client_operation_id)
+  expect(recovered.message).not.toContain('原任务已完成')
+  expect(recovered.paths).toBeUndefined()
+  expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(1)
+})
+
 it.each([{ shot_ids: ['shot-1'] }, { plan_id: 'plan-original', shot_ids: [], asset_id: 'asset-1' },
   { plan_id: 'plan-original', shot_ids: ['shot-1', 'shot-1'] }, { plan_id: 'plan-original', shot_ids: ['missing-shot'] },
   { plan_id: 'missing-plan', asset_id: 'asset-1' }])('rejects invalid or unowned target before a quote POST: %j', async (target) => {

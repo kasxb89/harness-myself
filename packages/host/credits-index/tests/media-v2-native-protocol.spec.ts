@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { mediaV2Object, parseMediaV2Catalog, parseMediaV2Operation, parseMediaV2Quote, parseMediaV2Request, parseMediaV2Task, parseMediaV2Batch, parseMediaV2TaskBatch, mediaV2TaskComplete, readMediaV2SpecificationPricing } from '../src/media-v2-protocol.ts'
 
@@ -282,7 +283,28 @@ describe('qualified native batch metadata', () => {
     artifacts: [1, 2].map((n, order) => ({ key: `video-${n}`, type: 'video', mime_type: 'video/mp4', role: 'main',
       output_id: `main-${n}`, output_index: order, order, content_url: `/v1/tasks/batch-original-task/artifacts/video-${n}/content` })) }
 
-  it.each(['parameter_conditions_v1', 'native_video_batch_v1'])('retains explicit boolean %s capability', (name) => {
+  it('consumes the unchanged actual-Go image batch projections without claiming an HTTP quote or supplier qualification', async () => {
+    const raw = await readFile(new URL('./fixtures/media-v2-batch-v2-image.json', import.meta.url))
+    expect(createHash('sha256').update(raw).digest('hex')).toBe('c1d1b371a5d0f5e18a6120090f85b6435c291d7dda213fbab55fa9908ce29a38')
+    const fixture = mediaV2Object(JSON.parse(raw.toString('utf8')))
+    expect(fixture.classification).toBe('SYNTHETIC_ACTUAL_GO_SERVICE_QUOTE_AND_BATCH_PROJECTIONS_NOT_HTTP_CONTROLLER_OR_SUPPLIER_QUALIFICATION')
+    expect(fixture).toMatchObject({ generation_posts: 0, network: 0, wallet_writes: 0, original_uuid_retained: true })
+    if (!Array.isArray(fixture.cases)) throw new Error('Missing original Go batch projections')
+    expect(fixture.cases.map(value => mediaV2Object(value).case)).toEqual(['complete2', 'partial1', 'duplicate_public_negative'])
+    for (const value of fixture.cases) {
+      const row = mediaV2Object(value), projectedQuote = mediaV2Object(row.quote)
+      // These service-level projections deliberately are not full HTTP quote DTOs.
+      const frozen = parseMediaV2Batch(projectedQuote.batch), task = parseMediaV2Task(row.task)
+      expect(frozen).toMatchObject({ requested_output_count: 2, meter: 'output_count',
+        output_duration_seconds: 0, total_output_seconds: 0 })
+      expect(task).toMatchObject({ id: 'task_synthetic_original_image_batch2', kind: 'image', model: 'ycapi-muse-image' })
+      expect(projectedQuote.client_operation_id).toBe('a6ddc7b3-50e1-4b19-a790-ff45efc0d525')
+      expect(mediaV2TaskComplete(task, { ...frozen })).toBe(row.valid_complete)
+      expect(task.artifacts).toEqual(mediaV2Object(row.task).artifacts)
+    }
+  })
+
+  it.each(['parameter_conditions_v1', 'native_video_batch_v1', 'native_media_batch_v2'])('retains explicit boolean %s capability', (name) => {
     for (const enabled of [true, false]) {
       const parsed = parseMediaV2Catalog({ capabilities: { ...capabilities, [name]: enabled },
         models: [syntheticAudio], credits_per_yuan: 1000 })
@@ -303,6 +325,17 @@ describe('qualified native batch metadata', () => {
       expect(parsed.models[1]?.id).toBe('unaffected')
       expect(JSON.stringify(input)).toBe(before)
     }
+  })
+  it('retains a genuinely modeless quantity without inventing a native mode or changing the raw schema', () => {
+    const metadata = { ...quantity, meter: 'output_count', modes: [] }
+    const model = { ...syntheticAudio, kind: 'image', quantity: metadata,
+      parameters_schema: { type: 'object', properties: { prompt: { type: 'string' }, count: { type: 'integer', minimum: 1, maximum: 4 } } } }
+    const parsed = parseMediaV2Catalog({ capabilities: { ...capabilities, native_media_batch_v2: true },
+      models: [model], credits_per_yuan: 1000 })
+    expect(parsed.capabilities.native_media_batch_v2).toBe(true)
+    expect(parsed.models[0]?.quantity).toEqual(metadata)
+    expect(parsed.models[0]?.parameters_schema).toEqual(model.parameters_schema)
+    expect(mediaV2Object(parsed.models[0]?.parameters_schema.properties)).not.toHaveProperty('mode')
   })
 
   it('retains the aggregate batch price and frozen quantity policy on the original quotation', () => {
@@ -343,6 +376,38 @@ describe('qualified native batch metadata', () => {
   it('never completes a known video batch when the task claims another media kind', () => {
     const wrongKind = parseMediaV2Task({ ...complete, kind: 'image' })
     expect(mediaV2TaskComplete(wrongKind, batch)).toBe(false)
+  })
+  const imageBatch = { ...batch, meter: 'output_count', output_duration_seconds: 0, total_output_seconds: 0 }
+  const imageComplete = { ...complete, kind: 'image', batch: { ...imageBatch, received_main_output_count: 2, completeness: 'complete' },
+    artifacts: complete.artifacts.map(item => ({ ...item, type: 'image', mime_type: 'image/png' })) }
+  it('completes a generic image batch with zero video seconds and retains every duplicate and preview artifact', () => {
+    const artifacts = [...imageComplete.artifacts, { ...imageComplete.artifacts[0], key: 'duplicate-image', role: 'duplicate', order: 2 },
+      { ...imageComplete.artifacts[0], key: 'preview-image', role: 'preview', order: 3 }]
+    const parsed = parseMediaV2Task({ ...imageComplete, artifacts })
+    expect(parseMediaV2Batch(imageBatch)).toEqual(imageBatch)
+    expect(mediaV2TaskComplete(parsed, imageBatch)).toBe(true)
+    expect(parsed.artifacts).toEqual(artifacts)
+    expect(parsed.artifacts).toHaveLength(4)
+  })
+  it('keeps an incomplete image batch distinct from a legacy image task without batch metadata', () => {
+    for (const changed of [
+      { batch: undefined },
+      { artifacts: imageComplete.artifacts.slice(0, 1) },
+      { artifacts: imageComplete.artifacts.map(item => ({ ...item, output_id: 'main-1', output_index: 0 })) },
+      { batch: { ...imageComplete.batch, received_main_output_count: 1, completeness: 'partial' } },
+      { batch: { ...imageComplete.batch, received_main_output_count: 3, completeness: 'mismatch' } },
+      { batch: { ...imageComplete.batch, policy_revision: 'e'.repeat(64) } },
+    ]) expect(mediaV2TaskComplete(parseMediaV2Task({ ...imageComplete, ...changed }), imageBatch)).toBe(false)
+    const { batch: _batch, ...legacy } = imageComplete
+    expect(mediaV2TaskComplete(parseMediaV2Task(legacy))).toBe(true)
+    expect(mediaV2TaskComplete(parseMediaV2Task(legacy), imageBatch)).toBe(false)
+  })
+  it('does not accept video duration or seconds billing as an image batch policy', () => {
+    for (const frozen of [batch, { ...imageBatch, meter: 'total_output_seconds' },
+      { ...imageBatch, output_duration_seconds: 5, total_output_seconds: 10 }]) {
+      expect(mediaV2TaskComplete(parseMediaV2Task({ ...imageComplete,
+        batch: { ...frozen, received_main_output_count: 2, completeness: 'complete' } }), frozen)).toBe(false)
+    }
   })
   it('requires every completed-batch artifact role and link to agree with the frozen logical main set', () => {
     for (const companion of [
