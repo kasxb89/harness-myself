@@ -1333,6 +1333,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'request', description: 'Exact backend, account scope, model and authoritative metadata captured before overrides.' }],
         returns: 'True only while this same live account and complete published declaration still match.',
       },
+      {
+        signature: 'modelConfigStatus?(request: HarnessModelConfigRequest): Promise<\'current\' | \'stale\' | \'unavailable\'>',
+        description: 'Distinguish stale prepared metadata from unavailable account authority after authorization fails.',
+        parameters: [{ name: 'request', description: 'Original exact backend, account scope, model and prepared declaration.' }],
+        returns: 'Stale only for a separately verified same-owner published configuration change; unavailable grants no local recovery authority, and current does not override a false authorization.',
+      },
     ],
   },
   {
@@ -6002,7 +6008,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmFailure',
-    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly textReselection?: LlmTextReselectionProof;\n    readonly modelConfigChange?: LlmModelConfigChangeProof;\n    readonly offloadImages?: number;\n}',
+    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly textReselection?: LlmTextReselectionProof;\n    readonly modelConfigChange?: LlmModelConfigChangeProof;\n    readonly modelPreparationChange?: LlmModelPreparationChangeProof;\n    readonly offloadImages?: number;\n}',
   },
   {
     name: 'LlmImageRequestPrice',
@@ -6031,6 +6037,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LlmModelLimits',
     declaration: 'export interface LlmModelLimits {\n    readonly contextWindow: number;\n    readonly maxOutputTokens: number;\n    readonly platform: {\n        readonly contextWindow?: number;\n        readonly maxOutputTokens?: number;\n    };\n    readonly override?: {\n        readonly contextWindow?: number;\n        readonly maxOutputTokens?: number;\n    };\n    readonly managedScope?: string;\n}',
+  },
+  {
+    name: 'LlmModelPreparationChangeProof',
+    declaration: 'export interface LlmModelPreparationChangeProof {\n    readonly schemaVersion: 1;\n    readonly model: string;\n    readonly origin: string;\n    readonly managedScope: string;\n    readonly modelConfigVersion: string;\n    readonly submissionState: \'not_submitted\';\n    readonly upstreamSubmitted: false;\n    readonly billingReserved: false;\n    readonly reason: \'prepared_config_changed\';\n}',
   },
   {
     name: 'LlmModelReasoningInfo',

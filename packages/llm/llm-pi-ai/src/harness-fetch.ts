@@ -110,6 +110,7 @@ export async function harnessBalanceRejected(response: Response): Promise<boolea
  * @param reselection - Prepared managed route identity; absent prevents accepting reselection evidence.
  * @param authorizedConfig - Prepared metadata already approved by the live Host account owner; never provider-profile authority.
  * @param authorizeConfig - Rechecks that exact prepared metadata immediately before any network send.
+ * @param configStatus - Separately identifies a trusted same-owner stale preparation after authorization fails.
  * @returns A prefix-validating, redirect-refusing fetch for Harness, or the provider's normal transport selection.
  * @throws LlmError when the Harness model root can address the adjacent production service.
  */
@@ -119,6 +120,7 @@ export function harnessFetch(
   reselection?: HarnessTextReselectionRequest,
   authorizedConfig?: HarnessModelConfigRequest,
   authorizeConfig?: () => Promise<boolean>,
+  configStatus?: () => Promise<'current' | 'stale' | 'unavailable'>,
 ): typeof globalThis.fetch | undefined {
   let base: URL
   try { base = new URL(baseUrl) } catch (_invalidProviderUrl: unknown) {
@@ -155,7 +157,15 @@ export function harnessFetch(
       if (!chatPost || url.search !== '' || !matchesRequest(init?.body, {
         model: authorizedConfig.model, managedScope: authorizedConfig.scope,
       })) throw new LlmError('The SDK request does not match the authorized model configuration', 'INVALID_REQUEST')
-      if (await authorizeConfig?.() !== true) {
+      const authorized = await authorizeConfig?.()
+      if (authorized !== true) {
+        if (authorized === false && await configStatus?.() === 'stale') {
+          throw new LlmError('模型准备后配置已变化，本次尚未发送；需要按新配置重新准备。', 'MODEL_PREPARATION_CHANGED', {
+            modelPreparationChange: { schemaVersion: 1, model: authorizedConfig.model, origin: base.origin,
+              managedScope: authorizedConfig.scope, modelConfigVersion: authorizedConfig.modelConfigVersion,
+              submissionState: 'not_submitted', upstreamSubmitted: false, billingReserved: false, reason: 'prepared_config_changed' },
+          })
+        }
         throw new LlmError('模型配置或登录状态已变化，本次尚未发送；请刷新目录后明确重试。', 'MODEL_CONFIG_CHANGED')
       }
       init?.signal?.throwIfAborted()

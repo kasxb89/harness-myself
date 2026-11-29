@@ -55,6 +55,8 @@ Terminal and retry rows localize stable capability and route-unavailable failure
 
 Model-configuration changes, failed refreshes, unconfirmed configuration reads and model-service authentication failures have distinct recovery copy. Unconfirmed reads retain the possibility that the original request was accepted and warn against resubmission; a model-service authentication failure does not instruct the user to sign out. Network copy distinguishes address resolution, secure-connection verification and interrupted connections without assigning responsibility, while timeouts remain unconfirmed.
 
+Confirmed context exhaustion, unavailable recovery capacity and an unsupported reasoning effort have separate messages that retain the original input. A local model-preparation change states that sending has not begun and retains the original input, without claiming an HTTP rejection or server proof. These classifications require stable failure codes; conversation length and diagnostic prose never establish context exhaustion.
+
 Terminal `MODEL_CAPABILITY_INPUT_UNAVAILABLE` failures explain a temporary image-entry outage and preserve the original message and attachments; they do not become capability-unsupported or whole-route failures.
 
 The display-only quota-notice contract also accepts `INSUFFICIENT_BALANCE` for a confirmed product user funding rejection. Its persistent row uses localized balance copy; a live append offers the existing chain to the product recharge owner. It remains distinct from DeepSeek `ACCOUNT_QUOTA` and generic upstream `QUOTA`, with no new Session event schema or replay format.

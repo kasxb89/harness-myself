@@ -32,6 +32,7 @@ import QRCode from 'qrcode'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { withFileLock } from '@deepseek-ai/dsh-atomic-write'
 import type { HarnessAccount } from '@deepseek-ai/dsh-llm-pi-ai'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { apiUrl, normalizeApiBaseUrl } from './api-url.ts'
 import { readPhoneBody, phoneFailure, phoneRetryAfter, type PhoneApiBody } from './phone-auth.ts'
@@ -49,6 +50,7 @@ import { parseClientModelConfigStatus, parseClientModelPresentationStatus } from
 import type { MediaModelConfigBinding } from './media-model-config-result.ts'
 import { readModelConfigRevision, ModelConfigVersionError, modelConfigVersionHeaders, type ModelConfigRevision, type ModelConfigVersion } from './model-config-version.ts'
 import { assertModelCatalogConsistent, modelCatalogVersions, ModelCatalogChangedError } from './model-catalog-consistency.ts'
+import { modelCatalogHttpError, modelCatalogReadError } from './model-catalog-failure.ts'
 import { PRODUCT_MODEL_LIMITS_HEADERS, ProductModelCapabilitiesError, mergeProductModelLimits, productModelLimitsScope, readProductModelLimits, type ProductModelLimits } from './model-limits.ts'
 import { registerProductTextModelPolicy } from './text-model-policy.ts'
 import { orderProductModels, preferredProductModel, productModelDisplaySignature,
@@ -1120,6 +1122,7 @@ export function apply(ctx: Context, config: Config): void {
     ok: boolean
     code?: string
     message?: string
+    httpStatus?: number
     chat: string[]
     image: string[]
     video: string[]
@@ -1137,7 +1140,12 @@ export function apply(ctx: Context, config: Config): void {
         headers: { authorization: `Bearer ${key}`, accept: 'application/json', ...PRODUCT_MODEL_LIMITS_HEADERS },
         signal: signal ?? AbortSignal.timeout(resolved.timeoutMs),
       })
-      if (!response.ok) return { ok: false, code: `HTTP_${String(response.status)}`, message: 'new-api 模型列表不可用', chat: [], image: [], video: [], audio: [], limits: new Map(), names: new Map() }
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {})
+        const error = modelCatalogHttpError(response.status)
+        return { ok: false, code: error.code, message: error.message, httpStatus: response.status,
+          chat: [], image: [], video: [], audio: [], limits: new Map(), names: new Map() }
+      }
       const payload: unknown = await response.json()
       const data = payload !== null && typeof payload === 'object' && 'data' in payload ? payload.data : undefined
       if (!Array.isArray(data)) return { ok: false, code: 'MODEL_CATALOG_INVALID', message: '模型列表格式无效', chat: [], image: [], video: [], audio: [], limits: new Map(), names: new Map() }
@@ -1169,9 +1177,13 @@ export function apply(ctx: Context, config: Config): void {
       }
       return { ok: true, chat, image, video, audio, limits, names, versions,
         ...modelConfigRevision === undefined ? {} : { modelConfigRevision } }
-    } catch (error) {
-      return { ok: false, code: error instanceof ProductModelCapabilitiesError || error instanceof ModelConfigVersionError
-        || error instanceof ModelCatalogChangedError ? 'MODEL_CATALOG_INVALID' : 'TRANSPORT', message: error instanceof Error ? error.message : String(error), chat: [], image: [], video: [], audio: [], limits: new Map(), names: new Map() }
+    } catch (cause) {
+      const error = cause instanceof ProductModelCapabilitiesError || cause instanceof ModelConfigVersionError
+        || cause instanceof ModelCatalogChangedError ? new LlmError('模型目录校验未通过，原消息已保留。', 'MODEL_CATALOG_INVALID')
+        : modelCatalogReadError(cause, signal)
+      return { ok: false, code: error.code, message: error.message,
+        ...error.failure.status === undefined ? {} : { httpStatus: error.failure.status },
+        chat: [], image: [], video: [], audio: [], limits: new Map(), names: new Map() }
     }
   }
 
@@ -3075,10 +3087,15 @@ export function apply(ctx: Context, config: Config): void {
       let discovered = await readNewApiModels(session, signal)
       let pricingRows: readonly unknown[] = []
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (!discovered.ok) throw new Error('无法读取当前账号模型列表，请稍后重试。')
+        if (!discovered.ok) throw new LlmError(discovered.message ?? '无法读取当前账号模型列表，原消息已保留。',
+          discovered.code ?? 'MODEL_CATALOG_UNAVAILABLE', discovered.httpStatus === undefined ? undefined : { status: discovered.httpStatus })
         const pricing = await apiFetch('/api/pricing', { headers: { accept: 'application/json', ...PRODUCT_MODEL_LIMITS_HEADERS }, signal })
-        if (!pricing.ok) throw new Error('无法核对聊天模型类型，请稍后重试。')
-        const body: unknown = await pricing.json()
+          .catch((error: unknown) => { throw modelCatalogReadError(error, signal) })
+        if (!pricing.ok) {
+          void pricing.body?.cancel().catch(() => {})
+          throw modelCatalogHttpError(pricing.status)
+        }
+        const body: unknown = await pricing.json().catch((error: unknown) => { throw modelCatalogReadError(error, signal) })
         if (body === null || typeof body !== 'object' || !('data' in body) || !Array.isArray(body.data)) {
           throw new Error('模型类型列表无效，请稍后重试。')
         }
@@ -3163,16 +3180,20 @@ export function apply(ctx: Context, config: Config): void {
     provider: resolved.chatProviderRoute,
     refreshModels: baseURL => refreshProductModels(baseURL),
     async authorizeModelConfig(request) {
-      if (request.baseURL.replace(/\/+$/u, '') !== apiUrl(apiBaseUrl, '/v1')) return false
-      if (await harnessAccount.resolveRelayKey(request.baseURL, request.scope) === undefined) return false
+      return await harnessAccount.modelConfigStatus?.(request) === 'current'
+    },
+    async modelConfigStatus(request) {
+      if (request.baseURL.replace(/\/+$/u, '') !== apiUrl(apiBaseUrl, '/v1')) return 'unavailable'
+      if (await harnessAccount.resolveRelayKey(request.baseURL, request.scope) === undefined) return 'unavailable'
       const session = await store.read()
       if (session === null || !productCatalogCurrent() || productCatalog === undefined
         || !productCatalog.ids.includes(request.model)
-        || request.scope !== productModelLimitsScope(apiBaseUrl, session.account.id)) return false
+        || request.scope !== productModelLimitsScope(apiBaseUrl, session.account.id)) return 'unavailable'
       const limits = productCatalog.limits.get(request.model)
-      return limits?.modelConfigVersion === request.modelConfigVersion
-        && limits.contextWindow === request.contextWindow && limits.maxTokens === request.maxTokens
-        && limits.defaultMaxTokens === request.defaultMaxTokens
+      if (limits?.modelConfigVersion === undefined || limits.contextWindow === undefined || limits.maxTokens === undefined) return 'unavailable'
+      if (limits.modelConfigVersion !== request.modelConfigVersion) return 'stale'
+      return limits.contextWindow === request.contextWindow && limits.maxTokens === request.maxTokens
+        && limits.defaultMaxTokens === request.defaultMaxTokens ? 'current' : 'unavailable'
     },
     async resolveRelayKey(baseURL, expectedModelLimitsScope) {
       if (baseURL.replace(/\/+$/u, '') !== apiUrl(apiBaseUrl, '/v1')) return undefined

@@ -38,6 +38,13 @@ export interface HarnessAccount {
    * @returns True only while this same live account and complete published declaration still match.
    */
   authorizeModelConfig?(request: HarnessModelConfigRequest): Promise<boolean>
+  /**
+   * Distinguish stale prepared metadata from unavailable account authority after authorization fails.
+   * @param request - Original exact backend, account scope, model and prepared declaration.
+   * @returns Stale only for a separately verified same-owner published configuration change;
+   * unavailable grants no local recovery authority, and current does not override a false authorization.
+   */
+  modelConfigStatus?(request: HarnessModelConfigRequest): Promise<'current' | 'stale' | 'unavailable'>
 }
 
 declare module '@deepseek-ai/cordis' {

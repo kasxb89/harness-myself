@@ -25,6 +25,8 @@ import { profileComposition } from '../../../settings/settings/tests/profile-com
 const reference = credentialRef('MODEL_LIMITS_SYNTHETIC_RELAY')
 const first = 'fixture-capacity-one'
 const second = 'fixture-capacity-two'
+const configurationA = 'a'.repeat(64)
+const configurationB = 'b'.repeat(64)
 let context: Context | undefined
 let upstream: Server | undefined
 let directory: string | undefined
@@ -32,7 +34,7 @@ let loginAccount = 7
 let catalog: Record<string, unknown>[] = []
 let modelStatus = 200
 let signInCount = 0
-const requests: { method: string; path: string; body?: Record<string, unknown> }[] = []
+const requests: { method: string; path: string; body?: Record<string, unknown>; modelConfigVersion?: string }[] = []
 
 function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected object')
@@ -80,7 +82,9 @@ async function boot(models: readonly Record<string, unknown>[] = [{ id: first },
       }
       const body = path === '/harness/v1/chat/completions'
         ? object(JSON.parse(Buffer.concat(chunks).toString('utf8'))) : undefined
-      requests.push({ method: request.method ?? 'GET', path, ...body === undefined ? {} : { body } })
+      const modelConfigVersion = request.headers['x-yunshu-model-config-version']
+      requests.push({ method: request.method ?? 'GET', path, ...body === undefined ? {} : { body },
+        ...typeof modelConfigVersion === 'string' ? { modelConfigVersion } : {} })
       response.setHeader('content-type', 'application/json')
       const answer = (data: unknown) => response.end(JSON.stringify({ success: true, data }))
       if (path === '/harness/api/status') { answer({ quota_per_unit: 500000, usd_exchange_rate: 7.3 }); return }
@@ -118,6 +122,7 @@ async function boot(models: readonly Record<string, unknown>[] = [{ id: first },
       if (path === '/harness/v1/chat/completions') {
         expect(request.headers.authorization).toBe(`Bearer sk-fixture-relay-${loginAccount}`)
         response.setHeader('content-type', 'text/event-stream')
+        if (typeof modelConfigVersion === 'string') response.setHeader('X-Yunshu-Model-Config-Version', modelConfigVersion)
         const common = { id: 'chatcmpl-synthetic-limits', object: 'chat.completion.chunk', created: 1, model: body?.model }
         response.end([
           { ...common, choices: [{ index: 0, delta: { role: 'assistant', content: 'Synthetic response.' }, finish_reason: null }] },
@@ -269,6 +274,124 @@ describe('gateway display names through real Host model synchronization', () => 
 })
 
 describe('product model capacities through the real Host Loader and HTTP listing', () => {
+  it('proves a same-account prepared configuration changed locally before HTTP, then keeps fresh requests usable', async () => {
+    catalog = [{ id: first, context_window: 65536, max_output_tokens: 8192, model_config_version: configurationA }]
+    const { base, api, refresh } = await boot([{ id: first }])
+    await signIn(base)
+    await refresh()
+    const owner = () => context!.waterfall('api-session/prompt-owner', () => undefined)
+    const initialOwner = owner()
+    expect(initialOwner).toEqual(expect.any(String))
+    const prepared = await context!.llm.prepareCall({ provider: 'yunshu-local', model: first })
+    catalog = [{ id: first, context_window: 32768, max_output_tokens: 4096, model_config_version: configurationB }]
+    await refresh()
+    expect(owner()).toBe(initialOwner)
+    const rejected: StreamChunk[] = []
+    for await (const chunk of prepared.stream({ ...prepared.config, messages: [] })) rejected.push(chunk)
+    expect(requests.filter(request => request.path === '/harness/v1/chat/completions')).toHaveLength(0)
+    expect(rejected.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: {
+      code: 'MODEL_PREPARATION_CHANGED', modelPreparationChange: { schemaVersion: 1, model: first,
+        origin: new URL(api).origin, managedScope: productModelLimitsScope(api, '7'), modelConfigVersion: configurationA,
+        submissionState: 'not_submitted', upstreamSubmitted: false, billingReserved: false, reason: 'prepared_config_changed' },
+    } } })
+    expect(rejected.at(-1)).not.toHaveProperty('reason.failure.requestId')
+    expect(rejected.at(-1)).not.toHaveProperty('reason.failure.status')
+    for (const _freshTurn of [1, 2]) {
+      const fresh = await context!.llm.prepareCall({ provider: 'yunshu-local', model: first })
+      expect(fresh.config.maxTokens).toBe(4096)
+      const completed: StreamChunk[] = []
+      for await (const chunk of fresh.stream({ ...fresh.config, messages: [] })) completed.push(chunk)
+      expect(completed.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+    }
+    expect(requests.filter(request => request.path === '/harness/v1/chat/completions').map(request => ({
+      version: request.modelConfigVersion, model: request.body?.model, maxTokens: request.body?.max_tokens,
+    }))).toEqual([{ version: configurationB, model: first, maxTokens: 4096 },
+      { version: configurationB, model: first, maxTokens: 4096 }])
+    expect(owner()).toBe(initialOwner)
+    expect(signInCount).toBe(1)
+    expect(requests.filter(request => request.path === '/harness/api/user/phone/login')).toHaveLength(1)
+  })
+
+  it.each(['removed', 'unversioned', 'same-version-different-capacity'] as const)(
+    'local configuration %s cannot authorize a prepared-call refresh', async (change) => {
+      catalog = [{ id: first, context_window: 65536, max_output_tokens: 8192, model_config_version: configurationA }]
+      const { base, refresh } = await boot([{ id: first }])
+      await signIn(base)
+      await refresh()
+      const prepared = await context!.llm.prepareCall({ provider: 'yunshu-local', model: first })
+      catalog = change === 'removed' ? [{ id: second, context_window: 32768, max_output_tokens: 4096,
+        model_config_version: configurationB }]
+        : [{ id: first, context_window: 32768, max_output_tokens: 4096,
+          ...change === 'unversioned' ? {} : { model_config_version: configurationA } }]
+      await refresh()
+      const rejected: StreamChunk[] = []
+      for await (const chunk of prepared.stream({ ...prepared.config, messages: [] })) rejected.push(chunk)
+      expect(requests.filter(request => request.path === '/harness/v1/chat/completions')).toHaveLength(0)
+      expect(rejected.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'MODEL_CONFIG_CHANGED' } } })
+      expect(rejected.at(-1)).not.toHaveProperty('reason.failure.modelPreparationChange')
+    },
+  )
+
+  it('local configuration recovery never crosses a changed account owner', async () => {
+    catalog = [{ id: first, context_window: 65536, max_output_tokens: 8192, model_config_version: configurationA }]
+    const { base, refresh } = await boot([{ id: first }])
+    await signIn(base)
+    await refresh()
+    const owner = () => context!.waterfall('api-session/prompt-owner', () => undefined)
+    const originalOwner = owner()
+    const prepared = await context!.llm.prepareCall({ provider: 'yunshu-local', model: first })
+    expect((await post(base, '/api/session/logout', {})).ok).toBe(true)
+    loginAccount = 8
+    catalog = [{ id: first, context_window: 32768, max_output_tokens: 4096, model_config_version: configurationB }]
+    await signIn(base)
+    await refresh()
+    expect(owner()).not.toBe(originalOwner)
+    const rejected: StreamChunk[] = []
+    for await (const chunk of prepared.stream({ ...prepared.config, messages: [] })) rejected.push(chunk)
+    expect(requests.filter(request => request.path === '/harness/v1/chat/completions')).toHaveLength(0)
+    expect(rejected.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED' } } })
+    expect(rejected.at(-1)).not.toHaveProperty('reason.failure.modelPreparationChange')
+  })
+
+  it.each(['http-unavailable', 'invalid-version', 'invalid-capacity-pair'] as const)(
+    'local configuration %s keeps a coherent last-good request without inventing stale evidence', async (failure) => {
+      catalog = [{ id: first, context_window: 65536, max_output_tokens: 8192, model_config_version: configurationA }]
+      const { base, refresh } = await boot([{ id: first }])
+      await signIn(base)
+      await refresh()
+      const prepared = await context!.llm.prepareCall({ provider: 'yunshu-local', model: first })
+      if (failure === 'http-unavailable') modelStatus = 503
+      else catalog = [{ id: first, context_window: 32768,
+        ...failure === 'invalid-version' ? { max_output_tokens: 4096, model_config_version: 'invalid' }
+          : { model_config_version: configurationB } }]
+      await expect(refresh()).rejects.toThrow()
+      const completed: StreamChunk[] = []
+      for await (const chunk of prepared.stream({ ...prepared.config, messages: [] })) completed.push(chunk)
+      expect(completed.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+      expect(completed.at(-1)).not.toHaveProperty('reason.failure.modelPreparationChange')
+      expect(requests.filter(request => request.path === '/harness/v1/chat/completions').map(request => ({
+        version: request.modelConfigVersion, maxTokens: request.body?.max_tokens,
+      }))).toEqual([{ version: configurationA, maxTokens: 8192 }])
+    },
+  )
+
+  it.each([{ status: 503, code: 'SERVER' }, { status: 429, code: 'RATE_LIMIT' }] as const)(
+    'keeps model discovery HTTP $status cause without replacing the signed-in owner', async ({ status, code }) => {
+      catalog = [{ id: first, context_window: 65536, max_output_tokens: 8192, model_config_version: configurationA }]
+      const { base, refresh } = await boot([{ id: first }])
+      await signIn(base)
+      await refresh()
+      const owner = () => context!.waterfall('api-session/prompt-owner', () => undefined)
+      const originalOwner = owner()
+      modelStatus = status
+      await expect(refresh()).rejects.toMatchObject({ code, failure: { code, status } })
+      expect(owner()).toBe(originalOwner)
+      expect(await capacity(first)).toEqual({ contextWindow: 65536, maxOutputTokens: 8192, defaultMaxTokens: 8192 })
+      expect(signInCount).toBe(1)
+      expect(requests.filter(request => request.path === '/harness/api/user/phone/login')).toHaveLength(1)
+    },
+  )
+
   it('atomically refuses unsupported Responses choices through real settings writes and keeps the previous model usable', async () => {
     catalog = [{ id: first, context_window: 65536, max_output_tokens: 8192 }]
     const { base, api, refresh } = await boot([{ id: first }])

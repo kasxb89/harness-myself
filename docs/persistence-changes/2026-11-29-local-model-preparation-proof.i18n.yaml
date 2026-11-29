@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-11-29-local-model-preparation-proof.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-11-29-local-model-preparation-proof.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-11-29-local-model-preparation-proof:
+  en: 7774a671bfeecf27
+  zh: ed1770d1b189a7aa
+/2026-11-29-local-model-preparation-proof/summary:
+  en: de149be4c9e8c5c8
+  zh: 01a0f9f8c314e2f1
+/2026-11-29-local-model-preparation-proof/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-11-29-local-model-preparation-proof/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-11-29-local-model-preparation-proof/compatibility:
+  en: 9f141d7860781cf4
+  zh: d116fbf6c1552be7
+/2026-11-29-local-model-preparation-proof/verification:
+  en: b13e2b34de4728f7
+  zh: b8774b0bff4a1fd4
+/2026-11-29-local-model-preparation-proof/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

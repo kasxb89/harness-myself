@@ -247,6 +247,10 @@ export function apply(ctx: Context, config: Config): void {
       const account = ctx.get('harnessAccount')
       return account?.provider === provider && await account.authorizeModelConfig?.(request) === true
     },
+    modelConfigStatus: async (provider, request) => {
+      const account = ctx.get('harnessAccount')
+      return account?.provider === provider ? await account.modelConfigStatus?.(request) ?? 'unavailable' : 'unavailable'
+    },
     auth,
     resolveAttachments: () => ctx.get('attachments'),
     resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(

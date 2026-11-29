@@ -2367,6 +2367,14 @@ describe('ChatView', () => {
   it.each([
     ['MODEL_CONFIG_CHANGED', '模型渠道配置已更新，原消息已保留；请刷新配置后重试',
       'The model route configuration changed. The original message is preserved; refresh the configuration before retrying.'],
+    ['MODEL_PREPARATION_CHANGED', '本地模型准备状态已变化，本次尚未发送；原输入已保留，请刷新配置后重试',
+      'The local model preparation changed before sending. The original input is preserved; refresh the configuration before retrying.'],
+    ['CONTEXT_WINDOW_EXCEEDED', '当前模型的上下文空间不足，原输入已保留；请压缩对话后重试',
+      'The current model has insufficient context space. The original input is preserved; compact the conversation before retrying.'],
+    ['UNSUPPORTED_REASONING_EFFORT', '当前渠道未提供所选推理设置，请重新选择模型后发送',
+      'The current route does not provide the selected reasoning setting. Select the model again before sending.'],
+    ['MODEL_RESELECTION_CAPACITY', '当前模型的可用容量无法确认或不足，原输入已保留；请检查模型设置或压缩对话后重试',
+      'The available model capacity could not be confirmed or is insufficient. The original input is preserved; check the model settings or compact the conversation before retrying.'],
     ['MODEL_CONFIG_REFRESH_UNAVAILABLE', '模型配置刷新失败，原消息已保留；请稍后重试',
       'The model configuration could not be refreshed. The original message is preserved; please try again later.'],
     ['MODEL_CONFIG_CONFIRMATION_UNAVAILABLE', '模型配置暂时无法确认，原请求可能已受理；请先查看原请求状态，不要重复发送',
@@ -2398,6 +2406,14 @@ describe('ChatView', () => {
       expect(view.queryByText((language === 'zh' ? zh : en)['message.failure.accountSignInRequired'])).toBeNull()
       view.unmount()
     }
+  })
+
+  it('does not diagnose capacity from long-chat counts in unclassified diagnostics', () => {
+    const failure = { code: 'PRIVATE_CODE', message: '288 turns 2479 steps; context window full' }
+    const h = makeHarness({ nodes: [user(1, 'try'), { ...retry(2), failure }, { ...turnError(3), ...failure }] })
+    const view = render(<h.ChatView {...h.props} />)
+    expect(view.getAllByText(zh['message.failure.operationFailed'])).toHaveLength(2)
+    expect(view.container.textContent).not.toContain(failure.message)
   })
 
   it.each([false, true])('hides raw protocol failures and stable codes in terminal and retry rows (English: %s)', (english) => {

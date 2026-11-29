@@ -8,6 +8,7 @@ import { HarnessError } from './error.ts'
 import type { LlmFailure } from './types.ts'
 import { textReselectionSnapshot } from './text-reselection.ts'
 import { modelConfigChangeSnapshot } from './model-config-change.ts'
+import { modelPreparationChangeSnapshot } from './model-preparation-change.ts'
 
 /**
  * Detach serializable provider facts from a value thrown by an adapter.
@@ -78,6 +79,9 @@ function failureSnapshot(value: unknown): LlmFailure | undefined {
     const changed = modelConfigChangeSnapshot(candidate.modelConfigChange)
     const modelConfigChange = code === 'MODEL_CONFIG_CHANGED' && status === 400
       && changed?.requestId === requestId ? changed : undefined
+    const preparationChanged = modelPreparationChangeSnapshot(candidate.modelPreparationChange)
+    const modelPreparationChange = code === 'MODEL_PREPARATION_CHANGED' && status === undefined && requestId === undefined
+      ? preparationChanged : undefined
     if (typeof message !== 'string' || message.length === 0
       || typeof code !== 'string' || code.length === 0
       || (status !== undefined && (!Number.isInteger(status) || status < 100 || status > 599))
@@ -94,6 +98,7 @@ function failureSnapshot(value: unknown): LlmFailure | undefined {
       ...offloadImages === undefined ? {} : { offloadImages },
       ...textReselection === undefined ? {} : { textReselection },
       ...modelConfigChange === undefined ? {} : { modelConfigChange },
+      ...modelPreparationChange === undefined ? {} : { modelPreparationChange },
     })
   } catch (_sdkFailureGetter) {
     return undefined

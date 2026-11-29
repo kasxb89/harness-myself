@@ -1,4 +1,4 @@
-/** One same-turn configuration refresh or model reselection after a gateway-proven zero-effect refusal. */
+/** One same-turn configuration refresh after separately proved local or gateway zero-effect refusal. */
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
 import { LlmError, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
@@ -21,7 +21,7 @@ interface AttemptOwner {
 
 /**
  * Register product-gateway recovery on the existing failed-attempt hook.
- * Only a confined zero-send receipt can authorize one replacement; ordinary retries remain separate.
+ * Confined gateway receipts and owned local preflight facts are distinct; ordinary retries remain separate.
  * @param ctx - Session Controller owner, including its lifetime and account-binding event.
  * @param agents - Session-local model selection owner; global defaults are never saved here.
  */
@@ -59,16 +59,20 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
     next: () => Promise<RequestErrorAction>,
   ): Promise<RequestErrorAction> {
     const { agent, turn, step, provider, model, failure, hasOutput, signal } = payload
-    const configurationChanged = failure.code === 'MODEL_CONFIG_CHANGED' && failure.modelConfigChange !== undefined
-    const proof = configurationChanged ? failure.modelConfigChange : failure.code === 'MODEL_UNAVAILABLE_NOT_SUBMITTED'
-      ? failure.textReselection : undefined
+    const preparationChanged = failure.code === 'MODEL_PREPARATION_CHANGED' && failure.modelPreparationChange !== undefined
+    const configurationChanged = preparationChanged || failure.code === 'MODEL_CONFIG_CHANGED' && failure.modelConfigChange !== undefined
+    const proof = preparationChanged ? failure.modelPreparationChange : configurationChanged ? failure.modelConfigChange
+      : failure.code === 'MODEL_UNAVAILABLE_NOT_SUBMITTED'
+        ? failure.textReselection : undefined
     if (proof === undefined) return next()
     const captured = attempts.get(agent)
     const combined = AbortSignal.any([signal, lifetime.signal])
     if (combined.aborted || hasOutput !== false || model === undefined || captured === undefined || captured.used
       || captured.turn !== turn || captured.step !== step || captured.provider !== provider || captured.model !== model
-      || proof.model !== model || proof.requestId !== failure.requestId
-      || (configurationChanged ? failure.status !== 400 : failure.status !== 400 && failure.status !== 503)
+      || proof.model !== model
+      || (preparationChanged ? failure.status !== undefined || failure.requestId !== undefined
+        : !('requestId' in proof) || proof.requestId !== failure.requestId
+          || (configurationChanged ? failure.status !== 400 : failure.status !== 400 && failure.status !== 503))
       || proof.origin !== 'https://8.133.202.230' || proof.managedScope !== captured.managedScope
       || captured.owner === undefined || captured.owner === 'signed-out' || captured.owner !== owner()
       || hasApiSessionSubagentOwner(ctx, agent.session, agent)) return
@@ -120,8 +124,9 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
       }), combined)
     } catch (error) {
       if (signal.aborted || lifetime.signal.aborted) return
-      if (error instanceof LlmError && ['TRANSPORT', 'NETWORK', 'NETWORK_DNS', 'NETWORK_TLS', 'TIMEOUT', 'AUTH',
-        'ACCOUNT_SIGNED_OUT', 'RATE_LIMIT', 'SERVER', 'ABORTED'].includes(error.code)) throw error
+      if (error instanceof LlmError && ['TRANSPORT', 'NETWORK', 'NETWORK_DNS', 'NETWORK_TLS', 'TIMEOUT', 'HTTP_REQUEST_TIMEOUT', 'AUTH',
+        'ACCOUNT_SIGNED_OUT', 'RATE_LIMIT', 'SERVER', 'ABORTED', 'UNSUPPORTED_REASONING_EFFORT',
+        'CONTEXT_WINDOW_EXCEEDED', 'MODEL_RESELECTION_CAPACITY'].includes(error.code)) throw error
       throw new LlmError(configurationChanged ? '模型配置已更新，但暂时无法安全继续；原输入已保留，请稍后重试。'
         : '当前暂无可用且容量兼容的文本模型，请稍后重试；原输入已保留。',
       configurationChanged ? 'MODEL_CONFIG_REFRESH_UNAVAILABLE' : 'MODEL_RESELECTION_UNAVAILABLE', { cause: error })

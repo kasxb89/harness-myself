@@ -69,6 +69,21 @@ export interface LlmModelConfigChangeProof {
   readonly reason: 'model_config_changed'
 }
 
+/** Local transport evidence that a prepared model changed before any HTTP attempt. */
+export interface LlmModelPreparationChangeProof {
+  readonly schemaVersion: 1
+  readonly model: string
+  /** Exact origin captured from the authorized transport, not provider response data. */
+  readonly origin: string
+  /** Account-bound scope captured with the stale preparation. */
+  readonly managedScope: string
+  readonly modelConfigVersion: string
+  readonly submissionState: 'not_submitted'
+  readonly upstreamSubmitted: false
+  readonly billingReserved: false
+  readonly reason: 'prepared_config_changed'
+}
+
 /** Serializable provider or transport failure facts; policy decides whether they are retryable. */
 export interface LlmFailure {
   /** Human-readable provider or transport failure. */
@@ -85,6 +100,8 @@ export interface LlmFailure {
   readonly textReselection?: LlmTextReselectionProof
   /** Validated stale-version rejection; absence never authorizes an automatic repeated request. */
   readonly modelConfigChange?: LlmModelConfigChangeProof
+  /** Local zero-I/O preparation refusal; carries neither HTTP status nor provider request ID. */
+  readonly modelPreparationChange?: LlmModelPreparationChangeProof
   /**
    * With code `IMAGE_OFFLOAD_REQUIRED`: how many more of the oldest retained
    * image occurrences the route needs offloaded before the same request fits

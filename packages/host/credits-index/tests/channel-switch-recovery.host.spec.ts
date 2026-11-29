@@ -42,6 +42,8 @@ interface Options {
   readonly changeOwner?: boolean
   readonly reselect?: boolean
   readonly refreshFailure?: string
+  readonly localPreparation?: 'stale' | 'unavailable' | 'repeat'
+  readonly followup?: boolean
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
@@ -76,8 +78,23 @@ async function harness(options: Options = {}) {
     } }],
   })
   let profiles = resolveProfiles({ product: profile() })
+  let localChecks = 0
   const adapter = new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => 'synthetic-key', auth: memoryAuth(),
-    authorizeModelConfig: async () => owner === 'synthetic-original-owner',
+    authorizeModelConfig: async (_provider, request) => {
+      if (owner !== 'synthetic-original-owner') return false
+      if (options.localPreparation === undefined) return true
+      if (++localChecks === 1) {
+        // A normal same-account directory refresh wins after this call prepared A.
+        conflicted = true
+        refreshed = true
+        profiles = resolveProfiles({ product: profile() })
+        if (options.changeOwner) owner = 'synthetic-replacement-owner'
+        return false
+      }
+      return options.localPreparation !== 'repeat' && request.modelConfigVersion === second
+    },
+    modelConfigStatus: async () => owner !== 'synthetic-original-owner' || options.localPreparation === 'unavailable'
+      ? 'unavailable' : 'stale',
     beforeListModels: async () => {
       if (!conflicted) return [model]
       refreshes++
@@ -108,7 +125,8 @@ async function harness(options: Options = {}) {
     const body = record(await request.json())
     wire.push({ model: body.model, maxTokens: body.max_tokens, version: request.headers.get('X-Yunshu-Model-Config-Version') })
     if (options.rejection === 'timeout') throw new DOMException('synthetic deadline', 'TimeoutError')
-    if (options.rejection !== 'unconfirmed-success' && (wire.length === 1 || options.rejection === 'repeat')) {
+    if (options.localPreparation === undefined && options.rejection !== 'unconfirmed-success'
+      && (wire.length === 1 || options.rejection === 'repeat')) {
       if (options.changeOwner) owner = 'synthetic-replacement-owner'
       if (options.reselect) expect(await remote.selectModel({ sessionId, provider: 'product', model })).toMatchObject({ ok: true })
       conflicted = true
@@ -129,10 +147,49 @@ async function harness(options: Options = {}) {
   await remote.prompt({ sessionId, requestId: 'original-human-request' as SessionRequestId, mode: 'queue',
     content: [{ type: 'text', text: 'Keep the same model, original request, tools and complete retained context.' }] })
   await agent.whenIdle()
+  if (options.followup) {
+    await remote.prompt({ sessionId, requestId: 'independent-followup-request' as SessionRequestId, mode: 'queue',
+      content: [{ type: 'text', text: 'This is a second independent human request in the same chat after the refreshed call completed.' }] })
+    await agent.whenIdle()
+  }
   return { agent, wire, supplierPosts, refreshes }
 }
 
 describe('same-model channel configuration recovery', () => {
+  it('keeps later independent requests in the same chat on B without another refresh or an extra generation', async () => {
+    const f = await harness({ localPreparation: 'stale', followup: true })
+    expect(f.wire).toEqual([{ model, maxTokens: 4096, version: second }, { model, maxTokens: 4096, version: second }])
+    expect(f.supplierPosts).toBe(2)
+    expect(f.refreshes).toBe(1)
+    expect(f.agent.session.snapshotEvents().filter(event => event.type === 'user/message' && event.data.source.kind === 'user')).toHaveLength(2)
+    expect(f.agent.session.snapshotEvents().filter(event => event.type === 'assistant/message')).toHaveLength(2)
+  })
+
+  it('reassembles a locally refused prepared A after directory B without sending A or inventing an HTTP receipt', async () => {
+    const f = await harness({ localPreparation: 'stale' })
+    expect(f.wire).toEqual([{ model, maxTokens: 4096, version: second }])
+    expect(f.supplierPosts).toBe(1)
+    expect(f.refreshes).toBe(1)
+    const events = f.agent.session.snapshotEvents()
+    expect(events.filter(event => event.type === 'user/message' && event.data.source.kind === 'user')).toHaveLength(1)
+    expect(events.filter(event => event.type === 'assistant/message')).toHaveLength(1)
+    expect(events.filter(event => event.type === 'llm/retry')).toHaveLength(0)
+  })
+
+  it.each(['unavailable', 'repeat'] as const)('does not turn local %s into an unbounded POST', async (localPreparation) => {
+    const f = await harness({ localPreparation })
+    expect(f.wire).toHaveLength(0)
+    expect(f.supplierPosts).toBe(0)
+    expect(f.refreshes).toBe(localPreparation === 'repeat' ? 1 : 0)
+  })
+
+  it('does not recover a local refusal under a changed account', async () => {
+    const f = await harness({ localPreparation: 'stale', changeOwner: true })
+    expect(f.wire).toHaveLength(0)
+    expect(f.refreshes).toBe(0)
+    expect(f.supplierPosts).toBe(0)
+  })
+
   it('refreshes a proved stale configuration once and admits the original human input only once', async () => {
     const f = await harness()
     expect(f.wire).toEqual([{ model, maxTokens: 8192, version: first }, { model, maxTokens: 4096, version: second }])
@@ -172,6 +229,8 @@ describe('same-model channel configuration recovery', () => {
       expect(f.wire).toHaveLength(1)
       expect(f.supplierPosts).toBe(0)
       expect(f.agent.session.requestHeader()?.config.model).toBe(model)
+      if (refresh === 'small-window') expect(f.agent.session.snapshotEvents().findLast(event => event.type === 'turn/end'))
+        .toMatchObject({ data: { reason: { kind: 'error', error: { code: 'MODEL_RESELECTION_CAPACITY' } } } })
     },
   )
 

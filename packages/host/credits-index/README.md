@@ -7,6 +7,8 @@ kind: "package-reference"
 
 English | [中文](README.zh.md)
 
+A request prepared before a later directory refresh can fail locally without issuing HTTP. Only a separate live-account `stale` verdict produces local preparation evidence; a boolean denial alone cannot authorize continuation. The original owner, model, reasoning, history, tools, capacity and single recovery budget remain enforced. Directory DNS, TLS, timeout and rejected HTTP status retain their typed cause; failed reads keep coherent last-good metadata without inventing a new authorization.
+
 ## Summary
 
 Use the signed-in product account for balance, recharge, usage analysis and media generation. Prompt assistance prepares editable image or video briefs without submitting media generation. Workspace video projects plan supported clips, generate them in order, and publish a locally verified final video. Paid requests use the current account; cancellation cannot guarantee that accepted upstream work stops billing.

@@ -37,6 +37,7 @@ import { HarnessError, INVALID_CREDENTIAL_CODE } from './error.ts'
 import { normalizeLlmFailure } from './adapter-failure.ts'
 import { textReselectionSnapshot } from './text-reselection.ts'
 import { modelConfigChangeSnapshot } from './model-config-change.ts'
+import { modelPreparationChangeSnapshot } from './model-preparation-change.ts'
 import { normalizeApiKey } from './api-key.ts'
 import { cloneTextCapabilities, effectiveTextCapability, textCapabilityImageAvailable, textCapabilityRouteAvailable } from './capabilities.ts'
 import {
@@ -95,6 +96,8 @@ export interface LlmErrorOptions extends ErrorOptions {
   textReselection?: LlmFailure['textReselection']
   /** Adapter-validated pre-billing rejection of the exact prepared model version. */
   modelConfigChange?: LlmFailure['modelConfigChange']
+  /** Host-validated stale preparation refused before any HTTP attempt. */
+  modelPreparationChange?: LlmFailure['modelPreparationChange']
 }
 
 /**
@@ -135,6 +138,11 @@ export class LlmError extends HarnessError {
       || options.status !== 400 || options.requestId !== changed.requestId)) {
       throw new Error('LlmError modelConfigChange requires valid pre-billing evidence with matching status, code and requestId')
     }
+    const preparationChanged = modelPreparationChangeSnapshot(options?.modelPreparationChange)
+    if (options?.modelPreparationChange !== undefined && (preparationChanged === undefined || code !== 'MODEL_PREPARATION_CHANGED'
+      || options.status !== undefined || options.requestId !== undefined)) {
+      throw new Error('LlmError modelPreparationChange requires valid local evidence without HTTP status or requestId')
+    }
     super(message, code, options)
     this.name = 'LlmError'
     this.failure = Object.freeze({
@@ -146,6 +154,7 @@ export class LlmError extends HarnessError {
       ...options?.offloadImages === undefined ? {} : { offloadImages: options.offloadImages },
       ...proof === undefined ? {} : { textReselection: proof },
       ...changed === undefined ? {} : { modelConfigChange: changed },
+      ...preparationChanged === undefined ? {} : { modelPreparationChange: preparationChanged },
     })
   }
 }

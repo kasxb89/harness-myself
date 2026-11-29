@@ -31,7 +31,7 @@ afterEach(async () => {
   finally { scaffold = undefined; vi.unstubAllGlobals(); vi.restoreAllMocks() }
 })
 
-async function run(unconfirmedSuccess: boolean) {
+async function run(unconfirmedSuccess: boolean, localPreparation = false) {
   scaffold = await launchWebScaffold({ extraOverlayPath: fileURLToPath(new URL('./fixtures/channel-switch-loader.overlay.yml', import.meta.url)) })
   const world = scaffold, ctx = world.ctx
   expect(ctx.get('tokenMeter')).toBeDefined()
@@ -51,8 +51,17 @@ async function run(unconfirmedSuccess: boolean) {
   })
   let profiles = resolveProfiles({ [provider]: profile() })
   const built = requireBuilt('@deepseek-ai/dsh-llm-pi-ai') as typeof import('@deepseek-ai/dsh-llm-pi-ai')
+  let preflightChecks = 0
   const adapter = new built.PiAiAdapter({ profiles: () => profiles, auth: memoryAuth(),
-    resolveApiKey: async () => 'synthetic-only-not-a-real-key', authorizeModelConfig: async () => true,
+    resolveApiKey: async () => 'synthetic-only-not-a-real-key',
+    authorizeModelConfig: async () => {
+      if (!localPreparation || ++preflightChecks > 1) return true
+      refused = true
+      refreshed = true
+      profiles = resolveProfiles({ [provider]: profile() })
+      return false
+    },
+    modelConfigStatus: async () => 'stale',
     beforeListModels: async () => {
       if (refused) { refreshes++; refreshed = true; profiles = resolveProfiles({ [provider]: profile() }) }
       return [model]
@@ -74,7 +83,7 @@ async function run(unconfirmedSuccess: boolean) {
     }
     expect(request.method).toBe('POST')
     wire.push({ body: record(await request.json()), version: request.headers.get('X-Yunshu-Model-Config-Version') })
-    if (!unconfirmedSuccess && wire.length === 1) {
+    if (!localPreparation && !unconfirmedSuccess && wire.length === 1) {
       refused = true
       const headers = new Headers()
       for (const [key, values] of Object.entries(oldHeaders)) {
@@ -112,6 +121,18 @@ async function run(unconfirmedSuccess: boolean) {
 }
 
 describe('channel-switch recovery through the shipped Loader and JSONL persistence', () => {
+  it('reassembles an owned local preparation change with one B request and no old A HTTP', async () => {
+    const f = await run(false, true)
+    expect(f.wire.map(item => ({ model: item.body.model, max: item.body.max_tokens, version: item.version }))).toEqual([
+      { model, max: 4096, version: second },
+    ])
+    expect(f.refreshes).toBe(1)
+    expect(f.supplierPosts).toBe(1)
+    expect(JSON.stringify(f.wire[0]?.body.messages)).toContain(human)
+    expect(f.agent.session.snapshotEvents().filter(event => event.type === 'assistant/message')).toHaveLength(1)
+    expect(f.agent.session.snapshotEvents().filter(event => event.type === 'llm/retry')).toHaveLength(0)
+  }, 120_000)
+
   it('refreshes the same model once, retains the full original input/tools and persists one response', async () => {
     const f = await run(false)
     expect(f.wire.map(item => ({ model: item.body.model, max: item.body.max_tokens, version: item.version }))).toEqual([

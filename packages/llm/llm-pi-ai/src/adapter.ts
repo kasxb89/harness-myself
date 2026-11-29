@@ -109,6 +109,8 @@ export interface PiAiAdapterOptions {
   resolveApiKey: (provider: string, profile: ResolvedPiAiProviderProfile) => Promise<string | undefined>
   /** Live Host-owned authorization; persisted provider settings cannot supply this callback. */
   authorizeModelConfig?: (provider: string, request: HarnessModelConfigRequest) => Promise<boolean>
+  /** Independent live Host-owned stale status; provider settings cannot grant this authority. */
+  modelConfigStatus?: (provider: string, request: HarnessModelConfigRequest) => Promise<'current' | 'stale' | 'unavailable'>
   /**
    * How every collection this adapter builds resolves auth the request-level
    * `apiKey` override does not cover. Required rather than optional: a
@@ -525,15 +527,18 @@ export class PiAiAdapter extends LlmAdapter {
       gatewayState.requestTimeout = response.status === 408
       gatewayState.balanceRejected = await harnessBalanceRejected(response)
     }, profile.managedLimitsScope === undefined ? undefined : { model: options.model, managedScope: profile.managedLimitsScope },
-    authorizedConfig, authorizedConfig === undefined ? undefined
-      : async () => await this.config.authorizeModelConfig?.(options.provider, authorizedConfig) === true)
+    authorizedConfig, authorizedConfig === undefined || this.config.authorizeModelConfig === undefined ? undefined
+      : async () => await this.config.authorizeModelConfig?.(options.provider, authorizedConfig) === true,
+    authorizedConfig === undefined ? undefined : () => this.config.modelConfigStatus?.(options.provider, authorizedConfig)
+      ?? Promise.resolve('unavailable'))
     const requestFetch: typeof globalThis.fetch = async (input, init) => {
       try {
         const response = await (guardedFetch ?? globalThis.fetch)(input, init)
         return observeTransportResponse(response, (failure) => { gatewayState.transportFailure = failure })
       }
       catch (error) {
-        if (error instanceof LlmError && ['MODEL_CONFIG_CHANGED', 'MODEL_CONFIG_CONFIRMATION_UNAVAILABLE'].includes(error.code)) {
+        if (error instanceof LlmError && ['MODEL_CONFIG_CHANGED', 'MODEL_CONFIG_CONFIRMATION_UNAVAILABLE',
+          'MODEL_PREPARATION_CHANGED'].includes(error.code)) {
           gatewayState.modelConfigFailure = error
         } else gatewayState.transportFailure = providerTransportFailure(error)
         throw error

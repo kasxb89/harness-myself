@@ -246,6 +246,8 @@ interface LlmFailure {
   readonly textReselection?: LlmTextReselectionProof
   /** Validated stale-version rejection; absence never authorizes an automatic repeated request. */
   readonly modelConfigChange?: LlmModelConfigChangeProof
+  /** Local zero-I/O preparation refusal; carries neither HTTP status nor provider request ID. */
+  readonly modelPreparationChange?: LlmModelPreparationChangeProof
   /**
    * With code `IMAGE_OFFLOAD_REQUIRED`: how many more of the oldest retained
    * image occurrences the route needs offloaded before the same request fits
@@ -274,6 +276,25 @@ interface LlmModelConfigChangeProof {
   readonly upstreamSubmitted: false
   readonly billingReserved: false
   readonly reason: 'model_config_changed'
+}
+```
+
+Local `modelPreparationChange` facts are distinct from an HTTP rejection: a live Host must separately confirm stale prepared metadata before the transport sends anything. A boolean denial, missing account, absent catalog or unknown verdict grants no recovery. The same one-per-turn owner, selection, input and capacity fences apply.
+
+```ts type-equiv
+/** Local transport evidence that a prepared model changed before any HTTP attempt. */
+interface LlmModelPreparationChangeProof {
+  readonly schemaVersion: 1
+  readonly model: string
+  /** Exact origin captured from the authorized transport, not provider response data. */
+  readonly origin: string
+  /** Account-bound scope captured with the stale preparation. */
+  readonly managedScope: string
+  readonly modelConfigVersion: string
+  readonly submissionState: 'not_submitted'
+  readonly upstreamSubmitted: false
+  readonly billingReserved: false
+  readonly reason: 'prepared_config_changed'
 }
 ```
 
@@ -1115,6 +1136,14 @@ resolveRelayKey(baseURL: string, expectedModelLimitsScope?: string): Promise<str
  * @returns True only while this same live account and complete published declaration still match.
  */
 authorizeModelConfig?(request: HarnessModelConfigRequest): Promise<boolean>
+
+/**
+ * Distinguish stale prepared metadata from unavailable account authority after authorization fails.
+ * @param request - Original exact backend, account scope, model and prepared declaration.
+ * @returns Stale only for a separately verified same-owner published configuration change;
+ * unavailable grants no local recovery authority, and current does not override a false authorization.
+ */
+modelConfigStatus?(request: HarnessModelConfigRequest): Promise<'current' | 'stale' | 'unavailable'>
 ```
 
 Source: [`packages/llm/llm-pi-ai/src/harness-account.ts`](../../packages/llm/llm-pi-ai/src/harness-account.ts)

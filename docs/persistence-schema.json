@@ -3506,7 +3506,7 @@
       "kind": "event",
       "event": "assistant/attempt",
       "surface": false,
-      "digest": "b95980df4a8f54532187229a67d595bf7758e5fca47c2f080f4133d66dfeef9d",
+      "digest": "779eb22af16b07be3671517474b7a2c9a1979834c9b6d07689852a4be9154b4e",
       "schema": {
         "root": 0,
         "nodes": [
@@ -3535,7 +3535,7 @@
               },
               {
                 "name": "type",
-                "type": 80,
+                "type": 82,
                 "optional": false
               }
             ],
@@ -3575,8 +3575,8 @@
             "types": [
               5,
               10,
-              76,
-              78
+              78,
+              80
             ]
           },
           {
@@ -3651,7 +3651,7 @@
               },
               {
                 "name": "type",
-                "type": 75,
+                "type": 77,
                 "optional": false
               }
             ],
@@ -3666,7 +3666,7 @@
               44,
               46,
               48,
-              72
+              74
             ]
           },
           {
@@ -4109,12 +4109,12 @@
               },
               {
                 "name": "replayState",
-                "type": 68,
+                "type": 70,
                 "optional": true
               },
               {
                 "name": "type",
-                "type": 71,
+                "type": 73,
                 "optional": false
               }
             ],
@@ -4124,10 +4124,10 @@
             "kind": "union",
             "types": [
               50,
-              60,
               62,
               64,
-              66
+              66,
+              68
             ]
           },
           {
@@ -4140,7 +4140,7 @@
               },
               {
                 "name": "kind",
-                "type": 59,
+                "type": 61,
                 "optional": false
               }
             ],
@@ -4165,6 +4165,11 @@
                 "optional": true
               },
               {
+                "name": "modelPreparationChange",
+                "type": 57,
+                "optional": true
+              },
+              {
                 "name": "offloadImages",
                 "type": 2,
                 "optional": true
@@ -4186,7 +4191,7 @@
               },
               {
                 "name": "textReselection",
-                "type": 57,
+                "type": 59,
                 "optional": true
               }
             ],
@@ -4283,6 +4288,11 @@
                 "optional": false
               },
               {
+                "name": "modelConfigVersion",
+                "type": 7,
+                "optional": false
+              },
+              {
                 "name": "origin",
                 "type": 7,
                 "optional": false
@@ -4290,6 +4300,56 @@
               {
                 "name": "reason",
                 "type": 58,
+                "optional": false
+              },
+              {
+                "name": "schemaVersion",
+                "type": 55,
+                "optional": false
+              },
+              {
+                "name": "submissionState",
+                "type": 56,
+                "optional": false
+              },
+              {
+                "name": "upstreamSubmitted",
+                "type": 53,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "prepared_config_changed"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "billingReserved",
+                "type": 53,
+                "optional": false
+              },
+              {
+                "name": "managedScope",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "model",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "origin",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "reason",
+                "type": 60,
                 "optional": false
               },
               {
@@ -4333,7 +4393,7 @@
               },
               {
                 "name": "kind",
-                "type": 61,
+                "type": 63,
                 "optional": false
               }
             ],
@@ -4348,7 +4408,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 63,
+                "type": 65,
                 "optional": false
               }
             ],
@@ -4363,7 +4423,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 65,
+                "type": 67,
                 "optional": false
               }
             ],
@@ -4378,7 +4438,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 67,
+                "type": 69,
                 "optional": false
               }
             ],
@@ -4393,12 +4453,12 @@
             "properties": [
               {
                 "name": "blocks",
-                "type": 69,
+                "type": 71,
                 "optional": true
               },
               {
                 "name": "response",
-                "type": 70,
+                "type": 72,
                 "optional": false
               }
             ],
@@ -4406,7 +4466,7 @@
           },
           {
             "kind": "array",
-            "element": 70
+            "element": 72
           },
           {
             "kind": "opaque",
@@ -4421,12 +4481,12 @@
             "properties": [
               {
                 "name": "type",
-                "type": 73,
+                "type": 75,
                 "optional": false
               },
               {
                 "name": "usage",
-                "type": 74,
+                "type": 76,
                 "optional": false
               }
             ],
@@ -4501,7 +4561,7 @@
               },
               {
                 "name": "type",
-                "type": 77,
+                "type": 79,
                 "optional": false
               }
             ],
@@ -4536,7 +4596,7 @@
               },
               {
                 "name": "type",
-                "type": 79,
+                "type": 81,
                 "optional": false
               }
             ],
@@ -4558,7 +4618,7 @@
       "kind": "event",
       "event": "assistant/message",
       "surface": true,
-      "digest": "5ec25365d5f767c95e5d2a0d30ad6fa25b85be15fae2eb7e67fc38fc25574238",
+      "digest": "24a41f273bd018bed722c744c1c08020eb972582fb1cc6cc64d6d491050ce17f",
       "schema": {
         "root": 0,
         "nodes": [
@@ -4582,7 +4642,7 @@
               },
               {
                 "name": "surfaceOp",
-                "type": 85,
+                "type": 87,
                 "optional": false
               },
               {
@@ -4592,7 +4652,7 @@
               },
               {
                 "name": "type",
-                "type": 89,
+                "type": 91,
                 "optional": false
               }
             ],
@@ -4628,7 +4688,7 @@
               },
               {
                 "name": "usage",
-                "type": 79,
+                "type": 81,
                 "optional": true
               }
             ],
@@ -5002,8 +5062,8 @@
             "types": [
               37,
               41,
-              81,
-              83
+              83,
+              85
             ]
           },
           {
@@ -5074,7 +5134,7 @@
               },
               {
                 "name": "type",
-                "type": 80,
+                "type": 82,
                 "optional": false
               }
             ],
@@ -5089,7 +5149,7 @@
               50,
               52,
               54,
-              77
+              79
             ]
           },
           {
@@ -5249,12 +5309,12 @@
               },
               {
                 "name": "replayState",
-                "type": 74,
+                "type": 76,
                 "optional": true
               },
               {
                 "name": "type",
-                "type": 76,
+                "type": 78,
                 "optional": false
               }
             ],
@@ -5264,10 +5324,10 @@
             "kind": "union",
             "types": [
               56,
-              66,
               68,
               70,
-              72
+              72,
+              74
             ]
           },
           {
@@ -5280,7 +5340,7 @@
               },
               {
                 "name": "kind",
-                "type": 65,
+                "type": 67,
                 "optional": false
               }
             ],
@@ -5305,6 +5365,11 @@
                 "optional": true
               },
               {
+                "name": "modelPreparationChange",
+                "type": 63,
+                "optional": true
+              },
+              {
                 "name": "offloadImages",
                 "type": 11,
                 "optional": true
@@ -5326,7 +5391,7 @@
               },
               {
                 "name": "textReselection",
-                "type": 63,
+                "type": 65,
                 "optional": true
               }
             ],
@@ -5423,6 +5488,11 @@
                 "optional": false
               },
               {
+                "name": "modelConfigVersion",
+                "type": 7,
+                "optional": false
+              },
+              {
                 "name": "origin",
                 "type": 7,
                 "optional": false
@@ -5430,6 +5500,56 @@
               {
                 "name": "reason",
                 "type": 64,
+                "optional": false
+              },
+              {
+                "name": "schemaVersion",
+                "type": 61,
+                "optional": false
+              },
+              {
+                "name": "submissionState",
+                "type": 62,
+                "optional": false
+              },
+              {
+                "name": "upstreamSubmitted",
+                "type": 59,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "prepared_config_changed"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "billingReserved",
+                "type": 59,
+                "optional": false
+              },
+              {
+                "name": "managedScope",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "model",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "origin",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "reason",
+                "type": 66,
                 "optional": false
               },
               {
@@ -5473,7 +5593,7 @@
               },
               {
                 "name": "kind",
-                "type": 67,
+                "type": 69,
                 "optional": false
               }
             ],
@@ -5488,7 +5608,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 69,
+                "type": 71,
                 "optional": false
               }
             ],
@@ -5503,7 +5623,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 71,
+                "type": 73,
                 "optional": false
               }
             ],
@@ -5518,7 +5638,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 73,
+                "type": 75,
                 "optional": false
               }
             ],
@@ -5533,7 +5653,7 @@
             "properties": [
               {
                 "name": "blocks",
-                "type": 75,
+                "type": 77,
                 "optional": true
               },
               {
@@ -5557,12 +5677,12 @@
             "properties": [
               {
                 "name": "type",
-                "type": 78,
+                "type": 80,
                 "optional": false
               },
               {
                 "name": "usage",
-                "type": 79,
+                "type": 81,
                 "optional": false
               }
             ],
@@ -5637,7 +5757,7 @@
               },
               {
                 "name": "type",
-                "type": 82,
+                "type": 84,
                 "optional": false
               }
             ],
@@ -5672,7 +5792,7 @@
               },
               {
                 "name": "type",
-                "type": 84,
+                "type": 86,
                 "optional": false
               }
             ],
@@ -5685,8 +5805,8 @@
           {
             "kind": "union",
             "types": [
-              86,
-              88
+              88,
+              90
             ]
           },
           {
@@ -5699,7 +5819,7 @@
               },
               {
                 "name": "op",
-                "type": 87,
+                "type": 89,
                 "optional": false
               },
               {
@@ -10618,7 +10738,7 @@
       "kind": "event",
       "event": "llm/retry",
       "surface": false,
-      "digest": "f3c1ac79aeaea0245e5494dcd3eeaa07b24b66eaf4a251d8983bae898d4fa5ed",
+      "digest": "d7ba59de6a02d87cd9858512e56a27e4628171f243c3f65da8a4739da565cb31",
       "schema": {
         "root": 0,
         "nodes": [
@@ -10632,7 +10752,7 @@
               },
               {
                 "name": "ignorable",
-                "type": 16,
+                "type": 18,
                 "optional": true
               },
               {
@@ -10647,7 +10767,7 @@
               },
               {
                 "name": "type",
-                "type": 17,
+                "type": 19,
                 "optional": false
               }
             ],
@@ -10657,7 +10777,7 @@
             "kind": "union",
             "types": [
               2,
-              14
+              16
             ]
           },
           {
@@ -10680,7 +10800,7 @@
               },
               {
                 "name": "mode",
-                "type": 13,
+                "type": 15,
                 "optional": false
               },
               {
@@ -10739,6 +10859,11 @@
                 "optional": true
               },
               {
+                "name": "modelPreparationChange",
+                "type": 11,
+                "optional": true
+              },
+              {
                 "name": "offloadImages",
                 "type": 3,
                 "optional": true
@@ -10760,7 +10885,7 @@
               },
               {
                 "name": "textReselection",
-                "type": 11,
+                "type": 13,
                 "optional": true
               }
             ],
@@ -10861,6 +10986,11 @@
                 "optional": false
               },
               {
+                "name": "modelConfigVersion",
+                "type": 5,
+                "optional": false
+              },
+              {
                 "name": "origin",
                 "type": 5,
                 "optional": false
@@ -10868,6 +10998,56 @@
               {
                 "name": "reason",
                 "type": 12,
+                "optional": false
+              },
+              {
+                "name": "schemaVersion",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "submissionState",
+                "type": 10,
+                "optional": false
+              },
+              {
+                "name": "upstreamSubmitted",
+                "type": 7,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "prepared_config_changed"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "billingReserved",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "managedScope",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "model",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "origin",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "reason",
+                "type": 14,
                 "optional": false
               },
               {
@@ -10916,7 +11096,7 @@
               },
               {
                 "name": "mode",
-                "type": 15,
+                "type": 17,
                 "optional": false
               },
               {
@@ -19180,7 +19360,7 @@
       "kind": "event",
       "event": "turn/end",
       "surface": false,
-      "digest": "0693ee4acd18c4cb3ff26ab3fa010a4cb4aaa5ffa962300aaa5c3ca907d0f4ab",
+      "digest": "0beb6839dbbb894c3ec30dd6c4a705bf82781ec8f90bcb44f0d4455cddb2724f",
       "schema": {
         "root": 0,
         "nodes": [
@@ -19194,22 +19374,22 @@
               },
               {
                 "name": "ignorable",
-                "type": 38,
+                "type": 40,
                 "optional": true
               },
               {
                 "name": "seq",
-                "type": 11,
+                "type": 13,
                 "optional": false
               },
               {
                 "name": "time",
-                "type": 11,
+                "type": 13,
                 "optional": false
               },
               {
                 "name": "type",
-                "type": 39,
+                "type": 41,
                 "optional": false
               }
             ],
@@ -19225,7 +19405,7 @@
               },
               {
                 "name": "turn",
-                "type": 11,
+                "type": 13,
                 "optional": false
               }
             ],
@@ -19235,12 +19415,12 @@
             "kind": "union",
             "types": [
               3,
-              15,
-              28,
+              17,
               30,
               32,
               34,
-              36
+              36,
+              38
             ]
           },
           {
@@ -19253,7 +19433,7 @@
               },
               {
                 "name": "kind",
-                "type": 14,
+                "type": 16,
                 "optional": false
               }
             ],
@@ -19278,13 +19458,18 @@
                 "optional": true
               },
               {
-                "name": "offloadImages",
+                "name": "modelPreparationChange",
                 "type": 11,
                 "optional": true
               },
               {
+                "name": "offloadImages",
+                "type": 13,
+                "optional": true
+              },
+              {
                 "name": "providerRetryAfterMs",
-                "type": 11,
+                "type": 13,
                 "optional": true
               },
               {
@@ -19294,12 +19479,12 @@
               },
               {
                 "name": "status",
-                "type": 11,
+                "type": 13,
                 "optional": true
               },
               {
                 "name": "textReselection",
-                "type": 12,
+                "type": 14,
                 "optional": true
               }
             ],
@@ -19382,6 +19567,61 @@
             "value": "not_submitted"
           },
           {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "billingReserved",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "managedScope",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "model",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "modelConfigVersion",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "origin",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "reason",
+                "type": 12,
+                "optional": false
+              },
+              {
+                "name": "schemaVersion",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "submissionState",
+                "type": 10,
+                "optional": false
+              },
+              {
+                "name": "upstreamSubmitted",
+                "type": 7,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "prepared_config_changed"
+          },
+          {
             "kind": "primitive",
             "type": "number"
           },
@@ -19410,7 +19650,7 @@
               },
               {
                 "name": "reason",
-                "type": 13,
+                "type": 15,
                 "optional": false
               },
               {
@@ -19449,12 +19689,12 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 16,
+                "type": 18,
                 "optional": false
               },
               {
                 "name": "reason",
-                "type": 17,
+                "type": 19,
                 "optional": false
               }
             ],
@@ -19467,11 +19707,11 @@
           {
             "kind": "union",
             "types": [
-              18,
               20,
               22,
               24,
-              26
+              26,
+              28
             ]
           },
           {
@@ -19479,7 +19719,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 19,
+                "type": 21,
                 "optional": false
               },
               {
@@ -19499,7 +19739,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 21,
+                "type": 23,
                 "optional": false
               }
             ],
@@ -19514,7 +19754,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 23,
+                "type": 25,
                 "optional": false
               }
             ],
@@ -19529,7 +19769,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 25,
+                "type": 27,
                 "optional": false
               }
             ],
@@ -19544,7 +19784,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 27,
+                "type": 29,
                 "optional": false
               }
             ],
@@ -19559,7 +19799,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 29,
+                "type": 31,
                 "optional": false
               }
             ],
@@ -19574,7 +19814,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 31,
+                "type": 33,
                 "optional": false
               }
             ],
@@ -19589,7 +19829,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 33,
+                "type": 35,
                 "optional": false
               }
             ],
@@ -19604,7 +19844,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 35,
+                "type": 37,
                 "optional": false
               }
             ],
@@ -19619,7 +19859,7 @@
             "properties": [
               {
                 "name": "kind",
-                "type": 37,
+                "type": 39,
                 "optional": false
               }
             ],
@@ -22872,6 +23112,13 @@
       "sources": []
     },
     {
+      "digest": "0164c3f426410ae2fddaead97cce4eb61df0543cf51c61b0e53c5f7f8e24925e",
+      "names": [],
+      "sources": [
+        "packages/llm/llm/src/assistant-stream.ts:44"
+      ]
+    },
+    {
       "digest": "0203243b72fc867afc81aff5f4cf2167e564ed342534eb612fc92f295cf07789",
       "names": [],
       "sources": []
@@ -22886,13 +23133,6 @@
       "names": [],
       "sources": [
         "packages/core/session/src/types.ts:206"
-      ]
-    },
-    {
-      "digest": "024eff3e189f8afbc25bca206bcab2904f91283e302cc8ac73c08ec82c647a38",
-      "names": [],
-      "sources": [
-        "packages/llm/llm/src/assistant-stream.ts:44"
       ]
     },
     {
@@ -22940,6 +23180,13 @@
       ]
     },
     {
+      "digest": "05e1d656bb8ee331278f053d35f568d4b8146e753faa6d2363c7e0ec4b27201a",
+      "names": [],
+      "sources": [
+        "packages/core/session/src/types.ts:212"
+      ]
+    },
+    {
       "digest": "0657d3ca5ac4e7bf79b00bcf860b1c7159d01a9da137497221ec2f1776e365f7",
       "names": [
         "packages/core/session/src/types.ts#SessionSeq"
@@ -22947,11 +23194,6 @@
       "sources": [
         "packages/core/session/src/types.ts:32"
       ]
-    },
-    {
-      "digest": "0693ee4acd18c4cb3ff26ab3fa010a4cb4aaa5ffa962300aaa5c3ca907d0f4ab",
-      "names": [],
-      "sources": []
     },
     {
       "digest": "07e1a58c58b593f507b8e7f25723bb0aa42baae6e00f5ecfddf28cb1e64d3235",
@@ -22968,15 +23210,6 @@
       "digest": "07eccc9ea2f9b5439d76cc77d5e062936677d43f07a23da749819b0a22ee36b7",
       "names": [],
       "sources": []
-    },
-    {
-      "digest": "085b5169d709bb137f1fd00fc81789e9124959c174781c0d9db3d67c7dea9e75",
-      "names": [
-        "packages/llm/llm/src/types.ts#LlmFailure"
-      ],
-      "sources": [
-        "packages/llm/llm/src/types.ts:73"
-      ]
     },
     {
       "digest": "09568fefc72522fecd05842a56e91d79290f54904f37ccad17c18eb06bd0f64a",
@@ -23010,6 +23243,15 @@
       ]
     },
     {
+      "digest": "0a7373ab68b23d6bc3dd527b9ae322947d9462ebec699ae73b71fe06dbbcd782",
+      "names": [
+        "packages/llm/llm/src/types.ts#StreamChunk"
+      ],
+      "sources": [
+        "packages/llm/llm/src/types.ts:584"
+      ]
+    },
+    {
       "digest": "0a8a062bc9c3c0d97fd97742262f2ea53dd32297f834e81114870d38ac3dc6da",
       "names": [],
       "sources": []
@@ -23025,7 +23267,7 @@
         "packages/llm/llm/src/types.ts#ReplayEnvelope"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:545"
+        "packages/llm/llm/src/types.ts:562"
       ]
     },
     {
@@ -23055,16 +23297,21 @@
       "sources": []
     },
     {
-      "digest": "0c4205180f75b9ee1e0d878bd9a9851628b5dc18448486389d9c5fdc3f1ccda3",
+      "digest": "0bdb3bd6c7f431a941d1ffb6af4813525e78b28c6ac744d04fa6cac9e8bf7ef8",
+      "names": [],
+      "sources": [
+        "packages/llm/llm-retry/src/types.ts:30"
+      ]
+    },
+    {
+      "digest": "0beb6839dbbb894c3ec30dd6c4a705bf82781ec8f90bcb44f0d4455cddb2724f",
       "names": [],
       "sources": []
     },
     {
-      "digest": "0d39dbaa32fa67ae56d10172988fa5e52d80a0f871627a7e47e38f9de7c093a8",
+      "digest": "0c4205180f75b9ee1e0d878bd9a9851628b5dc18448486389d9c5fdc3f1ccda3",
       "names": [],
-      "sources": [
-        "packages/core/session/src/types.ts:341"
-      ]
+      "sources": []
     },
     {
       "digest": "0d47a8f3d847243c4488e755ad4cab7a04ac5d4621b9c81865524cf3f4d8536f",
@@ -23094,11 +23341,6 @@
       "sources": []
     },
     {
-      "digest": "0f1f0a55e3c5e2665b455277fe4c3d337f42a0ba9f452730cec458fe58fd8880",
-      "names": [],
-      "sources": []
-    },
-    {
       "digest": "0f46153645c297846a3fad3911636659ca4717a5e7d71c9f50bffacd312115ef",
       "names": [],
       "sources": [
@@ -23109,13 +23351,6 @@
       "digest": "0fe52387f65052702ed9d7cd59db826468936595d1b3eec207e7a823adc719db",
       "names": [],
       "sources": []
-    },
-    {
-      "digest": "1051b2c4e3b0c9e9d2e3065f7302fc75dfbb702cb0aad2dd68a0dfac77943d97",
-      "names": [],
-      "sources": [
-        "packages/llm/llm-retry/src/types.ts:30"
-      ]
     },
     {
       "digest": "10e386801903f9d424602c31d3ff837a94aef623c8b391376d8d9e253525fabe",
@@ -23157,7 +23392,7 @@
         "packages/llm/llm/src/types.ts#ImageBlock"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:115"
+        "packages/llm/llm/src/types.ts:132"
       ]
     },
     {
@@ -23309,12 +23544,26 @@
       "sources": []
     },
     {
+      "digest": "1cc17c79e3d89569f410e86877e4ac42fa5fd6425323da1a65635215cafe2e60",
+      "names": [],
+      "sources": [
+        "packages/llm/llm/src/types.ts:591"
+      ]
+    },
+    {
       "digest": "1cde1bedde79c5e8a56aee9c05c8e0a579cf5bc611deb85b93fa331a16ca978f",
       "names": [
         "packages/compaction/compaction-image-offload/src/projection.ts#ImageOffloadTarget"
       ],
       "sources": [
         "packages/compaction/compaction-image-offload/src/projection.ts:9"
+      ]
+    },
+    {
+      "digest": "1d4ffa3854e0b03eb0afaf60abe22d37da08fe7f1ac647f2b5a412ba12a86373",
+      "names": [],
+      "sources": [
+        "packages/llm/llm-retry/src/types.ts:17"
       ]
     },
     {
@@ -23326,7 +23575,7 @@
       "digest": "1d76406cbb2ddadb0dbbb51e9d8bc6cf678fed455cf8eb512f36f7c86d37a62f",
       "names": [],
       "sources": [
-        "packages/llm/llm/src/types.ts:193"
+        "packages/llm/llm/src/types.ts:210"
       ]
     },
     {
@@ -23402,15 +23651,6 @@
       "sources": []
     },
     {
-      "digest": "20448f04001f86b0424581c2bb245c2101118bda8bfc20493d029b85952cca9b",
-      "names": [
-        "packages/core/session/src/types.ts#TurnEndReason"
-      ],
-      "sources": [
-        "packages/core/session/src/types.ts:232"
-      ]
-    },
-    {
       "digest": "20a57544bbf204dacd1ae6beb2ab29444365c3c869f2afdf489dcdcbc3d9c8c5",
       "names": [],
       "sources": [
@@ -23460,6 +23700,11 @@
     },
     {
       "digest": "23af3759678a30de1d11d946772da8c051c63caa67997c5da05d30d7a9fe8a97",
+      "names": [],
+      "sources": []
+    },
+    {
+      "digest": "24a41f273bd018bed722c744c1c08020eb972582fb1cc6cc64d6d491050ce17f",
       "names": [],
       "sources": []
     },
@@ -23516,13 +23761,22 @@
       "digest": "287211846beea1eccb5f9acee00d20388a38fcb2e95858fa2332d6f58529379a",
       "names": [],
       "sources": [
-        "packages/llm/llm/src/types.ts:194"
+        "packages/llm/llm/src/types.ts:211"
       ]
     },
     {
       "digest": "28936c614bd4e7e2774806edcbb3cbfd3ee643ac1cbf0bbdff43d915505a8fe3",
       "names": [],
       "sources": []
+    },
+    {
+      "digest": "28be0aa65d15fe8cd24bdb928cf549ab9bcb641838832f70b85170fc3053a9d6",
+      "names": [
+        "packages/llm/llm/src/types.ts#FinishReason"
+      ],
+      "sources": [
+        "packages/llm/llm/src/types.ts:218"
+      ]
     },
     {
       "digest": "290f32bfd81ff85a8095886a8066fae06e885942b63a8bcd6a8d66d328445808",
@@ -23548,7 +23802,7 @@
       "digest": "2abb711460e6238d851c30f3e4bdd87a2aa1887ee70575b3d3b7b25610673095",
       "names": [],
       "sources": [
-        "packages/llm/llm/src/types.ts:570"
+        "packages/llm/llm/src/types.ts:587"
       ]
     },
     {
@@ -23560,6 +23814,13 @@
       "digest": "2aed07493b1c65b6d00de5586da1e743cf501684b9ad43a1765fb4007d4ea456",
       "names": [],
       "sources": []
+    },
+    {
+      "digest": "2c3b485c76bc87982dff0a3672cd9de2569b1f35afb29346753c9b11b4b46947",
+      "names": [],
+      "sources": [
+        "packages/core/session/src/types.ts:297"
+      ]
     },
     {
       "digest": "2c4c21f19f426a58f2dac914e34313aa43f8408972de857a486d1f086d5adb6c",
@@ -23686,13 +23947,6 @@
       "sources": []
     },
     {
-      "digest": "34b6a1c7567fd7bb283604c418a27d92f001e1a56b97432030d6f6fec0b1fe9e",
-      "names": [],
-      "sources": [
-        "packages/llm/llm/src/types.ts:196"
-      ]
-    },
-    {
       "digest": "34d1ab5c5df378186d6054b1a1beea9a41e41965d6f336f0bc0025c441a82e66",
       "names": [],
       "sources": []
@@ -23737,6 +23991,13 @@
       "names": [],
       "sources": [
         "packages/llm/llm/src/assistant-stream.ts:35"
+      ]
+    },
+    {
+      "digest": "38e291b69b13095f6c535c3434eb3ee9d9ed0db14bda95f6cd0f8985baf1efb5",
+      "names": [],
+      "sources": [
+        "packages/llm/llm/src/types.ts:214"
       ]
     },
     {
@@ -23786,7 +24047,7 @@
       "digest": "3bec87f9e6ab3da03346f49923d3c51621debc0159df68605e543c3b2a026f90",
       "names": [],
       "sources": [
-        "packages/llm/llm/src/types.ts:568"
+        "packages/llm/llm/src/types.ts:585"
       ]
     },
     {
@@ -23840,6 +24101,13 @@
       "sources": []
     },
     {
+      "digest": "3f3c1e379d0b1ec3d04005100b34012d2dd270fa119ed85bc031a7e7e2dd9a2d",
+      "names": [],
+      "sources": [
+        "packages/core/session/src/types.ts:341"
+      ]
+    },
+    {
       "digest": "3f74ba74acd10644c1ed6947a411d8088bd2cfac74f61bb8540f96d68e31f004",
       "names": [],
       "sources": []
@@ -23864,6 +24132,15 @@
       "sources": []
     },
     {
+      "digest": "4150e9a114409c3fc78ccd9608ed364a5da71809f0004746ca52e758dad310fd",
+      "names": [
+        "packages/llm/llm/src/types.ts#LlmFailure"
+      ],
+      "sources": [
+        "packages/llm/llm/src/types.ts:88"
+      ]
+    },
+    {
       "digest": "4208123b50df5006b181481ab45fcf1cde807b88d3fd4d340090bc2e202fac41",
       "names": [],
       "sources": []
@@ -23884,7 +24161,7 @@
         "packages/llm/llm/src/types.ts#ToolRemovalBlock"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:163"
+        "packages/llm/llm/src/types.ts:180"
       ]
     },
     {
@@ -23996,13 +24273,6 @@
       "sources": []
     },
     {
-      "digest": "4c4d1ec058ef0e4a8116709939e6a4e2f64a5128d7af4f0c8b7686f8c8a6d236",
-      "names": [],
-      "sources": [
-        "packages/core/session/src/types.ts:297"
-      ]
-    },
-    {
       "digest": "4cd48f3e5108bd6ebedf7301c3638839b8b2b9db8dbd493974177fbdeb91a01b",
       "names": [
         "packages/api/session-controller/src/types.ts#SessionRequestId",
@@ -24076,7 +24346,7 @@
         "packages/llm/llm/src/types.ts#TextBlock"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:98",
+        "packages/llm/llm/src/types.ts:115",
         "packages/web/web-search-deepseek/src/provider.ts:66"
       ]
     },
@@ -24104,13 +24374,6 @@
       "names": [],
       "sources": [
         "packages/context/session-reference/src/types.ts:18"
-      ]
-    },
-    {
-      "digest": "4fa496ec6db571aab3ca382d598bac2e64d7ab9bfa853ff27c490cff9e754062",
-      "names": [],
-      "sources": [
-        "packages/llm/llm/src/types.ts:197"
       ]
     },
     {
@@ -24239,6 +24502,15 @@
       "sources": []
     },
     {
+      "digest": "5a2ad8407c5bb67a45f6363ccf84a9b378cb941e74fa93254ab5ceb99b4f3a4c",
+      "names": [
+        "packages/llm/llm-retry/src/types.ts#LlmRetryEventData"
+      ],
+      "sources": [
+        "packages/llm/llm-retry/src/types.ts:16"
+      ]
+    },
+    {
       "digest": "5abab3a27fd2736660ecddd94b28d6bbf114986dd894880153bd1be3ccacb563",
       "names": [],
       "sources": []
@@ -24325,11 +24597,6 @@
       "sources": []
     },
     {
-      "digest": "5ec25365d5f767c95e5d2a0d30ad6fa25b85be15fae2eb7e67fc38fc25574238",
-      "names": [],
-      "sources": []
-    },
-    {
       "digest": "5f26a6c20b37632f8f57729d171c671def4683d994ac6257a8dffcd855101627",
       "names": [],
       "sources": []
@@ -24406,7 +24673,7 @@
         "packages/llm/llm/src/types.ts#ToolSchema"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:588"
+        "packages/llm/llm/src/types.ts:605"
       ]
     },
     {
@@ -24615,15 +24882,6 @@
       "sources": []
     },
     {
-      "digest": "733a6e85fb6aa01b75421e97497902d2e1a96ac4ea49568536cc7e90f0a34ca3",
-      "names": [
-        "packages/llm/llm/src/types.ts#StreamChunk"
-      ],
-      "sources": [
-        "packages/llm/llm/src/types.ts:567"
-      ]
-    },
-    {
       "digest": "7382c4fc95fe8c5db65ca4d9da572b115d0dbb818b7f32c22ab040318ffbb4bc",
       "names": [],
       "sources": []
@@ -24650,6 +24908,11 @@
     },
     {
       "digest": "76632533f67879dcb346fcae640540dbc89b2472b0bce88c59f7e48fc5c0e668",
+      "names": [],
+      "sources": []
+    },
+    {
+      "digest": "779eb22af16b07be3671517474b7a2c9a1979834c9b6d07689852a4be9154b4e",
       "names": [],
       "sources": []
     },
@@ -24723,7 +24986,7 @@
         "packages/llm/llm/src/types.ts#ContentBlockType"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:184"
+        "packages/llm/llm/src/types.ts:201"
       ]
     },
     {
@@ -24735,13 +24998,6 @@
       "digest": "7df62978a2b7de8540e714152297743e0a622209a46a5ac9513fc0fad73ca23b",
       "names": [],
       "sources": []
-    },
-    {
-      "digest": "7e9637bd87a2547c98986f07425ed6898e122579d510ee643927717bd796fc78",
-      "names": [],
-      "sources": [
-        "packages/core/session/src/types.ts:355"
-      ]
     },
     {
       "digest": "7eaef7a763ba5b949b8464bc8add8980a3a5ab566014b69787aeba71e5dfe07b",
@@ -24782,7 +25038,7 @@
         "packages/llm/llm/src/types.ts#ContentBlock"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:186"
+        "packages/llm/llm/src/types.ts:203"
       ]
     },
     {
@@ -24806,8 +25062,13 @@
         "packages/llm/llm/src/types.ts#ReasoningBlock"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:104"
+        "packages/llm/llm/src/types.ts:121"
       ]
+    },
+    {
+      "digest": "818f3baf680f63303d4e6f0de2ebd04ee03ea82d0c716b851f9a0bf6def88d70",
+      "names": [],
+      "sources": []
     },
     {
       "digest": "82470020b5bfcb1a843e2aa05602af7d37df99e82d01f015c7c589ba054fd89d",
@@ -24929,6 +25190,13 @@
       "sources": []
     },
     {
+      "digest": "871d7b7034944811c6c119f3138e45ca35b1cc02958635625bfb61b4d538e91e",
+      "names": [],
+      "sources": [
+        "packages/llm/llm/src/types.ts:213"
+      ]
+    },
+    {
       "digest": "87b1a33564b9a4d63b00988a524c12259243953aebb9c9a05127d87b27464df9",
       "names": [],
       "sources": []
@@ -24947,7 +25215,7 @@
       "digest": "88a610b831be6d92612a464be5c7d0b88ec24d97bd299837bf74bf7672183c9a",
       "names": [],
       "sources": [
-        "packages/llm/llm/src/types.ts:571"
+        "packages/llm/llm/src/types.ts:588"
       ]
     },
     {
@@ -25011,21 +25279,12 @@
       "sources": []
     },
     {
-      "digest": "8d54db1c3aeaba2be47136629ac83efb3da90c00935421289010b63a6eb2465e",
-      "names": [
-        "packages/llm/llm-retry/src/types.ts#LlmRetryEventData"
-      ],
-      "sources": [
-        "packages/llm/llm-retry/src/types.ts:16"
-      ]
-    },
-    {
       "digest": "8e611bf46821e5003a1605a73560a6f56388295149d449dfe2142d5ec335f29c",
       "names": [
         "packages/llm/llm/src/types.ts#ToolAdditionBlock"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:151"
+        "packages/llm/llm/src/types.ts:168"
       ]
     },
     {
@@ -25125,7 +25384,7 @@
       "digest": "95080295115fbd83544520ba247b68a03790131f6a2eac323d388758cb542f65",
       "names": [],
       "sources": [
-        "packages/llm/llm/src/types.ts:569"
+        "packages/llm/llm/src/types.ts:586"
       ]
     },
     {
@@ -25479,7 +25738,7 @@
       "names": [],
       "sources": [
         "packages/core/session/src/types.ts:214",
-        "packages/llm/llm/src/types.ts:195"
+        "packages/llm/llm/src/types.ts:212"
       ]
     },
     {
@@ -25661,6 +25920,11 @@
       "sources": []
     },
     {
+      "digest": "b53d772daeed68ff763717ecfe782ed47cd30434f1300c85b3c19c51b811b609",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "b54940ff095c17e874c5be03815f4c2145a256cf3a1d34dae4ab2f7769dfffe8",
       "names": [],
       "sources": []
@@ -25766,11 +26030,6 @@
       "sources": []
     },
     {
-      "digest": "b95980df4a8f54532187229a67d595bf7758e5fca47c2f080f4133d66dfeef9d",
-      "names": [],
-      "sources": []
-    },
-    {
       "digest": "b978cff734e62143eb56c9125423ec275405eda969802d42aaf73ecb987d3b26",
       "names": [],
       "sources": []
@@ -25811,15 +26070,6 @@
       "sources": []
     },
     {
-      "digest": "bb89f4efa23c3551ddf9237ba3dd6c8a149044a5c7ec3295157152ebd04aaf3f",
-      "names": [
-        "packages/llm/llm/src/assistant-stream.ts#AssistantStreamRecord"
-      ],
-      "sources": [
-        "packages/llm/llm/src/assistant-stream.ts:20"
-      ]
-    },
-    {
       "digest": "bb94f3217aa56c8876bbff0b8460d6a73cbead545659abb29e76cd0cf2cb92d6",
       "names": [],
       "sources": []
@@ -25856,12 +26106,19 @@
       ]
     },
     {
+      "digest": "c1dfa13a7f8ef6d9d50c86bb3310b76172ecba806a27f4cce67488272f38f8c2",
+      "names": [],
+      "sources": [
+        "packages/core/session/src/types.ts:355"
+      ]
+    },
+    {
       "digest": "c1f0f17b6493b85db6453bb30e01b208d703731b25bc1e68e5d4fc72eea9cdea",
       "names": [
         "packages/llm/llm/src/types.ts#ToolCallBlock"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:141"
+        "packages/llm/llm/src/types.ts:158"
       ]
     },
     {
@@ -26030,7 +26287,7 @@
       "digest": "d4b739491689cc6bb13d07ffac1a32239875abda364c0d5edd8f74faf5e9c00d",
       "names": [],
       "sources": [
-        "packages/llm/llm/src/types.ts:572"
+        "packages/llm/llm/src/types.ts:589"
       ]
     },
     {
@@ -26064,6 +26321,11 @@
       "sources": []
     },
     {
+      "digest": "d7ba59de6a02d87cd9858512e56a27e4628171f243c3f65da8a4739da565cb31",
+      "names": [],
+      "sources": []
+    },
+    {
       "digest": "d85590a5675c6e2fd8164e5792a6cceac714605b8ac228adae5ee668facb1490",
       "names": [],
       "sources": []
@@ -26081,13 +26343,6 @@
       "digest": "d9196086e41e4dd5c2ce87f5c25529c8112a1731d258cf0728747d41a9ee3241",
       "names": [],
       "sources": []
-    },
-    {
-      "digest": "d93de70eef159135497aa1cc45dc2242245194d475db28b6a92da3f083f835c0",
-      "names": [],
-      "sources": [
-        "packages/llm/llm-retry/src/types.ts:17"
-      ]
     },
     {
       "digest": "d9c462b9f62fdd3efc76a44b9524dc8781f6b91cd9c7e584b17d971defafebab",
@@ -26339,15 +26594,6 @@
       ]
     },
     {
-      "digest": "eb122e20704f0d31d442b1959cd57ac8a193ecd642f984107593c3c81f1ed604",
-      "names": [
-        "packages/llm/llm/src/types.ts#FinishReason"
-      ],
-      "sources": [
-        "packages/llm/llm/src/types.ts:201"
-      ]
-    },
-    {
       "digest": "ebb768d85ec87fb68e42fc14fd7d8535b5ac11791b14d04c6770180f0a719bf8",
       "names": [],
       "sources": []
@@ -26370,9 +26616,27 @@
       "sources": []
     },
     {
+      "digest": "ee03678ce8c54e0be5a8ff2d1876b5fa491cccbe4b5da5dfd302aaae9afc86b0",
+      "names": [
+        "packages/core/session/src/types.ts#TurnEndReason"
+      ],
+      "sources": [
+        "packages/core/session/src/types.ts:232"
+      ]
+    },
+    {
       "digest": "ee577a0cc18664c9daee50e9455153321155604f8f1817362f8f4a4b6fb9e1ad",
       "names": [],
       "sources": []
+    },
+    {
+      "digest": "ee6759f9da7e39042bbbea71b5bc692c1b915d8a7adb9647f6a77127f28627d8",
+      "names": [
+        "packages/llm/llm/src/assistant-stream.ts#AssistantStreamRecord"
+      ],
+      "sources": [
+        "packages/llm/llm/src/assistant-stream.ts:20"
+      ]
     },
     {
       "digest": "eea687d437880bd5f55fb447a561112800ca34334c0724d9cecb98493059d9e4",
@@ -26400,13 +26664,6 @@
       "digest": "ef4f00923b9edbae15c7ef05320280bf61147ca17146cf59690359bfd5e5da45",
       "names": [],
       "sources": []
-    },
-    {
-      "digest": "f03c5f35fd2a1f907a0a26aff59780f34b5da13f3e34c9073c0151ea8b66dfb9",
-      "names": [],
-      "sources": [
-        "packages/core/session/src/types.ts:212"
-      ]
     },
     {
       "digest": "f05fb85e715af4ab4de0b6ba111166dd0435bd8bb74a0fa0f32b9d174113fc7c",
@@ -26440,7 +26697,7 @@
       "digest": "f1a96afe7503ac1817de769cd0ba13d9b80111c7034c50106b3344ecc14cc515",
       "names": [],
       "sources": [
-        "packages/llm/llm/src/types.ts:573"
+        "packages/llm/llm/src/types.ts:590"
       ]
     },
     {
@@ -26459,7 +26716,7 @@
         "packages/llm/llm/src/types.ts#FileBlock"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:134"
+        "packages/llm/llm/src/types.ts:151"
       ]
     },
     {
@@ -26468,13 +26725,8 @@
         "packages/llm/llm/src/types.ts#SystemPromptUpdate"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:507"
+        "packages/llm/llm/src/types.ts:524"
       ]
-    },
-    {
-      "digest": "f3c1ac79aeaea0245e5494dcd3eeaa07b24b66eaf4a251d8983bae898d4fa5ed",
-      "names": [],
-      "sources": []
     },
     {
       "digest": "f4a66f654996c093aae700ea4c434ff2ee3569fea9c0e5813ccf6afdccabd163",
@@ -26516,13 +26768,6 @@
       "sources": []
     },
     {
-      "digest": "f69445a66c96b84c1888fcdf34d3c6111ccd9482398fee093f18a0aab7ba6ff7",
-      "names": [],
-      "sources": [
-        "packages/llm/llm/src/types.ts:574"
-      ]
-    },
-    {
       "digest": "f6afe41e3926f422fe849debe90819fddd739f0f59e20be9c71018b9554a7f09",
       "names": [],
       "sources": []
@@ -26550,6 +26795,15 @@
       "digest": "f789af5ab844827eb5a4f357c0afae1eeed108c6c22d8ca1a56e586b349a7c85",
       "names": [],
       "sources": []
+    },
+    {
+      "digest": "f85eccaab8e35af04ccbde5b5c05b5c87c4a44f79efa20ebab9f5d87060cee75",
+      "names": [
+        "packages/llm/llm/src/types.ts#LlmModelPreparationChangeProof"
+      ],
+      "sources": [
+        "packages/llm/llm/src/types.ts:73"
+      ]
     },
     {
       "digest": "f88f1b7b6bb733f685f5fb6a8744a5db9199fa53c90463ea1a33bad51153671d",
@@ -26657,7 +26911,7 @@
         "packages/llm/llm/src/types.ts#TokenUsage"
       ],
       "sources": [
-        "packages/llm/llm/src/types.ts:211"
+        "packages/llm/llm/src/types.ts:228"
       ]
     },
     {

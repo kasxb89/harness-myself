@@ -122,9 +122,11 @@ export async function refreshPromptModelConfiguration(
   const input = model?.context === undefined ? undefined
     : Math.min(model.context.contextWindow, model.textCapabilities?.maxInputTokens ?? Number.POSITIVE_INFINITY)
   if (model === undefined || model.limits?.managedScope !== constraints.managedScope || input === undefined
-    || constraints.requireTools && effectiveTextCapability(model.textCapabilities, 'tools') === false
-    || input < constraints.inputPressure(current, model)) {
+    || constraints.requireTools && effectiveTextCapability(model.textCapabilities, 'tools') === false) {
     throw new LlmError('新配置不支持原请求的能力或容量，原输入已保留。', 'MODEL_CONFIG_REFRESH_UNAVAILABLE')
+  }
+  if (input < constraints.inputPressure(current, model)) {
+    throw new LlmError('原输入超出新配置的可用容量，本次未发送；原内容已保留。', 'MODEL_RESELECTION_CAPACITY')
   }
   await awaitPromptModel(ctx.llm.resolveCallConfig({ provider: current.provider, model: current.model,
     ...current.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(current.reasoningEffort) },

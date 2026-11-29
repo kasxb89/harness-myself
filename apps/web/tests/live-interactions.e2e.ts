@@ -251,6 +251,9 @@ describe('web e2e: live-turn interactions (cancel / error / retry)', () => {
   it.skipIf(MODE === 'record').each([
     ['NETWORK_DNS', 'The model service address could not be resolved. Check the network, proxy or DNS settings before retrying.'],
     ['NETWORK_TLS', 'The secure connection could not be verified. Check the system clock, network proxy or certificate configuration before retrying.'],
+    ['MODEL_PREPARATION_CHANGED', 'The local model preparation changed before sending. The original input is preserved; refresh the configuration before retrying.'],
+    ['UNSUPPORTED_REASONING_EFFORT', 'The current route does not provide the selected reasoning setting. Select the model again before sending.'],
+    ['MODEL_RESELECTION_CAPACITY', 'The available model capacity could not be confirmed or is insufficient. The original input is preserved; check the model settings or compact the conversation before retrying.'],
   ] as const)('shows the confirmed %s connection category without labelling it a server failure', async (code, copy) => {
     await launch(() => ({ patches: [{ at: 0, entry: { kind: 'throw', chunks: [], message: 'Synthetic typed connection failure', code } }] }))
     const { settled } = await sendPrompt()

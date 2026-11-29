@@ -57,13 +57,76 @@ async function drain(chunks: AsyncIterable<StreamChunk>): Promise<StreamChunk[]>
   for await (const chunk of chunks) result.push(chunk)
   return result
 }
-function adapter(configured = profile(), authorizeModelConfig?: PiAi.PiAiAdapterOptions['authorizeModelConfig']) {
+function adapter(configured = profile(), authorizeModelConfig?: PiAi.PiAiAdapterOptions['authorizeModelConfig'],
+  modelConfigStatus?: PiAi.PiAiAdapterOptions['modelConfigStatus']) {
   let profiles = resolveProfiles({ [provider]: configured })
   return { adapter: new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => 'sk-local-fixture',
-    ...authorizeModelConfig === undefined ? {} : { authorizeModelConfig }, auth: memoryAuth() }),
+    ...authorizeModelConfig === undefined ? {} : { authorizeModelConfig },
+    ...modelConfigStatus === undefined ? {} : { modelConfigStatus }, auth: memoryAuth() }),
   update(value: PiAiProviderProfile) { profiles = resolveProfiles({ [provider]: value }) } }
 }
 afterEach(() => { vi.unstubAllGlobals() })
+
+describe('local prepared configuration refusal', () => {
+  it('retains a separately verified stale preparation as zero-I/O evidence', async () => {
+    const transport = vi.fn<typeof fetch>(async () => { throw new Error('A stale preparation must not send') })
+    vi.stubGlobal('fetch', transport)
+    const status = vi.fn<NonNullable<PiAi.PiAiAdapterOptions['modelConfigStatus']>>(async () => 'stale')
+    const f = adapter(profile(), async () => false, status)
+    const chunks = await drain(f.adapter.stream({ provider, model, messages: [] }))
+    expect(chunks.at(-1)).toMatchObject({ reason: { kind: 'error', failure: { code: 'MODEL_PREPARATION_CHANGED',
+      modelPreparationChange: { schemaVersion: 1, model, origin: 'http://127.0.0.1:33117', managedScope: scope,
+        modelConfigVersion: first, submissionState: 'not_submitted', upstreamSubmitted: false, billingReserved: false,
+        reason: 'prepared_config_changed' } } } })
+    expect(chunks.at(-1)).not.toHaveProperty('reason.failure.status')
+    expect(chunks.at(-1)).not.toHaveProperty('reason.failure.requestId')
+    expect(chunks.at(-1)).not.toHaveProperty('reason.failure.modelConfigChange')
+    expect(status).toHaveBeenCalledExactlyOnceWith(provider, expected())
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it.each(['missing', 'current', 'unavailable'] as const)('grants no recovery from generic authorization failure with status %s', async (state) => {
+    const transport = vi.fn<typeof fetch>(async () => { throw new Error('No authority to send') })
+    vi.stubGlobal('fetch', transport)
+    const f = adapter(profile(), async () => false, state === 'missing' ? undefined : async () => state)
+    const chunks = await drain(f.adapter.stream({ provider, model, messages: [] }))
+    expect(chunks.at(-1)).toMatchObject({ reason: { kind: 'error', failure: { code: 'MODEL_CONFIG_CHANGED' } } })
+    expect(chunks.at(-1)).not.toHaveProperty('reason.failure.modelPreparationChange')
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it('does not consult local stale status after an authorized HTTP attempt with an unconfirmed result', async () => {
+    const status = vi.fn<NonNullable<PiAi.PiAiAdapterOptions['modelConfigStatus']>>(async () => 'stale')
+    const transport = vi.fn<typeof fetch>(async () => response(null))
+    vi.stubGlobal('fetch', transport)
+    const chunks = await drain(adapter(profile(), async () => true, status).adapter.stream({ provider, model, messages: [] }))
+    expect(chunks.at(-1)).toMatchObject({ reason: { kind: 'error', failure: { code: 'MODEL_CONFIG_CONFIRMATION_UNAVAILABLE' } } })
+    expect(chunks.at(-1)).not.toHaveProperty('reason.failure.modelPreparationChange')
+    expect(status).not.toHaveBeenCalled()
+    expect(transport).toHaveBeenCalledOnce()
+  })
+
+  it('does not grant local evidence when the authorization callback is missing', async () => {
+    const status = vi.fn<NonNullable<PiAi.PiAiAdapterOptions['modelConfigStatus']>>(async () => 'stale')
+    const transport = vi.fn<typeof fetch>(async () => { throw new Error('No live authorizer') })
+    vi.stubGlobal('fetch', transport)
+    const chunks = await drain(adapter(profile(), undefined, status).adapter.stream({ provider, model, messages: [] }))
+    expect(chunks.at(-1)).toMatchObject({ reason: { kind: 'error', failure: { code: 'MODEL_CONFIG_CHANGED' } } })
+    expect(chunks.at(-1)).not.toHaveProperty('reason.failure.modelPreparationChange')
+    expect(status).not.toHaveBeenCalled()
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it('does not recognize an unknown live status as stale authority', async () => {
+    const transport = vi.fn<typeof fetch>(async () => { throw new Error('Unrecognized authority must not send') })
+    vi.stubGlobal('fetch', transport)
+    const chunks = await drain(adapter(profile(), async () => false, async () => 'future-status' as never)
+      .adapter.stream({ provider, model, messages: [] }))
+    expect(chunks.at(-1)).toMatchObject({ reason: { kind: 'error', failure: { code: 'MODEL_CONFIG_CHANGED' } } })
+    expect(chunks.at(-1)).not.toHaveProperty('reason.failure.modelPreparationChange')
+    expect(transport).not.toHaveBeenCalled()
+  })
+})
 
 describe('prepared published model versions', () => {
   it('includes the independent default in prepared authorization and blocks a stale default before provider I/O', async () => {
@@ -271,7 +334,8 @@ describe('captured Go text configuration rejection', () => {
     const captured = goCase('stale-text')
     const transport = vi.fn<typeof fetch>(async () => Response.json(captured.body, captured))
     vi.stubGlobal('fetch', transport)
-    const chunks = await drain(adapter(profile(), async () => true).adapter.stream({ provider, model, messages: [] }))
+    const status = vi.fn<NonNullable<PiAi.PiAiAdapterOptions['modelConfigStatus']>>(async () => 'stale')
+    const chunks = await drain(adapter(profile(), async () => true, status).adapter.stream({ provider, model, messages: [] }))
     expect(chunks).toHaveLength(1)
     expect(chunks[0]).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'MODEL_CONFIG_CHANGED',
       status: 400, requestId: captured.headers.get('X-Oneapi-Request-Id'), modelConfigChange: {
@@ -280,6 +344,8 @@ describe('captured Go text configuration rejection', () => {
         submissionState: 'not_submitted', upstreamSubmitted: false, billingReserved: false, reason: 'model_config_changed',
       } } } })
     expect(chunks[0]).not.toHaveProperty('reason.failure.textReselection')
+    expect(chunks[0]).not.toHaveProperty('reason.failure.modelPreparationChange')
+    expect(status).not.toHaveBeenCalled()
     expect(transport).toHaveBeenCalledOnce()
   })
 

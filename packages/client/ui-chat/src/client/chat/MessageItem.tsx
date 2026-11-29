@@ -54,8 +54,11 @@ function failureMessage(
   switch (code) {
     case 'AUTH': return t('message.failure.auth')
     case 'MODEL_CONFIG_CHANGED': return t('message.failure.modelConfigurationChanged')
+    case 'MODEL_PREPARATION_CHANGED': return t('message.failure.modelPreparationChanged')
     case 'MODEL_CONFIG_REFRESH_UNAVAILABLE': return t('message.failure.modelConfigurationRefreshUnavailable')
     case 'MODEL_CONFIG_CONFIRMATION_UNAVAILABLE': return t('message.failure.modelConfigurationUnconfirmed')
+    case 'CONTEXT_WINDOW_EXCEEDED': return t('message.failure.contextInsufficient')
+    case 'MODEL_RESELECTION_CAPACITY': return t('message.failure.modelCapacityUnavailable')
     case 'NETWORK_DNS': return t('message.failure.networkDnsFailure')
     case 'NETWORK_TLS': return t('message.failure.networkTlsFailure')
     case 'MODEL_CAPABILITY_HISTORY_UNSUPPORTED': return t('message.failure.modelHistoryUnsupported')
@@ -63,7 +66,8 @@ function failureMessage(
     case 'MODEL_CAPABILITY_INPUT_UNAVAILABLE': return t('message.failure.modelImageUnavailable')
     case 'MODEL_CAPABILITY_TOOLS_UNSUPPORTED': return t('message.failure.modelToolsUnsupported')
     case 'MODEL_CAPABILITIES_CHANGED': return t('message.failure.modelCapabilitiesChanged')
-    case 'MODEL_CAPABILITY_REASONING_UNSUPPORTED': return t('message.failure.modelReasoningUnsupported')
+    case 'MODEL_CAPABILITY_REASONING_UNSUPPORTED':
+    case 'UNSUPPORTED_REASONING_EFFORT': return t('message.failure.modelReasoningUnsupported')
     case 'MODEL_CAPABILITY_STREAM_UNSUPPORTED': return t('message.failure.modelStreamUnsupported')
     case 'MODEL_ROUTE_UNAVAILABLE': return t('message.failure.modelRouteUnavailable')
   }
