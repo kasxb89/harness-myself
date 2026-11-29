@@ -79,7 +79,7 @@ describe('exact specification price metadata', () => {
   })
   it('retains empty optional string price selections without accepting empty identities or control characters', () => {
     const selected = { ...row, parameters: { style: '', version: '', mode: 'text-to-image', count: 1 } }
-    const read = (candidate: Parameters<typeof readMediaV2SpecificationPricing>[0]['specification_rows']) =>
+    const read = (candidate: NonNullable<Parameters<typeof readMediaV2SpecificationPricing>[0]['specification_rows']>) =>
       readMediaV2SpecificationPricing({ ...pricing, specification_rows: candidate })
     expect(read([selected])?.specification_rows).toEqual([selected])
     for (const changed of [{ ...selected, id: '' }, { ...selected, policy_revision: '' },
