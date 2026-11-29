@@ -65,7 +65,7 @@ export class MediaV2Error extends Error {
 }
 const REMOTE_CODES = new Set(['invalid_request', 'model_not_available', 'model_version_changed', 'invalid_parameters',
   'reference_required', 'reference_limit_exceeded', 'asset_not_ready', 'asset_not_found', 'asset_binding_mismatch',
-  'quote_expired', 'quote_changed', 'operation_conflict', 'operation_unknown', 'insufficient_quota', 'media_capacity_full', 'media_batch_client_unsupported', 'upstream_unavailable'])
+  'quote_expired', 'quote_changed', 'operation_conflict', 'operation_unknown', 'insufficient_quota', 'media_capacity_full', 'media_batch_client_unsupported', 'upstream_unavailable', 'price_policy_unavailable'])
 function planOrigin(value: unknown): MediaV2PlanOrigin {
   const row = mediaV2Object(value)
   const identifier = (value: unknown): value is string => typeof value === 'string' && value.length > 0
@@ -481,9 +481,10 @@ export class MediaV2Client {
       try { reply = await this.json(account, '/quotes', 'POST', request, signal, reconfirmPrice) }
       catch (error) {
         // A confirmed free-quote validation rejection precedes every task POST. Preserve it separately from an uncertain submission.
-        if (error instanceof MediaV2Error && [400, 422].includes(error.status) && ['invalid_request', 'invalid_parameters', 'reference_required',
-          'reference_limit_exceeded', 'asset_not_ready', 'asset_not_found', 'asset_binding_mismatch', 'model_not_available',
-          'model_version_changed', 'media_batch_client_unsupported'].includes(error.code)) {
+        if (error instanceof MediaV2Error && (error.status === 422 && error.code === 'price_policy_unavailable'
+          || [400, 422].includes(error.status) && ['invalid_request', 'invalid_parameters', 'reference_required',
+            'reference_limit_exceeded', 'asset_not_ready', 'asset_not_found', 'asset_binding_mismatch', 'model_not_available',
+            'model_version_changed', 'media_batch_client_unsupported'].includes(error.code))) {
           record.state = 'quote-rejected'; record.quote_failure = { code: error.code, message: error.message }; record.updated_at = Date.now(); await this.save(record)
         }
         throw error

@@ -135,6 +135,71 @@ async function setup(taskReply = task) {
   return { directory, client, account, calls, send }
 }
 
+describe('free-quote price policy rejections', () => {
+  const message = '当前模型价格暂不可用，请联系管理员。'
+  async function fixture(status: number, phase: 'quote' | 'task' = 'quote', code = 'price_policy_unavailable') {
+    const directory = await mkdtemp(join(tmpdir(), 'media-v2-price-policy-')); directories.push(directory)
+    const calls: { path: string; method: string; body: unknown }[] = []
+    const client = new MediaV2Client({ baseUrl: 'https://synthetic.invalid', directory, timeoutMs: 1000, creditsPerYuan: 1000 })
+    const account: MediaV2Account = { owner: 'price-policy-owner', fetch: async (path, init) => {
+      calls.push({ path, method: init.method ?? 'GET', body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined })
+      if (path === `/v1/media-v2/${phase === 'quote' ? 'quotes' : 'tasks'}`) {
+        return Response.json({ success: false, error: { code, message } }, { status })
+      }
+      if (path === '/v1/media-v2/quotes') return Response.json({ success: true, data: quote })
+      if (path === `/v1/media-v2/operations/${id}`) {
+        if (phase === 'quote') return Response.json({ success: false, error: { code: 'operation_unknown', message: '保留原操作。' } }, { status: 404 })
+        return Response.json({ success: true, data: { client_operation_id: id, state: 'accepted', quote_id: quote.quote_id,
+          quote: { ...quote, operation_state: 'accepted', task }, task } })
+      }
+      if (path === `/v1/media-v2/tasks/${task.id}`) return Response.json({ success: true, data: { task } })
+      throw new Error(`Unexpected price-policy route ${path}`)
+    } }
+    return { client, account, directory, calls }
+  }
+  it('retains only an exact HTTP422 free-quote refusal as readable original rejection without a task POST', async () => {
+    const f = await fixture(422), signal = new AbortController().signal
+    await expect(f.client.quote(f.account, request, signal)).rejects.toMatchObject({ code: 'price_policy_unavailable', status: 422, message })
+    const rejected = await f.client.record(f.account, id)
+    expect(rejected).toMatchObject({ state: 'quote-rejected', request, quote_failure: { code: 'price_policy_unavailable', message } })
+    expect(rejected.quote).toBeUndefined(); expect(rejected.task).toBeUndefined()
+    const restarted = new MediaV2Client({ baseUrl: 'https://synthetic.invalid', directory: f.directory, timeoutMs: 1000, creditsPerYuan: 1000 })
+    expect(await restarted.query(f.account, id, signal)).toEqual(rejected)
+    expect((await restarted.records(f.account)).map(record => record.request.client_operation_id)).toEqual([id])
+    expect(f.calls).toEqual([{ path: '/v1/media-v2/quotes', method: 'POST', body: request }])
+  })
+  it.each([{ status: 400, code: 'price_policy_unavailable', observed: 'price_policy_unavailable' },
+    { status: 503, code: 'price_policy_unavailable', observed: 'price_policy_unavailable' },
+    { status: 503, code: 'model_price_unavailable', observed: 'operation_unknown' }])(
+    'keeps HTTP$status $code unconfirmed and recovers only the original operation', async ({ status, code, observed }) => {
+      const f = await fixture(status, 'quote', code), signal = new AbortController().signal
+      await expect(f.client.quote(f.account, request, signal)).rejects.toMatchObject({ code: observed, status })
+      const retained = await f.client.record(f.account, id)
+      expect(retained).toMatchObject({ state: 'quoting', request })
+      expect(retained.quote_failure).toBeUndefined(); expect(retained.quote).toBeUndefined(); expect(retained.task).toBeUndefined()
+      await expect(f.client.submit(f.account, id, signal)).rejects.toMatchObject({ code: 'operation_unknown', status: 404 })
+      expect((await f.client.record(f.account, id)).quote_failure).toBeUndefined()
+      expect(f.calls).toEqual([{ path: '/v1/media-v2/quotes', method: 'POST', body: request },
+        { path: `/v1/media-v2/operations/${id}`, method: 'GET', body: undefined }])
+    })
+  it('keeps the same HTTP422 task response behind its submission fence and recovers the accepted original by GET', async () => {
+    const f = await fixture(422, 'task'), signal = new AbortController().signal
+    const quoted = await f.client.quote(f.account, request, signal)
+    expect(quoted).toMatchObject({ state: 'quoted', request, quote: { retail_cny: '0.30', credits: 300 } })
+    await expect(f.client.submit(f.account, id, signal)).rejects.toMatchObject({ code: 'price_policy_unavailable', status: 422, message })
+    const uncertain = await f.client.record(f.account, id)
+    expect(uncertain).toMatchObject({ state: 'unknown', request, quote: quoted.quote })
+    expect(uncertain.quote_failure).toBeUndefined(); expect(uncertain.task).toBeUndefined()
+    const recovered = await f.client.submit(f.account, id, signal)
+    expect(recovered).toMatchObject({ state: 'accepted', request, quote: { retail_cny: '0.30', credits: 300 }, task })
+    expect(f.calls.map(call => [call.method, call.path])).toEqual([
+      ['POST', '/v1/media-v2/quotes'], ['POST', '/v1/media-v2/tasks'],
+      ['GET', `/v1/media-v2/operations/${id}`], ['GET', `/v1/media-v2/tasks/${task.id}`],
+    ])
+    expect(f.calls[1]?.body).toEqual({ quote_id: quote.quote_id, client_operation_id: id, request_sha256: quote.request_sha256 })
+  })
+})
+
 describe('V2 original-operation generation', () => {
   it('persists exact ordered references before quote and sends one task even for concurrent clicks', async () => {
     const { client, account, calls, directory } = await setup()
