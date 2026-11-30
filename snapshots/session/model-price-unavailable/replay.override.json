@@ -1,0 +1,54 @@
+[
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 0,
+          "outputTokens": 0
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "error",
+          "failure": {
+            "code": "MODEL_PRICE_UNAVAILABLE",
+            "message": "The current model price is temporarily unavailable. Contact an administrator.",
+            "status": 400
+          }
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "Unexpected second attempt."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Unexpected second attempt."
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  }
+]

@@ -16,6 +16,7 @@ import type { ReplayEntry, ReplayOverrideDoc } from '@deepseek-ai/dsh-llm-replay
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { createChatScrollFixture, type ChatScrollFixture } from './chat-scroll-fixture.ts'
+import { createProductAccountFixture, type ProductAccountFixture } from './product-account-fixture.ts'
 import {
   launchWebScaffold,
   parseSeedFixture,
@@ -171,6 +172,8 @@ async function launchScrollWorld(options: ScrollWorldOptions): Promise<ScrollWor
   let scaffold: WebScaffold | undefined
   let page: Page | undefined
   try {
+    const account = productAccount
+    if (account === undefined) throw new Error('Chat scroll account fixture has not started')
     if (options.replay !== undefined) {
       replayDir = await mkdtemp(join(tmpdir(), 'dsh-chat-scroll-replay-'))
       const replayOverride = join(replayDir, 'replay.override.json')
@@ -181,10 +184,14 @@ async function launchScrollWorld(options: ScrollWorldOptions): Promise<ScrollWor
         replayOverride,
         paceMs: options.paceMs ?? STREAM_PACE_MS,
         replayContextWindow: REPLAY_CONTEXT_WINDOW,
+        extraOverlayPath: account.overlayPath,
+        onHostOrigin: account.allowHostOrigin,
       })
     } else {
-      scaffold = await launchWebScaffold({ developerTools: true, showTrajectory: true })
+      scaffold = await launchWebScaffold({ developerTools: true, showTrajectory: true,
+        extraOverlayPath: account.overlayPath, onHostOrigin: account.allowHostOrigin })
     }
+    await account.verifySession(scaffold)
     for (const seed of options.seeds) await seedSession(scaffold, seed.fixture.log, seed.id)
     const events: SessionEvent[] = []
     const assistantFrames: AssistantStreamFrame[] = []
@@ -192,7 +199,12 @@ async function launchScrollWorld(options: ScrollWorldOptions): Promise<ScrollWor
     scaffold.ctx.on('agent/assistant-stream', ({ frame }) => { assistantFrames.push(frame) })
     page = await newEnglishPage(browser, 900)
     const tripwire = watchConsole(page)
+    await account.guardPage(page, scaffold)
+    const sessionRead = page.waitForResponse(response => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/credits/api/session')
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+    expect(await (await sessionRead).json()).toMatchObject({ ok: true, signedIn: true, liveness: 'verified' })
+    await nextPaint(page)
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     // Session-list bootstrap can replace the controlled search state. Wait
     // for the seeded baseline before openSeed starts the lazy content query
@@ -516,14 +528,16 @@ it('generates a current-format scroll seed with a protected system head and inta
 })
 
 let browser: Browser
+let productAccount: ProductAccountFixture | undefined
 
 describe('web e2e: long Chat scroll contract', () => {
   beforeAll(async () => {
+    productAccount = await createProductAccountFixture('chat-scroll')
     browser = await chromium.launch()
   })
 
   afterAll(async () => {
-    await browser?.close()
+    try { await browser?.close() } finally { await productAccount?.close() }
   })
 
   it.skipIf(MODE === 'record')('merges a large process fold with new-input following without returning downward', async () => {
@@ -650,6 +664,7 @@ describe('web e2e: long Chat scroll contract', () => {
       const selectPreference = async (title: string, choice: string): Promise<void> => {
         await openSettings(page, 'en')
         const dialog = page.getByRole('dialog', { name: 'Settings', exact: true })
+        await dialog.waitFor({ state: 'visible' })
         const row = dialog.getByText(title, { exact: true }).locator('../..')
         await row.getByRole('button').click()
         await page.getByRole('menuitem', { name: choice, exact: true }).click()

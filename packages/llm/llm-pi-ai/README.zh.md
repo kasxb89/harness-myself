@@ -141,6 +141,8 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 
 受限的生产 Harness 传输在 SDK 扁平化错误字段之前，识别实际 HTTP 403 及网关精确组合 `new_api_error` / `insufficient_user_quota`，返回现有字符串错误身份 `INSUFFICIENT_BALANCE` 和安全提示，使产品可引导用户到充值页。供应商额度文字、令牌额度、其他提供方响应和普通 403 均不被认作产品用户余额不足，且不会重复付费请求。存在的网关请求回执继续保留。
 
+受限 Harness HTTP 400 响应只有精确的 `model_price_error` / `invalid_request_error` 组合才产生 `MODEL_PRICE_UNAVAILABLE`，使用固定安全文案并保留原网关回执。此展示标识不说明操作未提交或未扣费，不授予重试、模型刷新或恢复权限；零用量保持不变。其他状态、提供方文字以及单独的原生 Claude 错误类型均不能建立此标识。
+
 受限 Harness 的聊天 POST 会设置 `X-Yunshu-Text-Reselection: 1`，要求支持该协议的服务器禁止单次 HTTP 尝试内部的隐藏重试与跨型号 fallback。恢复权限单独判定：仅 HTTP 400/503 携带完整 `text_reselection` 证明、与精确请求型号和 `X-Oneapi-Request-Id` 绑定，且存在准备时账号 scope，才产生 `MODEL_UNAVAILABLE_NOT_SUBMITTED`。传输最多读取 32 KiB 的错误正文克隆。未知正文形状仍请求单次派发，但不授予恢复权限；取消、已有输出、非零用量、普通错误及其他端点均不授予。适配器不会自行更改型号或发送第二次 POST；独立验证后的重新组装由 Host 负责。
 
 实际收到 Harness HTTP 408 时，终止错误使用 `HTTP_REQUEST_TIMEOUT` 和状态 `408`，不受空正文、HTML 或 JSON 正文影响。因提交结果未确认，默认重试策略不包含此错误码，由调用方决定是否手动重试。安全提示不包含网关响应原文。连接未返回 HTTP 响应便结束时，保留其传输错误分类，不推断为 HTTP 408。 适配器在 SDK 扁平化之前保留有界的类型化 DNS、TLS、连接和超时事实，不分析异常消息或保留私有诊断。响应流中断保留已观察到的 HTTP 错误状态；认证、限流及服务器 HTTP 错误不改标为用户网络故障。

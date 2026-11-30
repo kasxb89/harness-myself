@@ -199,6 +199,25 @@ describe('retry projection', () => {
 })
 
 describe('provider-routed retry policy', () => {
+  it.each([
+    ['normal-default', normalConfig()],
+    ['normal-explicit-code', normalConfig({ retryableCodes: ['MODEL_PRICE_UNAVAILABLE'], backoff: { initialDelayMs: 1, maxDelayMs: 1 } })],
+    ['always', alwaysConfig({ initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 })],
+  ] as const)('keeps a permanent model price refusal terminal under %s policy', async (_name, policy) => {
+    const adapter = new ScriptedAdapter([
+      new LlmError('The current model price is temporarily unavailable. Contact an administrator.', 'MODEL_PRICE_UNAVAILABLE', { status: 400 }),
+      textResponse('a second request must not run'),
+    ])
+    ;({ ctx: context } = await harness(adapter, { mock: policy }))
+    const agent = await context.agentLoop.create(SessionId('price-refusal-' + _name), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'keep my original conversation' }] }))
+    await agent.whenIdle()
+    expect(adapter.requests).toHaveLength(1)
+    const events = agent.session.snapshotEvents()
+    expect(events.some(event => event.type === 'llm/retry' || event.type === 'llm/retry-started')).toBe(false)
+    expect(events.find(event => event.type === 'turn/end')).toMatchObject({ data: { reason: { kind: 'error', error: { code: 'MODEL_PRICE_UNAVAILABLE', status: 400 } } } })
+  })
+
   it('records the scheduled delay before retrying the request', async () => {
     vi.useFakeTimers()
     const adapter = new ScriptedAdapter([

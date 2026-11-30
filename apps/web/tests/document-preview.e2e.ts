@@ -14,6 +14,7 @@ import { excelDrawingFixture } from '../../../packages/client/ui-sidebar-documen
 import { xlsFixture } from '../../../packages/client/ui-sidebar-documentpreview/tests/xls-fixture.ts'
 import { pdfFixture, selectionPdfFixture } from '../../../packages/client/ui-sidebar-documentpreview/tests/pdf-fixture.ts'
 import { assertFixtureInventory, compareOrRefreshGolden, launchWebScaffold, watchConsole, webSnapshotMode, type WebScaffold } from './scaffold.ts'
+import { createProductAccountFixture, type ProductAccountFixture } from './product-account-fixture.ts'
 import { openSettings, connectFreshWorkspace, connectFreshWorkspaceZh, newEnglishPage, saveFailureShot, scrollIntoView } from './support.ts'
 
 const FIXTURE = fileURLToPath(new URL('../../../snapshots/web/lifecycle-chrome/session.v3.jsonl', import.meta.url))
@@ -512,6 +513,7 @@ describe.skipIf(MODE === 'record')('web e2e: document preview through Files', ()
   let tripwire: ReturnType<typeof watchConsole>
   let outsideRoot: string | undefined
   let nativeRoot: string | undefined
+  let productAccount: ProductAccountFixture | undefined
   let openLog = ''
   let launchLog = ''
   let appsCatalog = ''
@@ -525,6 +527,8 @@ describe.skipIf(MODE === 'record')('web e2e: document preview through Files', ()
 
   beforeAll(async () => {
     outsideRoot = await mkdtemp(join(tmpdir(), 'dsh-preview-outside-'))
+    const account = await createProductAccountFixture('document-preview')
+    productAccount = account
     if (STUB_OPENER) {
       // Exercise the built Host through its actual OS command, replacing only the desktop application.
       nativeRoot = await mkdtemp(join(tmpdir(), 'dsh-preview-native-'))
@@ -581,12 +585,16 @@ else process.exit(1);
     // keeps the host's application catalog empty, so the Session-header split
     // button stays off every platform while the pinned desktop serves the file controls.
     scaffold = await launchWebScaffold({
-      developerTools: false, showTrajectory: true, replayFixture: FIXTURE, paceMs: 5, compareReplaySession: false, extraOverlayPath: [PAGING_PATCH, fileURLToPath(new URL('./fixtures/native-open-on.patch.yml', import.meta.url))],
+      developerTools: false, showTrajectory: true, replayFixture: FIXTURE, paceMs: 5, compareReplaySession: false, extraOverlayPath: [PAGING_PATCH, fileURLToPath(new URL('./fixtures/native-open-on.patch.yml', import.meta.url)), account.overlayPath],
       openInAppEnvironment: createLaunchEnvironmentSnapshot([{ source: 'process', values: { SSH_CONNECTION: '10.0.0.2 55000 10.0.0.9 22' } }]),
+      onHostOrigin: account.allowHostOrigin,
     })
+    await account.verifySession(scaffold)
+    expect(scaffold.ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'deepseek-official', model: 'deepseek-v4-flash' })
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
     tripwire = watchConsole(page)
+    await account.guardPage(page, scaffold)
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     await connectFreshWorkspace(page, scaffold.workspaceCwd)
   })
@@ -598,9 +606,11 @@ else process.exit(1);
       try {
         await scaffold?.close()
       } finally {
-        vi.unstubAllEnvs()
-        if (outsideRoot !== undefined) await rm(outsideRoot, { recursive: true, force: true })
-        if (nativeRoot !== undefined) await rm(nativeRoot, { recursive: true, force: true })
+        try { await productAccount?.close() } finally {
+          vi.unstubAllEnvs()
+          if (outsideRoot !== undefined) await rm(outsideRoot, { recursive: true, force: true })
+          if (nativeRoot !== undefined) await rm(nativeRoot, { recursive: true, force: true })
+        }
       }
     }
   })

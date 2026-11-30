@@ -152,7 +152,7 @@ describe('native static preferences and released predecessor preservation', () =
     expect(() =>{  validateMediaPreference('image', { ...selected, native: { ...native, intent: 'text' } }, [model]) }).toThrow()
   })
 
-  it('retains saved defaults across compatible catalog changes and rejects removed values without rewriting provenance', async () => {
+  it('retains saved defaults across compatible catalog changes and rejects removed values without rewriting the saved native selection', async () => {
     const { save, store, scope } = await fixture(), model = nativeModel()
     const native: NativeMediaPreferenceSelection = { schema_version: 1, model_version: model.nativeModelVersion ?? '',
       intent: 'reference', parameters: { output_format: 'webp', count: 3 } }

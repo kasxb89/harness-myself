@@ -70,6 +70,7 @@ function failureMessage(
     case 'UNSUPPORTED_REASONING_EFFORT': return t('message.failure.modelReasoningUnsupported')
     case 'MODEL_CAPABILITY_STREAM_UNSUPPORTED': return t('message.failure.modelStreamUnsupported')
     case 'MODEL_ROUTE_UNAVAILABLE': return t('message.failure.modelRouteUnavailable')
+    case 'MODEL_PRICE_UNAVAILABLE': return t('message.failure.modelPriceUnavailable')
   }
   switch (productFailureKind(code)) {
     case 'signed-out': return t('message.failure.accountSignedOut')

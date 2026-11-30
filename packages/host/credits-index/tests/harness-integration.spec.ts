@@ -3973,7 +3973,9 @@ describe('deployed Harness API through the real product Loader', () => {
     await signIn(base)
     expect((await context!.llm.listModels('yunshu-local')).map(model => model.id)).toEqual(['deepseek-v4-flash'])
     modelsStatus = 503
-    await expect(context!.llm.listModels('yunshu-local')).rejects.toThrow('无法读取当前账号模型列表')
+    await expect(context!.llm.listModels('yunshu-local')).rejects.toMatchObject({
+      message: '无法读取当前模型配置，原消息已保留。', code: 'SERVER', failure: { status: 503 },
+    })
     expect((await context!.llm.listModels('other-provider')).map(model => model.id)).toEqual(['other-chat'])
     modelsStatus = 200
     relayModels = []

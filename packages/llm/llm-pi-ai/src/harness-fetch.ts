@@ -90,6 +90,15 @@ async function modelConfigRejection(response: Response): Promise<ReturnType<type
   return ProviderRequestId(requestId)
 }
 
+/** Identify a display-only refusal without inferring submission or billing state. */
+async function modelPriceRejected(response: Response): Promise<boolean> {
+  if (response.status !== 400) return false
+  const error = (await errorJson(response))?.error
+  return error !== null && typeof error === 'object' && !Array.isArray(error)
+    && 'code' in error && error.code === 'model_price_error'
+    && 'type' in error && error.type === 'invalid_request_error'
+}
+
 /**
  * Read only a bounded rejected gateway envelope, before the SDK flattens its code.
  * @param response - Rejected response from the confined Harness endpoint.
@@ -173,7 +182,9 @@ export function harnessFetch(
     }
     const response = await globalThis.fetch(input, { ...init, headers, redirect: 'error' })
     const rejectedConfig = authorizedConfig === undefined ? undefined : await modelConfigRejection(response)
-    const proof = rejectedConfig === undefined && canProve ? await textReselectionProof(response, reselection, base.origin) : undefined
+    const rejectedPrice = rejectedConfig === undefined && await modelPriceRejected(response)
+    const proof = rejectedConfig === undefined && !rejectedPrice && canProve
+      ? await textReselectionProof(response, reselection, base.origin) : undefined
     await onResponse?.(response, proof)
     if (rejectedConfig !== undefined) {
       void response.body?.cancel().catch(() => {})
@@ -184,6 +195,10 @@ export function harnessFetch(
             managedScope: authorizedConfig.scope, modelConfigVersion: authorizedConfig.modelConfigVersion,
             submissionState: 'not_submitted', upstreamSubmitted: false, billingReserved: false, reason: 'model_config_changed',
           } } })
+    }
+    if (rejectedPrice) {
+      void response.body?.cancel().catch(() => {})
+      throw new LlmError('The current model price is temporarily unavailable. Contact an administrator.', 'MODEL_PRICE_UNAVAILABLE', { status: 400 })
     }
     if (authorizedConfig !== undefined && response.ok
       && response.headers.get('X-Yunshu-Model-Config-Version') !== authorizedConfig.modelConfigVersion) {

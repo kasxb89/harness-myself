@@ -2435,6 +2435,18 @@ describe('ChatView', () => {
     expect(scheduled.failure).toBe(failure)
   })
 
+  it.each([false, true])('localizes the permanent model price refusal without rendering private diagnostics (English %s)', (english) => {
+    const failure = { code: 'MODEL_PRICE_UNAVAILABLE', message: 'private supplier cost, route and request data' }
+    const h = makeHarness({ nodes: [user(1, 'keep original'), { ...retry(2), failure }, { ...turnError(3), ...failure }] })
+    Object.assign(h.props, { t: makeTranslate(english ? en : zh, english ? commonEn : commonZh) })
+    const view = render(<h.ChatView {...h.props} />)
+    expect(view.getAllByText(english
+      ? 'The current model price is temporarily unavailable. Contact an administrator; your original conversation has been preserved.'
+      : '当前模型价格暂不可用，请联系管理员；原对话已保留。')).toHaveLength(2)
+    expect(view.container.textContent).not.toContain('private supplier')
+    expect(view.container.textContent).not.toContain('MODEL_PRICE_UNAVAILABLE')
+  })
+
   it.each([
     ['TRANSPORT', 'message.failure.networkFailure'], ['HTTP_408', 'message.failure.requestTimeout'],
     ['HTTP_503', 'message.failure.serviceUnavailable'], ['HTTP_403', 'message.failure.permissionDenied'],

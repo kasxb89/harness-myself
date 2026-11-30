@@ -1,0 +1,16 @@
+# A permanent price refusal remains terminal under an explicit always policy.
+- id: llm-replay
+  name: '@deepseek-ai/dsh-llm-replay'
+  config:
+    providers:
+      - id: deepseek-official
+        name: DeepSeek
+        retryPolicy:
+          mode: always
+          backoff:
+            initialDelayMs: 1
+            maxDelayMs: 1
+            jitterRatio: 0
+        models:
+          - id: deepseek-v4-flash
+          - id: deepseek-v4-pro

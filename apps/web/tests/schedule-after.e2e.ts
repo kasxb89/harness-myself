@@ -14,6 +14,7 @@ import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
 import { bundlePatchPaths, composeEntries, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
 import { MessageId, ToolCallId, createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { appendDelivery } from '../../../packages/schedule/schedule/src/delivery-history.ts'
+import { createProductAccountFixture, type ProductAccountFixture } from './product-account-fixture.ts'
 import type { ScheduleTask } from '@deepseek-ai/dsh-schedule'
 import type { ContextFormed, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
@@ -47,6 +48,11 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 const MODE = webSnapshotMode()
+let productAccount: ProductAccountFixture
+beforeAll(async () => {
+  if (MODE !== 'record') productAccount = await createProductAccountFixture('schedule-after')
+})
+afterAll(async () => { await productAccount?.close() })
 const SNAPSHOT_DIR = fileURLToPath(new URL('./expected/schedule-after', import.meta.url))
 const AFTER_EXPECTED = join(SNAPSHOT_DIR, 'conversation.expected.md')
 const AT_EXPECTED = join(SNAPSHOT_DIR, 'at-conversation.expected.md')
@@ -289,10 +295,12 @@ async function liveAgent(scaffold: WebScaffold, sessionId: SessionId): Promise<A
 }
 
 it.skipIf(MODE === 'record')('keeps the default task catalog entry retired and opens a current-Session reminder in the right sidebar', async () => {
-  const scaffold = await launchWebScaffold()
+  const scaffold = await launchWebScaffold({ extraOverlayPath: productAccount.overlayPath,
+    onHostOrigin: productAccount.allowHostOrigin })
   let browser: Browser | undefined
   let page: Page | undefined
   try {
+    await productAccount.verifySession(scaffold)
     const workspace = await scaffold.ctx.workspaceRegistry.create(scaffold.workspaceCwd)
     const sessionId = await seedSession(scaffold, await readFile(CATALOG_FIXTURE, 'utf8'), 'schedule-default-entry-web-e2e', 'standard')
     const title = 'Current-Session reminder details'
@@ -307,6 +315,7 @@ it.skipIf(MODE === 'record')('keeps the default task catalog entry retired and o
     })
     await page.addInitScript(() => { localStorage.setItem('dsh.locale', 'en') })
     const tripwire = watchConsole(page)
+    await productAccount.guardPage(page, scaffold)
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     const workspaceItem = page.locator('[role="treeitem"][aria-expanded]').first()
     await workspaceItem.waitFor()
@@ -355,6 +364,7 @@ describe.skipIf(MODE === 'record')('web e2e: conversational reminders', () => {
   let everyRecords: readonly [EveryScheduleRecord, EveryScheduleRecord]
   let tripwire: ReturnType<typeof watchConsole>
   let overlayRoot: string | undefined
+  let setupCompleted = false
   const afterAdapter = new ReminderAdapter()
   const atAdapter = new BrowserZoneAtAdapter()
   const everyAdapter = new EveryReminderAdapter()
@@ -364,8 +374,10 @@ describe.skipIf(MODE === 'record')('web e2e: conversational reminders', () => {
     overlayRoot = root
     scaffold = await launchWebScaffold({
       extraInstallAnchors: [join(CATALOG_PLUGIN, 'package.json')],
-      extraOverlayPath: [await writeEveryStepOverlay(root), join(CATALOG_PLUGIN, 'cordis.patch.yml')],
+      extraOverlayPath: [await writeEveryStepOverlay(root), join(CATALOG_PLUGIN, 'cordis.patch.yml'), productAccount.overlayPath],
+      onHostOrigin: productAccount.allowHostOrigin,
     })
+    await productAccount.verifySession(scaffold)
     scaffold.ctx.effect(
       () => scaffold.ctx.llm.registerAdapter([AFTER_PROVIDER], afterAdapter),
       'Schedule Web After adapter',
@@ -387,6 +399,7 @@ describe.skipIf(MODE === 'record')('web e2e: conversational reminders', () => {
     })
     await page.addInitScript(() => { localStorage.setItem('dsh.locale', 'en') })
     tripwire = watchConsole(page)
+    await productAccount.guardPage(page, scaffold)
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     await connectFreshWorkspace(page, scaffold.workspaceCwd)
@@ -510,7 +523,11 @@ describe.skipIf(MODE === 'record')('web e2e: conversational reminders', () => {
     expect(atAdapter.requests).toHaveLength(1)
     await expect(scaffold.ctx.sessions.flush(atHandle.agent.session)).resolves.toBe(true)
     await workspace.attachSession(atHandle.agent.id)
+    const sessionRead = page.waitForResponse(response => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/credits/api/session')
     await page.reload({ waitUntil: 'load' })
+    expect(await (await sessionRead).json()).toMatchObject({ ok: true, signedIn: true, liveness: 'verified' })
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => { resolve() }))))
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     const workspaceItem = page.locator('[role="treeitem"]').first()
     await workspaceItem.waitFor({ timeout: 15_000 })
@@ -525,19 +542,29 @@ describe.skipIf(MODE === 'record')('web e2e: conversational reminders', () => {
     const atSession = page.getByRole('treeitem', { name: /Explicit local-time reminder/ })
     await atSession.waitFor({ timeout: 15_000 })
     await atSession.click()
-    const composer = page.locator('[data-composer-input][contenteditable="true"]').last()
+    await page.getByRole('treeitem', { name: /Explicit local-time reminder/, selected: true }).waitFor({ state: 'visible' })
+    const atConversation = page.locator(`[data-conversation-session="${atHandle.agent.id}"]`)
+    await atConversation.waitFor({ state: 'visible' })
+    await atConversation.getByText(AT_READY, { exact: true }).waitFor({ state: 'visible' })
+    await page.getByRole('navigation', { name: 'Session hierarchy' })
+      .getByText('Explicit local-time reminder', { exact: true }).waitFor({ state: 'visible' })
+    const composer = atConversation.locator('[data-composer-input][contenteditable="true"]')
     await composer.fill(AT_USER_PROMPT)
     const settled = scaffold.whenTurnSettled(60_000)
-    await page.getByRole('button', { name: 'Send message', exact: true }).click()
+    await atConversation.getByRole('button', { name: 'Send message', exact: true }).click()
     expect(await settled).toBe(atHandle.agent.id)
     await page.getByText(AT_ACK, { exact: true }).waitFor({ timeout: 15_000 })
     atAssistantReply = await waitForReply(atHandle, AT_REPLY, 20_000)
     await atHandle.agent.whenIdle()
     await expect(scaffold.ctx.sessions.flush(atHandle.agent.session)).resolves.toBe(true)
+    setupCompleted = true
   }, 120_000)
 
   afterAll(async () => {
     const failures: unknown[] = []
+    if (!setupCompleted && page !== undefined && !page.isClosed()) {
+      await saveFailureShot(page, 'web-e2e-schedule-conversational-setup').catch((error: unknown) => failures.push(error))
+    }
     await browser?.close().catch((error: unknown) => failures.push(error))
     await atHandle?.dispose().catch((error: unknown) => failures.push(error))
     await everyHandle?.dispose().catch((error: unknown) => failures.push(error))
@@ -822,8 +849,10 @@ describe.skipIf(MODE === 'record')('web e2e: active Schedule catalog', () => {
     overlayRoot = root
     scaffold = await launchWebScaffold({
       extraInstallAnchors: [join(CATALOG_PLUGIN, 'package.json')],
-      extraOverlayPath: [await writeEveryStepOverlay(root), join(CATALOG_PLUGIN, 'cordis.patch.yml')],
+      extraOverlayPath: [await writeEveryStepOverlay(root), join(CATALOG_PLUGIN, 'cordis.patch.yml'), productAccount.overlayPath],
+      onHostOrigin: productAccount.allowHostOrigin,
     })
+    await productAccount.verifySession(scaffold)
     await seedSession(scaffold, fixture, CATALOG_SESSION_ID, 'standard')
     const records = foldScheduleEvents(fixture.trim().split('\n').slice(1).map(line => JSON.parse(line) as SessionEvent)).active
     const domain = scaffold.ctx.storageDomain.get('schedule')
@@ -849,6 +878,7 @@ describe.skipIf(MODE === 'record')('web e2e: active Schedule catalog', () => {
     await page.clock.setFixedTime(new Date(CATALOG_NOW))
     await page.addInitScript(() => { localStorage.setItem('dsh.locale', 'en') })
     tripwire = watchConsole(page)
+    await productAccount.guardPage(page, scaffold)
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     await page.evaluate(() => { document.body.removeAttribute('data-ds-dark-theme') })

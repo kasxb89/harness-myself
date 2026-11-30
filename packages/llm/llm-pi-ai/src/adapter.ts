@@ -487,10 +487,11 @@ export class PiAiAdapter extends LlmAdapter {
       status: number | undefined
       textReselection: LlmTextReselectionProof | undefined
       modelConfigFailure: LlmError | undefined
+      modelPriceFailure: LlmError | undefined
       transportFailure: LlmError | undefined
     } = {
       balanceRejected: false, requestTimeout: false, status: undefined, textReselection: undefined, modelConfigFailure: undefined,
-      transportFailure: undefined,
+      modelPriceFailure: undefined, transportFailure: undefined,
     }
     let hasOutput = false
     const captureReceipt = (headers: Headers): void => { receipt = gatewayReceipt(model.baseUrl, headers) }
@@ -540,6 +541,8 @@ export class PiAiAdapter extends LlmAdapter {
         if (error instanceof LlmError && ['MODEL_CONFIG_CHANGED', 'MODEL_CONFIG_CONFIRMATION_UNAVAILABLE',
           'MODEL_PREPARATION_CHANGED'].includes(error.code)) {
           gatewayState.modelConfigFailure = error
+        } else if (error instanceof LlmError && error.code === 'MODEL_PRICE_UNAVAILABLE') {
+          gatewayState.modelPriceFailure = error
         } else gatewayState.transportFailure = providerTransportFailure(error)
         throw error
       }
@@ -613,6 +616,9 @@ export class PiAiAdapter extends LlmAdapter {
           if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.modelConfigFailure !== undefined
             && !options.signal?.aborted && !watchdog.signal.aborted) {
             yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure: gatewayState.modelConfigFailure.failure } }, receipt)
+          } else if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.modelPriceFailure !== undefined
+            && !options.signal?.aborted && !watchdog.signal.aborted) {
+            yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure: gatewayState.modelPriceFailure.failure } }, receipt)
           } else if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.textReselection !== undefined
             && !hasOutput && !options.signal?.aborted && !watchdog.signal.aborted) {
             yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure: rejectedWithoutSubmission(gatewayState.textReselection).failure } }, receipt)
@@ -641,6 +647,8 @@ export class PiAiAdapter extends LlmAdapter {
       let failure: LlmError
       if (gatewayState.modelConfigFailure !== undefined && !options.signal?.aborted && !watchdog.signal.aborted) {
         failure = gatewayState.modelConfigFailure
+      } else if (gatewayState.modelPriceFailure !== undefined && !options.signal?.aborted && !watchdog.signal.aborted) {
+        failure = gatewayState.modelPriceFailure
       } else if (gatewayState.textReselection !== undefined && !hasOutput && !options.signal?.aborted && !watchdog.signal.aborted) {
         failure = rejectedWithoutSubmission(gatewayState.textReselection)
       } else if (gatewayState.requestTimeout && !options.signal?.aborted) {

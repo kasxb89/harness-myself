@@ -47,7 +47,7 @@ changes:
 <a id="compatibility"></a>
 ## Compatibility
 
-V4 legacy failures remain valid with the member absent; absence grants no recovery. Older readers ignore optional facts and terminate rather than retry. New readers validate local provenance separately from serverHTTPproof, require no HTTPstatus/requestID, currentaccount/selection/input/capacity and one shared recovery budget. Historical restoration never dispatches. No formatversion or acceptedhistory is changed.
+V4 legacy failures remain valid with the member absent; absence grants no recovery. Older readers ignore optional facts and terminate rather than retry. New readers validate local modelPreparationChange evidence separately from serverHTTPproof, require no HTTPstatus/requestID, currentaccount/selection/input/capacity and one shared recovery budget. Historical restoration never dispatches. No formatversion or acceptedhistory is changed.
 
 <a id="verification"></a>
 ## Verification

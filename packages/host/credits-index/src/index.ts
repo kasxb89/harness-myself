@@ -5746,7 +5746,9 @@ export function apply(ctx: Context, config: Config): void {
         await binding.key()
         exec.signal.throwIfAborted()
         if (!catalog.ok || !visible.ok) {
-          const code = !visible.ok ? visible.code : catalog.code
+          const code = !visible.ok
+            ? visible.httpStatus === undefined ? visible.code : `HTTP_${visible.httpStatus}`
+            : catalog.code
           if (code === 'HTTP_401' || code === 'SESSION_REQUIRED' || code === 'RELAY_MISSING') {
             return { status: 'failed', code: 'IMAGE_MODELS_AUTH_REQUIRED', message: '登录或中转授权已失效，请确认登录后重试；尚未提交生成。' }
           }
