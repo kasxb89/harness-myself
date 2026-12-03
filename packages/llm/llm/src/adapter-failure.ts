@@ -7,6 +7,7 @@
 import { HarnessError } from './error.ts'
 import type { LlmFailure } from './types.ts'
 import { textReselectionSnapshot } from './text-reselection.ts'
+import { textRetrySnapshot } from './text-retry.ts'
 import { modelConfigChangeSnapshot } from './model-config-change.ts'
 import { modelPreparationChangeSnapshot } from './model-preparation-change.ts'
 
@@ -76,6 +77,9 @@ function failureSnapshot(value: unknown): LlmFailure | undefined {
     const proof = textReselectionSnapshot(candidate.textReselection)
     const textReselection = code === 'MODEL_UNAVAILABLE_NOT_SUBMITTED' && (status === 400 || status === 503)
       && proof?.requestId === requestId ? proof : undefined
+    const retry = textRetrySnapshot(candidate.textRetry)
+    const textRetry = code === 'REQUEST_NOT_SUBMITTED' && retry?.requestId === requestId
+      && status === (retry?.reason === 'rate_limited' ? 429 : 503) ? retry : undefined
     const changed = modelConfigChangeSnapshot(candidate.modelConfigChange)
     const modelConfigChange = code === 'MODEL_CONFIG_CHANGED' && status === 400
       && changed?.requestId === requestId ? changed : undefined
@@ -97,6 +101,7 @@ function failureSnapshot(value: unknown): LlmFailure | undefined {
       ...requestId === undefined ? {} : { requestId },
       ...offloadImages === undefined ? {} : { offloadImages },
       ...textReselection === undefined ? {} : { textReselection },
+      ...textRetry === undefined ? {} : { textRetry },
       ...modelConfigChange === undefined ? {} : { modelConfigChange },
       ...modelPreparationChange === undefined ? {} : { modelPreparationChange },
     })

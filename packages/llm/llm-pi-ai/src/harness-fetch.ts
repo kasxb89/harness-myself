@@ -1,6 +1,7 @@
 /** HTTP transport confinement for the product's deployed Harness model API. */
-import { LlmError, ProviderRequestId } from '@deepseek-ai/dsh-llm'
-import type { LlmTextReselectionProof } from '@deepseek-ai/dsh-llm'
+import { randomUUID } from 'node:crypto'
+import { LlmAttemptId, LlmError, ProviderRequestId } from '@deepseek-ai/dsh-llm'
+import type { LlmTextReselectionProof, LlmTextRetryProof } from '@deepseek-ai/dsh-llm'
 import type { HarnessModelConfigRequest } from './harness-account.ts'
 
 /** Prepared route identity required before accepting a chat request's zero-send evidence. */
@@ -56,6 +57,28 @@ async function textReselectionProof(
   return Object.freeze({ schemaVersion: 1, model: request.model, requestId: ProviderRequestId(requestId), origin,
     managedScope: request.managedScope, submissionState: 'not_submitted', upstreamSubmitted: false,
     billingReserved: false, reason: 'model_unavailable' })
+}
+
+/** Accept only a host-owned refusal tied to this fetch's newly generated nonce. */
+async function textRetryProof(
+  response: Response, request: HarnessTextReselectionRequest, origin: string, clientAttemptId: LlmTextRetryProof['clientAttemptId'],
+): Promise<LlmTextRetryProof | undefined> {
+  if ((response.status !== 429 && response.status !== 503)
+    || response.headers.get('X-Yunshu-Text-Result') !== 'rejected-before-dispatch'
+    || response.headers.has('X-New-Api-Task-Id')
+    || !response.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return undefined
+  const requestId = response.headers.get('X-Oneapi-Request-Id')
+  if (requestId === null || !/^[A-Za-z\d_.-]{1,64}$/u.test(requestId)) return undefined
+  const raw = await errorJson(response), proof = raw?.text_retry
+  if (raw === undefined || Object.keys(raw).length !== 2 || !('error' in raw)
+    || proof === null || typeof proof !== 'object' || Array.isArray(proof)) return undefined
+  const value = proof as Record<string, unknown>
+  const reason = response.status === 429 ? 'rate_limited' : 'system_overloaded'
+  if (Object.keys(value).length !== 7 || value.schema_version !== 1 || value.client_attempt_id !== clientAttemptId
+    || value.request_id !== requestId || value.submission_state !== 'not_submitted' || value.upstream_submitted !== false
+    || value.billing_reserved !== false || value.reason !== reason) return undefined
+  return Object.freeze({ schemaVersion: 1, clientAttemptId, model: request.model, requestId: ProviderRequestId(requestId), origin,
+    managedScope: request.managedScope, submissionState: 'not_submitted', upstreamSubmitted: false, billingReserved: false, reason })
 }
 
 /** Only an SDK JSON string with this prepared model can establish request identity. */
@@ -161,6 +184,8 @@ export function harnessFetch(
     // Single-attempt server dispatch does not depend on SDK body representation.
     headers.delete('X-Yunshu-Text-Reselection')
     headers.delete('X-Yunshu-Model-Config-Version')
+    headers.delete('X-Yunshu-Text-Retry')
+    headers.delete('X-Yunshu-Text-Attempt-Id')
     if (chatPost) headers.set('X-Yunshu-Text-Reselection', '1')
     if (authorizedConfig !== undefined) {
       if (!chatPost || url.search !== '' || !matchesRequest(init?.body, {
@@ -180,12 +205,25 @@ export function harnessFetch(
       init?.signal?.throwIfAborted()
       headers.set('X-Yunshu-Model-Config-Version', authorizedConfig.modelConfigVersion)
     }
+    const retryAttempt = canProve && authorizedConfig !== undefined ? LlmAttemptId(randomUUID()) : undefined
+    if (retryAttempt !== undefined) {
+      headers.set('X-Yunshu-Text-Retry', '1')
+      headers.set('X-Yunshu-Text-Attempt-Id', retryAttempt)
+    }
     const response = await globalThis.fetch(input, { ...init, headers, redirect: 'error' })
     const rejectedConfig = authorizedConfig === undefined ? undefined : await modelConfigRejection(response)
     const rejectedPrice = rejectedConfig === undefined && await modelPriceRejected(response)
     const proof = rejectedConfig === undefined && !rejectedPrice && canProve
       ? await textReselectionProof(response, reselection, base.origin) : undefined
+    const retry = rejectedConfig === undefined && !rejectedPrice && retryAttempt !== undefined && canProve
+      ? await textRetryProof(response, reselection, base.origin, retryAttempt) : undefined
     await onResponse?.(response, proof)
+    if (retry !== undefined) {
+      void response.body?.cancel().catch(() => {})
+      throw new LlmError('The request was temporarily refused before dispatch.', 'REQUEST_NOT_SUBMITTED', {
+        status: response.status, requestId: retry.requestId, textRetry: retry,
+      })
+    }
     if (rejectedConfig !== undefined) {
       void response.body?.cancel().catch(() => {})
       throw new LlmError('模型配置已更新，本次请求已在计费前拒绝；需要刷新模型配置后继续。',

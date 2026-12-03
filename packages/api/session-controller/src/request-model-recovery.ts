@@ -1,4 +1,5 @@
-/** One same-turn configuration refresh after separately proved local or gateway zero-effect refusal. */
+/** One same-human-turn recovery after a proved local or gateway zero-effect refusal. */
+import { setTimeout as delay } from 'node:timers/promises'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
 import { LlmError, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
@@ -59,11 +60,13 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
     next: () => Promise<RequestErrorAction>,
   ): Promise<RequestErrorAction> {
     const { agent, turn, step, provider, model, failure, hasOutput, signal } = payload
+    const temporaryRefusal = failure.code === 'REQUEST_NOT_SUBMITTED' && failure.textRetry !== undefined
     const preparationChanged = failure.code === 'MODEL_PREPARATION_CHANGED' && failure.modelPreparationChange !== undefined
     const configurationChanged = preparationChanged || failure.code === 'MODEL_CONFIG_CHANGED' && failure.modelConfigChange !== undefined
-    const proof = preparationChanged ? failure.modelPreparationChange : configurationChanged ? failure.modelConfigChange
-      : failure.code === 'MODEL_UNAVAILABLE_NOT_SUBMITTED'
-        ? failure.textReselection : undefined
+    const proof = temporaryRefusal ? failure.textRetry : preparationChanged ? failure.modelPreparationChange
+      : configurationChanged ? failure.modelConfigChange
+        : failure.code === 'MODEL_UNAVAILABLE_NOT_SUBMITTED'
+          ? failure.textReselection : undefined
     if (proof === undefined) return next()
     const captured = attempts.get(agent)
     const combined = AbortSignal.any([signal, lifetime.signal])
@@ -72,7 +75,8 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
       || proof.model !== model
       || (preparationChanged ? failure.status !== undefined || failure.requestId !== undefined
         : !('requestId' in proof) || proof.requestId !== failure.requestId
-          || (configurationChanged ? failure.status !== 400 : failure.status !== 400 && failure.status !== 503))
+          || (temporaryRefusal ? failure.status !== (failure.textRetry.reason === 'rate_limited' ? 429 : 503)
+            : configurationChanged ? failure.status !== 400 : failure.status !== 400 && failure.status !== 503))
       || proof.origin !== 'https://8.133.202.230' || proof.managedScope !== captured.managedScope
       || captured.owner === undefined || captured.owner === 'signed-out' || captured.owner !== owner()
       || hasApiSessionSubagentOwner(ctx, agent.session, agent)) return
@@ -105,7 +109,13 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
         },
         requireTools: (agent.session.requestHeader()?.tools?.length ?? 0) > 0,
       }
-      const replacement = configurationChanged
+      if (temporaryRefusal) {
+        const policy = payload.retryPolicy
+        if (policy === undefined) return
+        await delay(Math.min(policy.initialDelayMs, policy.maxDelayMs), undefined, { signal: combined })
+        assertCurrent()
+      }
+      const replacement = temporaryRefusal ? current : configurationChanged
         ? await refreshPromptModelConfiguration(ctx, current, agent.session.deriveMessages(), combined, assertCurrent, constraints)
           .then(() => current)
         : await awaitPromptModel(recoverPromptModel(ctx, current, [], agent.session.deriveMessages(), combined, assertCurrent, {
@@ -118,7 +128,7 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
         const latest = selection.current
         if (revision !== selection.revision || latest.provider !== current.provider || latest.model !== current.model
           || latest.reasoningEffort !== current.reasoningEffort) return
-        if (!configurationChanged) agents.selectForNextRequest(agent, replacement)
+        if (!configurationChanged && !temporaryRefusal) agents.selectForNextRequest(agent, replacement)
         guards.set(agent, { ...replacement, turn, owner: capturedOwner, managedScope: proof.managedScope })
         return { kind: 'retry', reassemble: true, signal: lifetime.signal }
       }), combined)

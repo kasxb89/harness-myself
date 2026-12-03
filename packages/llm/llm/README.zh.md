@@ -100,6 +100,8 @@ const configure = (maxTokens: number): ConfigureCall =>
 
 适配器可在 `MODEL_UNAVAILABLE_NOT_SUBMITTED` 失败中携带经过验证的 `textReselection` 证明。只有型号、账号 scope、HTTPS origin、零提交字段及请求 ID 有效、HTTP 状态为 400 或 503，且证明 ID 与失败 ID 一致时，`LlmError` 和失败归一化才会保留分离、冻结的证明。独立的 `modelConfigChange` 回执将 `MODEL_CONFIG_CHANGED` / HTTP 400 绑定到精确预备版本、型号、账号 scope、授权 origin 和一致的请求 ID，并记录未提交上游、未预留费用；origin 可为 HTTPS 或已授权的 HTTP loopback。独立的 `modelPreparationChange` 记录 Host 核实的本地过期准备，发生于全部 HTTP 尝试之前。它要求 `MODEL_PREPARATION_CHANGED`，省略状态和请求 ID，不能代替服务器回执。所有证明均分离并冻结。格式不合法的携带数据不授予恢复权限。适配器仍负责验证证明来源及其与 HTTP 请求的绑定；普通超时、网络失败或服务器错误不能证明请求未提交、未计费。
 
+可选 `textRetry` 证明把限定网关的调度前 HTTP 429/503 拒绝绑定到本次新生成的客户端尝试 nonce 和网关请求 ID。单独的 `REQUEST_NOT_SUBMITTED` 不授予权限；归一化仅保留完整且与状态一致的证明。恢复历史记录不会安排重试，实时 owner 必须独立核对账号、选择、输出和有限恢复额度。
+
 -----
 
 <a id="understand-the-implementation"></a>

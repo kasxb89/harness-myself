@@ -36,6 +36,7 @@ import type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults } from 
 import { HarnessError, INVALID_CREDENTIAL_CODE } from './error.ts'
 import { normalizeLlmFailure } from './adapter-failure.ts'
 import { textReselectionSnapshot } from './text-reselection.ts'
+import { textRetrySnapshot } from './text-retry.ts'
 import { modelConfigChangeSnapshot } from './model-config-change.ts'
 import { modelPreparationChangeSnapshot } from './model-preparation-change.ts'
 import { normalizeApiKey } from './api-key.ts'
@@ -94,6 +95,8 @@ export interface LlmErrorOptions extends ErrorOptions {
   offloadImages?: number
   /** Adapter-validated zero-send proof bound to this failure's request id. */
   textReselection?: LlmFailure['textReselection']
+  /** Adapter-validated nonce-bound refusal before dispatch or billing. */
+  textRetry?: LlmFailure['textRetry']
   /** Adapter-validated pre-billing rejection of the exact prepared model version. */
   modelConfigChange?: LlmFailure['modelConfigChange']
   /** Host-validated stale preparation refused before any HTTP attempt. */
@@ -133,6 +136,12 @@ export class LlmError extends HarnessError {
       || options.status !== 400 && options.status !== 503 || options.requestId !== proof.requestId)) {
       throw new Error('LlmError textReselection requires valid zero-send evidence with matching status, code and requestId')
     }
+    const retry = textRetrySnapshot(options?.textRetry)
+    if (options?.textRetry !== undefined && (retry === undefined || code !== 'REQUEST_NOT_SUBMITTED'
+      || options.requestId !== retry.requestId
+      || options.status !== (retry.reason === 'rate_limited' ? 429 : 503))) {
+      throw new Error('LlmError textRetry requires a matching nonce-bound pre-dispatch refusal')
+    }
     const changed = modelConfigChangeSnapshot(options?.modelConfigChange)
     if (options?.modelConfigChange !== undefined && (changed === undefined || code !== 'MODEL_CONFIG_CHANGED'
       || options.status !== 400 || options.requestId !== changed.requestId)) {
@@ -153,6 +162,7 @@ export class LlmError extends HarnessError {
       ...options?.requestId === undefined ? {} : { requestId: options.requestId },
       ...options?.offloadImages === undefined ? {} : { offloadImages: options.offloadImages },
       ...proof === undefined ? {} : { textReselection: proof },
+      ...retry === undefined ? {} : { textRetry: retry },
       ...changed === undefined ? {} : { modelConfigChange: changed },
       ...preparationChanged === undefined ? {} : { modelPreparationChange: preparationChanged },
     })

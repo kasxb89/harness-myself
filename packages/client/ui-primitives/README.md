@@ -35,6 +35,8 @@ This package is a Web-shell build input. Its static ESM retains third-party impo
 
 Compose feature UI from these atoms whenever the web client needs a standard control or an agent-output renderer. They render through React only and take `--dsw-*` design tokens from the theme, so they fit any plugin without importing the theme or the slot system.
 
+`productFailureKind` maps stable failure codes to localized presentation categories. A proved pre-dispatch `REQUEST_NOT_SUBMITTED` is presented as busy; this presentation helper never authorizes a repeated request.
+
 <a id="component-catalog"></a>
 ### Component catalog
 

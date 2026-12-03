@@ -244,6 +244,8 @@ interface LlmFailure {
   readonly requestId?: ProviderRequestId
   /** Validated zero-send gateway evidence; absent leaves submission and billing effects unconfirmed. */
   readonly textReselection?: LlmTextReselectionProof
+  /** Nonce-bound host refusal; ordinary 429/503 responses confer no retry authority. */
+  readonly textRetry?: LlmTextRetryProof
   /** Validated stale-version rejection; absence never authorizes an automatic repeated request. */
   readonly modelConfigChange?: LlmModelConfigChangeProof
   /** Local zero-I/O preparation refusal; carries neither HTTP status nor provider request ID. */
@@ -255,6 +257,26 @@ interface LlmFailure {
    * selected occurrences in an `image/offload` event and retries the step.
    */
   readonly offloadImages?: number
+}
+```
+
+Optional pre-dispatch retry evidence binds one fresh client HTTP nonce to a confined host refusal. It grants no authority from HTTP status alone; the live Session Controller owns the shared finite recovery budget.
+
+```ts type-equiv
+/** Confined host refusal bound to one HTTP attempt before dispatch or billing reservation. */
+interface LlmTextRetryProof {
+  readonly schemaVersion: 1
+  readonly clientAttemptId: LlmAttemptId
+  readonly model: string
+  readonly requestId: ProviderRequestId
+  /** Actual origin captured from the confined request. */
+  readonly origin: string
+  /** Current account-bound route scope, never response-provided. */
+  readonly managedScope: string
+  readonly submissionState: 'not_submitted'
+  readonly upstreamSubmitted: false
+  readonly billingReserved: false
+  readonly reason: 'rate_limited' | 'system_overloaded'
 }
 ```
 

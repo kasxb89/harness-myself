@@ -1,0 +1,371 @@
+{
+  "api_source_base": "e7596f6e264dc3e2f15c486be6a651272aa7db8e",
+  "cases": [
+    {
+      "auth_calls": 0,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"message\":\"synthetic cpu admission refusal\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"system_cpu_overloaded\"},\"text_retry\":{\"schema_version\":1,\"client_attempt_id\":\"b45cc25c-430c-43ef-bc0c-1047635cd3cd\",\"request_id\":\"202612031008420357810008268d9d6NPIg6SbX\",\"submission_state\":\"not_submitted\",\"upstream_submitted\":false,\"billing_reserved\":false,\"reason\":\"system_overloaded\"}}",
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420357810008268d9d6NPIg6SbX",
+        "X-Yunshu-Text-Result": "rejected-before-dispatch"
+      },
+      "name": "local performance refusal",
+      "proof_expected": true,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 1,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"code\":\"\",\"message\":\"You have reached the total request limit: maximum 1 requests in 1 minutes, including failed attempts. Please check that your requests are correct (request id: 202612031008420362460008268d9d65TlU2ds1)\",\"type\":\"new_api_error\"},\"text_retry\":{\"schema_version\":1,\"client_attempt_id\":\"b45cc25c-430c-43ef-bc0c-1047635cd3cd\",\"request_id\":\"202612031008420362460008268d9d65TlU2ds1\",\"submission_state\":\"not_submitted\",\"upstream_submitted\":false,\"billing_reserved\":false,\"reason\":\"rate_limited\"}}",
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420362460008268d9d65TlU2ds1",
+        "X-Yunshu-Text-Result": "rejected-before-dispatch"
+      },
+      "name": "memory total limit",
+      "proof_expected": true,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 429
+    },
+    {
+      "auth_calls": 1,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"code\":\"\",\"message\":\"You have reached the request limit: maximum 1 requests in 1 minutes (request id: 202612031008420365260008268d9d6zJ5nS2PZ)\",\"type\":\"new_api_error\"},\"text_retry\":{\"schema_version\":1,\"client_attempt_id\":\"b45cc25c-430c-43ef-bc0c-1047635cd3cd\",\"request_id\":\"202612031008420365260008268d9d6zJ5nS2PZ\",\"submission_state\":\"not_submitted\",\"upstream_submitted\":false,\"billing_reserved\":false,\"reason\":\"rate_limited\"}}",
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420365260008268d9d6zJ5nS2PZ",
+        "X-Yunshu-Text-Result": "rejected-before-dispatch"
+      },
+      "name": "memory success limit",
+      "proof_expected": true,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 429
+    },
+    {
+      "auth_calls": 1,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"code\":\"\",\"message\":\"You have reached the total request limit: maximum 1 requests in 1 minutes, including failed attempts. Please check that your requests are correct (request id: 202612031008420384880008268d9d64XQL7Q7I)\",\"type\":\"new_api_error\"},\"text_retry\":{\"schema_version\":1,\"client_attempt_id\":\"b45cc25c-430c-43ef-bc0c-1047635cd3cd\",\"request_id\":\"202612031008420384880008268d9d64XQL7Q7I\",\"submission_state\":\"not_submitted\",\"upstream_submitted\":false,\"billing_reserved\":false,\"reason\":\"rate_limited\"}}",
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420384880008268d9d64XQL7Q7I",
+        "X-Yunshu-Text-Result": "rejected-before-dispatch"
+      },
+      "name": "redis total limit",
+      "proof_expected": true,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 429
+    },
+    {
+      "auth_calls": 1,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"code\":\"\",\"message\":\"You have reached the request limit: maximum 1 requests in 1 minutes (request id: 202612031008420400160008268d9d6Epbd2yC6)\",\"type\":\"new_api_error\"},\"text_retry\":{\"schema_version\":1,\"client_attempt_id\":\"b45cc25c-430c-43ef-bc0c-1047635cd3cd\",\"request_id\":\"202612031008420400160008268d9d6Epbd2yC6\",\"submission_state\":\"not_submitted\",\"upstream_submitted\":false,\"billing_reserved\":false,\"reason\":\"rate_limited\"}}",
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420400160008268d9d6Epbd2yC6",
+        "X-Yunshu-Text-Result": "rejected-before-dispatch"
+      },
+      "name": "redis success limit",
+      "proof_expected": true,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 429
+    },
+    {
+      "auth_calls": 0,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"message\":\"synthetic cpu admission refusal\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"system_cpu_overloaded\"}}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420402740008268d9d6bumXvJnO",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "legacy performance response",
+      "proof_expected": false,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "legacy",
+        "path": "/v1/chat/completions"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 0,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"message\":\"synthetic cpu admission refusal\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"system_cpu_overloaded\"}}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420403650008268d9d6FEkxkNyV",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "unknown opt in",
+      "proof_expected": false,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "2",
+        "path": "/v1/chat/completions"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 0,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"message\":\"synthetic cpu admission refusal\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"system_cpu_overloaded\"}}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420404150008268d9d6PKhbbYzy",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "bad nonce",
+      "proof_expected": false,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "bad-attempt",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 0,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"message\":\"synthetic cpu admission refusal\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"system_cpu_overloaded\"}}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420404580008268d9d6tICqTAO4",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "noncanonical nonce",
+      "proof_expected": false,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "B45CC25C-430C-43EF-BC0C-1047635CD3CD",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 0,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"message\":\"synthetic cpu admission refusal\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"system_cpu_overloaded\"}}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420404960008268d9d6EMCSSwrZ",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "non v4 nonce",
+      "proof_expected": false,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-13ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 0,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"message\":\"synthetic cpu admission refusal\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"system_cpu_overloaded\"}}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420405320008268d9d6CaMJdX7W",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "cancelled request",
+      "proof_expected": false,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 0,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"message\":\"synthetic cpu admission refusal\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"system_cpu_overloaded\"}}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420405690008268d9d6EJzAPG5J",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "responses excluded",
+      "proof_expected": false,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/responses"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 0,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"message\":\"synthetic cpu admission refusal\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"system_cpu_overloaded\"}}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420406050008268d9d6JQyQJ1WG",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "media excluded",
+      "proof_expected": false,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/media-v2/tasks"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 0,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"message\":\"synthetic cpu admission refusal\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"system_cpu_overloaded\"}}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420406430008268d9d6oGuxtwHo",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "chat query excluded",
+      "proof_expected": false,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions?mode=other"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 0,
+      "billing_calls": 0,
+      "body": "{\"error\":{\"message\":\"synthetic cpu admission refusal\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"system_cpu_overloaded\"}}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420406760008268d9d63fOku2ug",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "other method excluded",
+      "proof_expected": false,
+      "provider_calls": 0,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "GET",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 1,
+      "billing_calls": 1,
+      "body": "{\"error\":{\"code\":\"synthetic_provider_unavailable\"}}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420407090008268d9d6HdXpj6pG",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "ordinary downstream 503",
+      "proof_expected": false,
+      "provider_calls": 1,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 503
+    },
+    {
+      "auth_calls": 1,
+      "billing_calls": 1,
+      "body": "{\"ok\":true}",
+      "headers": {
+        "Cache-Control": "",
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Oneapi-Request-Id": "202612031008420407340008268d9d6OAm5XRgk",
+        "X-Yunshu-Text-Result": ""
+      },
+      "name": "allowed request strips reserved headers",
+      "proof_expected": false,
+      "provider_calls": 1,
+      "request": {
+        "client_attempt_id": "b45cc25c-430c-43ef-bc0c-1047635cd3cd",
+        "method": "POST",
+        "opt_in": "1",
+        "path": "/v1/chat/completions"
+      },
+      "status": 200
+    }
+  ],
+  "runtime": "Go httptest normal middleware with synthetic performance checker and memory/miniredis rate limiters; no auth credentials, actual vendor or wallet",
+  "schema_version": 1,
+  "source_sha256": {
+    "../service/text_retry.go": "fe4204282872fb08dbf4e5c0e7b406b7f3b40b57a7f07538cd1f85328655d167",
+    "model-rate-limit.go": "91f9b2e1669fd9e63f0f8176283453b3e555cce2ec8694da7ae4734103e790b6",
+    "performance.go": "5c1b52b33f6636c676de748e43b667f2ae0a3f4e22533247f1ee8c013098b567",
+    "utils.go": "4aa9adc654ad7b25bf6e334056f45297a508cd0ff0a1cd03d5b05c160f0710cf"
+  },
+  "synthetic": true
+}

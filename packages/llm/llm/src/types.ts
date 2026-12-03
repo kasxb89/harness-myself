@@ -6,7 +6,7 @@
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type { MessageId, ToolCallId, ProviderRequestId, ReasoningEffortId } from './brand.ts'
+import type { MessageId, ToolCallId, ProviderRequestId, ReasoningEffortId, LlmAttemptId } from './brand.ts'
 import type { Message, UserMessage } from './message.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -50,6 +50,22 @@ export interface LlmTextReselectionProof {
   readonly upstreamSubmitted: false
   readonly billingReserved: false
   readonly reason: 'model_unavailable'
+}
+
+/** Confined host refusal bound to one HTTP attempt before dispatch or billing reservation. */
+export interface LlmTextRetryProof {
+  readonly schemaVersion: 1
+  readonly clientAttemptId: LlmAttemptId
+  readonly model: string
+  readonly requestId: ProviderRequestId
+  /** Actual origin captured from the confined request. */
+  readonly origin: string
+  /** Current account-bound route scope, never response-provided. */
+  readonly managedScope: string
+  readonly submissionState: 'not_submitted'
+  readonly upstreamSubmitted: false
+  readonly billingReserved: false
+  readonly reason: 'rate_limited' | 'system_overloaded'
 }
 
 /** Confined gateway rejection of the prepared model version before dispatch or billing reservation. */
@@ -98,6 +114,8 @@ export interface LlmFailure {
   readonly requestId?: ProviderRequestId
   /** Validated zero-send gateway evidence; absent leaves submission and billing effects unconfirmed. */
   readonly textReselection?: LlmTextReselectionProof
+  /** Nonce-bound host refusal; ordinary 429/503 responses confer no retry authority. */
+  readonly textRetry?: LlmTextRetryProof
   /** Validated stale-version rejection; absence never authorizes an automatic repeated request. */
   readonly modelConfigChange?: LlmModelConfigChangeProof
   /** Local zero-I/O preparation refusal; carries neither HTTP status nor provider request ID. */

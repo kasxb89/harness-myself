@@ -35,6 +35,8 @@ kind: "package-library"
 
 只要 Web 客户端需要标准控件或 agent 输出渲染器，就用这些原子组件拼装功能 UI。它们只经 React 渲染，并从主题取得 `--dsw-*` 设计 token，因此无需导入主题或 slot 系统即可适配任意插件。
 
+`productFailureKind` 将稳定错误码映射到本地化的展示分类。调度前拒绝的 `REQUEST_NOT_SUBMITTED` 显示为繁忙；该展示函数不授予任何请求重发权限。
+
 <a id="component-catalog"></a>
 ### 组件目录
 

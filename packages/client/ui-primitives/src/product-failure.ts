@@ -90,6 +90,7 @@ export function productFailureKind(code: unknown): ProductFailureKind {
     case 'RATE_LIMIT':
     case 'RATE_LIMITED':
     case 'SERVER_BUSY':
+    case 'REQUEST_NOT_SUBMITTED':
     case 'H3_ACCOUNT_CAPACITY_EXHAUSTED':
     case 'media_account_capacity_exhausted':
     case 'VIDEO_SUBMIT_BUSY': return 'busy'

@@ -100,6 +100,8 @@ Every stream ends in exactly one terminal `finish` chunk: `{ kind: 'error', fail
 
 Adapters can carry validated `textReselection` evidence on a `MODEL_UNAVAILABLE_NOT_SUBMITTED` failure. `LlmError` and failure normalization retain a detached, frozen receipt only when its model, account scope, HTTPS origin, zero-submission fields and request ID are valid, its HTTP status is 400 or 503, and its request ID matches the failure. A separate `modelConfigChange` receipt binds `MODEL_CONFIG_CHANGED` / HTTP 400 to the exact prepared version, model, account scope, authorized origin and matching request ID. It records no upstream submission or billing reservation; the origin can be HTTPS or authorized HTTP loopback. Separate `modelPreparationChange` evidence records a Host-verified stale preparation before any HTTP attempt. It requires `MODEL_PREPARATION_CHANGED`, omits status and request ID, and does not stand in for a server receipt. All evidence is detached and frozen. Malformed carried evidence grants no recovery permission. The adapter still validates the server receipt and its HTTP request binding; an ordinary timeout, network failure or server error does not prove that nothing was submitted or billed.
 
+Optional `textRetry` evidence binds a confined host's pre-dispatch HTTP 429/503 refusal to one fresh client attempt nonce and gateway request ID. `REQUEST_NOT_SUBMITTED` alone grants no permission: normalization preserves only complete, status-matched evidence. Restoration never schedules a retry; the live owner must independently validate its account, selection, output and finite recovery budget.
+
 -----
 
 <a id="understand-the-implementation"></a>

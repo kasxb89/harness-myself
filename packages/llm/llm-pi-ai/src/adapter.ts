@@ -278,6 +278,8 @@ function requestHeaders(headers: Readonly<Record<string, string>> | undefined): 
   const attribution = attributionHeaders()
   const reserved = new Set(Object.keys(attribution).map(name => name.toLowerCase()))
   reserved.add('x-yunshu-model-config-version')
+  reserved.add('x-yunshu-text-retry')
+  reserved.add('x-yunshu-text-attempt-id')
   return {
     ...Object.fromEntries(Object.entries(headers ?? {}).filter(([name]) => !reserved.has(name.toLowerCase()))),
     ...attribution,
@@ -488,10 +490,11 @@ export class PiAiAdapter extends LlmAdapter {
       textReselection: LlmTextReselectionProof | undefined
       modelConfigFailure: LlmError | undefined
       modelPriceFailure: LlmError | undefined
+      textRetryFailure: LlmError | undefined
       transportFailure: LlmError | undefined
     } = {
       balanceRejected: false, requestTimeout: false, status: undefined, textReselection: undefined, modelConfigFailure: undefined,
-      modelPriceFailure: undefined, transportFailure: undefined,
+      modelPriceFailure: undefined, textRetryFailure: undefined, transportFailure: undefined,
     }
     let hasOutput = false
     const captureReceipt = (headers: Headers): void => { receipt = gatewayReceipt(model.baseUrl, headers) }
@@ -541,6 +544,8 @@ export class PiAiAdapter extends LlmAdapter {
         if (error instanceof LlmError && ['MODEL_CONFIG_CHANGED', 'MODEL_CONFIG_CONFIRMATION_UNAVAILABLE',
           'MODEL_PREPARATION_CHANGED'].includes(error.code)) {
           gatewayState.modelConfigFailure = error
+        } else if (error instanceof LlmError && error.code === 'REQUEST_NOT_SUBMITTED') {
+          gatewayState.textRetryFailure = error
         } else if (error instanceof LlmError && error.code === 'MODEL_PRICE_UNAVAILABLE') {
           gatewayState.modelPriceFailure = error
         } else gatewayState.transportFailure = providerTransportFailure(error)
@@ -610,12 +615,15 @@ export class PiAiAdapter extends LlmAdapter {
           }
           const chunk = result.value
           // pi-ai synthesizes all-zero usage even for an HTTP rejection.
-          if (chunk.type === 'usage' && (gatewayState.textReselection !== undefined || gatewayState.modelConfigFailure !== undefined) && !hasOutput
+          if (chunk.type === 'usage' && (gatewayState.textReselection !== undefined || gatewayState.modelConfigFailure !== undefined || gatewayState.textRetryFailure !== undefined) && !hasOutput
             && Object.values(chunk.usage).every(value => value === 0)) continue
           if (chunk.type !== 'finish') hasOutput = true
           if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.modelConfigFailure !== undefined
             && !options.signal?.aborted && !watchdog.signal.aborted) {
             yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure: gatewayState.modelConfigFailure.failure } }, receipt)
+          } else if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.textRetryFailure !== undefined
+            && !hasOutput && !options.signal?.aborted && !watchdog.signal.aborted) {
+            yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure: gatewayState.textRetryFailure.failure } }, receipt)
           } else if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.modelPriceFailure !== undefined
             && !options.signal?.aborted && !watchdog.signal.aborted) {
             yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure: gatewayState.modelPriceFailure.failure } }, receipt)
@@ -647,6 +655,8 @@ export class PiAiAdapter extends LlmAdapter {
       let failure: LlmError
       if (gatewayState.modelConfigFailure !== undefined && !options.signal?.aborted && !watchdog.signal.aborted) {
         failure = gatewayState.modelConfigFailure
+      } else if (gatewayState.textRetryFailure !== undefined && !hasOutput && !options.signal?.aborted && !watchdog.signal.aborted) {
+        failure = gatewayState.textRetryFailure
       } else if (gatewayState.modelPriceFailure !== undefined && !options.signal?.aborted && !watchdog.signal.aborted) {
         failure = gatewayState.modelPriceFailure
       } else if (gatewayState.textReselection !== undefined && !hasOutput && !options.signal?.aborted && !watchdog.signal.aborted) {
