@@ -91,7 +91,7 @@ describe('explicit same-operation price reconfirmation', () => {
     const f = await fixture(), signal = new AbortController().signal
     await f.client.quote(f.account, request, signal); f.lose()
     await expect(f.client.quote(f.account, request, signal, undefined, { reconfirmPrice: true }))
-      .rejects.toThrow('lost explicit price response')
+      .rejects.toMatchObject({ code: 'request_unavailable', status: 0, stage: 'quote' })
     const restarted = new MediaV2Client({ baseUrl: 'https://synthetic.invalid', directory: f.directory, timeoutMs: 1000, creditsPerYuan: 900 })
     const recovered = await restarted.quote(f.account, request, signal)
     expect(recovered.quote).toMatchObject({ quote_id: 'quote-price-2', credits_per_yuan: 1250, retail_cny: '1.37' })
@@ -170,10 +170,12 @@ describe('free-quote price policy rejections', () => {
   })
   it.each([{ status: 400, code: 'price_policy_unavailable', observed: 'price_policy_unavailable' },
     { status: 503, code: 'price_policy_unavailable', observed: 'price_policy_unavailable' },
-    { status: 503, code: 'model_price_unavailable', observed: 'operation_unknown' }])(
+    { status: 503, code: 'model_price_unavailable', observed: 'model_price_unavailable' },
+    { status: 503, code: 'unknown_upstream_error', observed: 'service_unavailable' }])(
     'keeps HTTP$status $code unconfirmed and recovers only the original operation', async ({ status, code, observed }) => {
       const f = await fixture(status, 'quote', code), signal = new AbortController().signal
-      await expect(f.client.quote(f.account, request, signal)).rejects.toMatchObject({ code: observed, status })
+      await expect(f.client.quote(f.account, request, signal)).rejects.toMatchObject({ code: observed, status,
+        ...code === 'model_price_unavailable' ? { message: '当前型号价格暂不可用，请联系管理员；请保留原编号，不要重复生成。' } : {} })
       const retained = await f.client.record(f.account, id)
       expect(retained).toMatchObject({ state: 'quoting', request })
       expect(retained.quote_failure).toBeUndefined(); expect(retained.quote).toBeUndefined(); expect(retained.task).toBeUndefined()
@@ -232,7 +234,7 @@ describe('V2 original-operation generation', () => {
       calls.push({ path, method: init.method ?? 'GET', body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined })
       throw new Error('synthetic lost response after acceptance')
     })
-    await expect(client.submit(account, id, new AbortController().signal)).rejects.toThrow('synthetic lost response')
+    await expect(client.submit(account, id, new AbortController().signal)).rejects.toMatchObject({ code: 'request_unavailable', status: 0, stage: 'submit' })
     expect((await client.records(account))[0]?.state).toBe('unknown')
     const recovered = await client.submit(account, id, new AbortController().signal)
     expect(recovered.task?.id).toBe('task-first')
@@ -242,7 +244,7 @@ describe('V2 original-operation generation', () => {
   it('recovers a lost quote with its original full receipt using GET only', async () => {
     const { client, account, send, calls } = await setup()
     send.mockImplementationOnce(async (path, init) => { calls.push({ path, method: init.method ?? 'GET', body: undefined }); throw new Error('lost quote') })
-    await expect(client.quote(account, request, new AbortController().signal)).rejects.toThrow('lost quote')
+    await expect(client.quote(account, request, new AbortController().signal)).rejects.toMatchObject({ code: 'request_unavailable', status: 0, stage: 'quote' })
     send.mockImplementationOnce(async (path, init) => {
       calls.push({ path, method: init.method ?? 'GET', body: undefined })
       return new Response(JSON.stringify({ success: true, data: { client_operation_id: id, state: 'quoted', quote_id: quote.quote_id,
@@ -268,7 +270,7 @@ describe('V2 original-operation generation', () => {
     const { client, account, send, calls } = await setup()
     await client.quote(account, request, new AbortController().signal)
     send.mockRejectedValueOnce(new Error('lost'))
-    await expect(client.submit(account, id, new AbortController().signal)).rejects.toThrow('lost')
+    await expect(client.submit(account, id, new AbortController().signal)).rejects.toMatchObject({ code: 'request_unavailable', status: 0, stage: 'submit' })
     send.mockResolvedValueOnce(new Response(JSON.stringify({ success: false, error: { code: 'operation_unknown', message: '未知' } }), { status: 404 }))
     await expect(client.submit(account, id, new AbortController().signal)).rejects.toMatchObject({ code: 'operation_unknown' })
     expect((await client.records(account))[0]?.state).toBe('unknown')
@@ -465,7 +467,7 @@ it('returns a retained accepted old-version quote when explicit configuration re
 it('recovers a lost replacement quotation by original GET without repeating its quote or changing its request', async () => {
   const fixture = await configurationFixture(), signal = new AbortController().signal
   await fixture.client.quote(fixture.account, request, signal); fixture.lose()
-  await expect(fixture.client.quote(fixture.account, { ...request, model_version: 'version-2' }, signal)).rejects.toThrow('lost replacement quote')
+  await expect(fixture.client.quote(fixture.account, { ...request, model_version: 'version-2' }, signal)).rejects.toMatchObject({ code: 'request_unavailable', status: 0, stage: 'quote' })
   expect((await fixture.client.records(fixture.account))[0]?.state).toBe('quoting')
   const result = await fixture.client.query(fixture.account, id, signal)
   expect(result.quote?.quote_id).toBe('quote-2'); expect(result.request).toEqual(request)
@@ -504,7 +506,7 @@ it('rejects changed semantic content, ordered materials and semantic digest duri
 it('records the retained original accepted snapshot after a lost configuration-refresh race response', async () => {
   const fixture = await configurationFixture(), signal = new AbortController().signal
   await fixture.client.quote(fixture.account, request, signal); fixture.setRace(); fixture.lose()
-  await expect(fixture.client.quote(fixture.account, { ...request, model_version: 'version-2' }, signal)).rejects.toThrow('lost original acceptance race')
+  await expect(fixture.client.quote(fixture.account, { ...request, model_version: 'version-2' }, signal)).rejects.toMatchObject({ code: 'request_unavailable', status: 0, stage: 'quote' })
   const recovered = await fixture.client.query(fixture.account, id, signal)
   expect(recovered.task?.id).toBe(task.id); expect(recovered.quote?.quote_id).toBe('quote-1')
   expect(recovered.configuration_requotes![0]?.result_quote?.quote_id).toBe('quote-1')
@@ -879,7 +881,7 @@ describe('local native creation-plan origin', () => {
   it('recovers a lost original quote and origin through GET only, including after a restart', async () => {
     const f = await setup(), signal = new AbortController().signal
     f.send.mockImplementationOnce(async () => { throw new Error('lost original free quote') })
-    await expect(f.client.quote(f.account, request, signal, origin)).rejects.toThrow('lost original free quote')
+    await expect(f.client.quote(f.account, request, signal, origin)).rejects.toMatchObject({ code: 'request_unavailable', status: 0, stage: 'quote' })
     expect((await f.client.records(f.account))[0]?.origin).toEqual(origin)
     const restarted = new MediaV2Client({ baseUrl: 'http://127.0.0.1:1/harness', directory: f.directory, timeoutMs: 1000, creditsPerYuan: 1000 })
     const recovered = await restarted.quote(f.account, request, signal, origin)

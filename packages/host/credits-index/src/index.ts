@@ -51,6 +51,7 @@ import type { MediaModelConfigBinding } from './media-model-config-result.ts'
 import { readModelConfigRevision, ModelConfigVersionError, modelConfigVersionHeaders, type ModelConfigRevision, type ModelConfigVersion } from './model-config-version.ts'
 import { assertModelCatalogConsistent, modelCatalogVersions, ModelCatalogChangedError } from './model-catalog-consistency.ts'
 import { modelCatalogHttpError, modelCatalogReadError } from './model-catalog-failure.ts'
+import { canListLegacyVideoModels, videoCatalogFailure, type VideoCatalogFailure } from './video-catalog-failure.ts'
 import { PRODUCT_MODEL_LIMITS_HEADERS, ProductModelCapabilitiesError, mergeProductModelLimits, productModelLimitsScope, readProductModelLimits, type ProductModelLimits } from './model-limits.ts'
 import { registerProductTextModelPolicy } from './text-model-policy.ts'
 import { orderProductModels, preferredProductModel, productModelDisplaySignature,
@@ -1258,11 +1259,15 @@ export function apply(ctx: Context, config: Config): void {
         projectParallelism, imageCeilings, imageServerRecovery, imageServerUpdateRequired,
         ...preferencePrices === undefined ? {} : { preferencePrices } }
     } catch (error) {
+      const http = error instanceof MediaCatalogReadError ? /^HTTP_(\d{3})$/u.exec(error.code) : null
+      const failure = http !== null ? modelCatalogHttpError(Number(http[1]))
+        : error instanceof MediaCatalogReadError || error instanceof ModelConfigVersionError
+          ? new LlmError('模型目录数据未通过校验，原选择已保留。', 'MODEL_CATALOG_INVALID')
+          : modelCatalogReadError(error, signal)
       return {
         ok: false,
-        code: error instanceof MediaCatalogReadError || error instanceof ModelConfigVersionError ? error.code
-          : signal?.aborted === true ? 'ABORTED' : 'TRANSPORT',
-        message: '暂时无法读取模型目录，请检查连接后重试；尚未提交生成。',
+        code: failure.code,
+        message: failure.message,
         group,
         models: [],
       }
@@ -6105,7 +6110,7 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.tools.register(defineTool({
     name: 'list_video_models',
-    description: 'Read the signed-in account’s current video models and exact generation parameters without submitting or charging for generation. Call when planning explicit model controls or paid clip lengths. A simple single-clip request can directly call generate_video_project without total_duration_seconds: the Host resolves actual model defaults in the same call. Use exact ids, durations by resolution, size strings, reference limits and audio_output; do not infer audio from a missing switch or use display names as ids. Read default_model_id, default_source and selected_parameters before planning. selected_parameters.seconds is a default single-clip length, not the largest clip this model supports. For a requested final duration, use every supported duration within the selected resolution, ratio, quality and mode, minimizing clip count before excess generated seconds; never split one supported 15-second work into three five-second clips just because the saved default is five. Preserve that selected model unless the human chooses another one; a tool model argument alone cannot override a saved choice. If default_error_code reports an incomplete specification, use the returned selected model and its own specifications, not another model’s duration or resolution menu. Distinct ids such as MiniMax-H3 and ycapi-minimax-h3 are different channels, not interchangeable aliases. Before asking about a video model or static parameters, read this listing. Saved selected_parameters already answer those choices; a single supported value needs no question. Offer only unresolved choices from the selected model’s compatible complete specifications, never a generic ratio menu. This catalog does not report live upstream capacity. For queued work use the background generate_video_project workflow, including one clip.' + NATIVE_MEDIA_GUIDANCE,
+    description: 'Read the signed-in account’s current video models and exact generation parameters without submitting or charging for generation. Call when planning explicit model controls or paid clip lengths. A simple single-clip request can directly call generate_video_project without total_duration_seconds: the Host resolves actual model defaults in the same call. Use exact ids, durations by resolution, size strings, reference limits and audio_output; do not infer audio from a missing switch or use display names as ids. Read default_model_id, default_source and selected_parameters before planning. selected_parameters.seconds is a default single-clip length, not the largest clip this model supports. For a requested final duration, use every supported duration within the selected resolution, ratio, quality and mode, minimizing clip count before excess generated seconds; never split one supported 15-second work into three five-second clips just because the saved default is five. Preserve that selected model unless the human chooses another one; a tool model argument alone cannot override a saved choice. If default_error_code reports an incomplete specification, use the returned selected model and its own specifications, not another model’s duration or resolution menu. Distinct ids such as MiniMax-H3 and ycapi-minimax-h3 are different channels, not interchangeable aliases. Before asking about a video model or static parameters, read this listing. Saved selected_parameters already answer those choices; a single supported value needs no question. Offer only unresolved choices from the selected model’s compatible complete specifications, never a generic ratio menu. This catalog does not report live upstream capacity. A partial catalog retains separately verified models while its catalog_error identifies a failed native directory read; omitted native entries are unconfirmed, not proof of supplier unavailability. Preserve the selected default and parameters; a partial listing never approves another model or generation. For queued work use the background generate_video_project workflow, including one clip.' + NATIVE_MEDIA_GUIDANCE,
     parameters: {},
     output: { schema: { type: 'object', properties: {
       native_media_catalog: { type: 'string' },
@@ -6113,6 +6118,10 @@ export function apply(ctx: Context, config: Config): void {
       default_model_id: { type: 'string' }, default_configured: { type: 'boolean' },
       default_available: { type: 'boolean' }, default_error_code: { type: 'string' }, default_error_message: { type: 'string' },
       default_source: { type: 'string' }, selected_parameters: { type: 'object', additionalProperties: true },
+      catalog_status: { type: 'string', enum: ['partial'] },
+      catalog_error: { type: 'object', properties: { source: { type: 'string', const: 'native', required: true },
+        code: { type: 'string', required: true }, message: { type: 'string', required: true } }, additionalProperties: false },
+      unverified_model_ids: { type: 'array', items: { type: 'string' } },
       models: { type: 'array', items: { type: 'object', additionalProperties: true } },
     }, additionalProperties: false }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     presentCall: () => ({ card: 'generic', title: '读取视频模型与参数', kind: 'read' }),
@@ -6123,11 +6132,27 @@ export function apply(ctx: Context, config: Config): void {
         const { catalog, visible } = await readConsistentMediaCatalogPair(session ?? undefined, exec.signal)
         await binding.key()
         exec.signal.throwIfAborted()
-        if (!catalog.ok || !visible.ok) return { status: 'failed', code: 'VIDEO_MODELS_UNAVAILABLE', message: '暂时无法读取当前账号的视频模型，请稍后重试；尚未提交生成。' }
+        if (!catalog.ok || !visible.ok) {
+          const failure = !catalog.ok ? catalog : visible
+          return { status: 'failed', ...videoCatalogFailure(new CreativeError(failure.code ?? 'MODEL_CATALOG_UNAVAILABLE',
+            409, failure.message ?? '暂时无法核对视频目录，原选择已保留。'), exec.signal) }
+        }
         const allowed = new Set(visible.video)
         const candidates = catalog.models.filter(model => model.kind === 'video' && (allowed.has(model.id) || model.execution === 'media-v2'))
-        const effective = (session?.token === undefined ? candidates
-          : await nativePreferenceModels(session, candidates, exec.signal, undefined, allowed)).filter(model => model.kind === 'video')
+        let effective = candidates
+        let nativeFailure: VideoCatalogFailure | undefined
+        if (session?.token !== undefined) {
+          try { effective = (await nativePreferenceModels(session, candidates, exec.signal, undefined, allowed))
+            .filter(model => model.kind === 'video') }
+          catch (error) {
+            await binding.key()
+            exec.signal.throwIfAborted()
+            nativeFailure = videoCatalogFailure(error, exec.signal)
+            if (!canListLegacyVideoModels(nativeFailure)) return { status: 'failed', ...nativeFailure }
+            effective = candidates.filter(model => model.execution !== 'media-v2')
+            if (effective.length === 0) return { status: 'failed', ...nativeFailure }
+          }
+        }
         const models = effective.map((model) => {
           if (model.execution === 'media-v2' && model.native !== undefined) return {
             id: model.id, display_name: model.displayName, execution: model.execution,
@@ -6152,17 +6177,25 @@ export function apply(ctx: Context, config: Config): void {
             ...model.execution === 'media-v2' || params.specifications === undefined ? {}
               : { specifications: params.specifications.map(value => ({ ...value })) } }
         })
-        const defaultMetadata = await listedMediaDefault(exec, 'video',
+        const unverifiedModelIds = candidates.filter(model => model.execution === 'media-v2').map(model => model.id)
+        let defaultMetadata = await listedMediaDefault(exec, 'video',
           effective,
           binding.identity.accountId, exec.signal)
+        if (nativeFailure !== undefined && defaultMetadata.default_model_id !== undefined
+          && unverifiedModelIds.includes(defaultMetadata.default_model_id)) {
+          defaultMetadata = { ...defaultMetadata, default_available: false,
+            default_error_code: nativeFailure.code, default_error_message: nativeFailure.message }
+        }
         await binding.key()
         exec.signal.throwIfAborted()
-        return { native_media_catalog: 'list_media_models_v2', status: 'listed', ...defaultMetadata, models, message: '按当前参数规划生成片段；一个片段可含多个镜头切换。无独立音频开关不代表成片必定无声，未声明的音频能力不能保证对白。' }
+        return { native_media_catalog: 'list_media_models_v2', status: 'listed', ...defaultMetadata, models,
+          ...nativeFailure === undefined ? {} : { catalog_status: 'partial' as const, catalog_error: { source: 'native' as const, ...nativeFailure },
+            unverified_model_ids: unverifiedModelIds },
+          message: nativeFailure === undefined
+            ? '按当前参数规划生成片段；一个片段可含多个镜头切换。无独立音频开关不代表成片必定无声，未声明的音频能力不能保证对白。'
+            : '当前只列出已核对的视频型号，原生目录尚未确认；请重新读取目录后继续原型号，原选择和素材已保留，不要据此自动更换模型。' }
       } catch (error) {
-        if (error instanceof CreativeError && error.code === 'MODEL_CONFIG_CHANGED' && !exec.signal.aborted) {
-          return { status: 'failed', code: error.code, message: error.message }
-        }
-        return { status: 'failed', code: 'VIDEO_MODELS_UNAVAILABLE', message: '暂时无法读取视频模型，请确认登录后重试；尚未提交生成。' }
+        return { status: 'failed', ...videoCatalogFailure(error, exec.signal) }
       }
     },
   }))

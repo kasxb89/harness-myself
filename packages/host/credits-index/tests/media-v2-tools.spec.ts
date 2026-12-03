@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -18,6 +18,7 @@ import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
 import { MediaV2Client, MediaV2Error } from '../src/media-v2-client.ts'
 import { mediaV2Object } from '../src/media-v2-protocol.ts'
 import { registerMediaV2Tools } from '../src/media-v2-tools.ts'
+import { CreativeError } from '../src/creative-store.ts'
 import { registerVideoGenerationIntent } from '../src/video-generation-intent.ts'
 import { mediaRequestSelectionProjection } from '../src/media-request-selection.ts'
 import type { MediaRequestSelection } from '../src/media-preferences-types.ts'
@@ -248,6 +249,69 @@ async function planToolFixture() {
     } }
 }
 
+it.each(['network', 'timeout', 'auth', 'protocol'] as const)('classifies native media failures without replaying the original operation: %s', async (kind) => {
+  const f = await planToolFixture(), id = 'c1092a16-2d0b-48cc-a1e9-f9fc2c442457'
+  const observed: { path: string; method: string }[] = []
+  const original = f.account.fetch
+  const fetch = vi.spyOn(f.account, 'fetch').mockImplementation(async (path, init) => {
+    observed.push({ path, method: init.method ?? 'GET' })
+    if (path.endsWith('/quotes')) {
+      if (kind === 'network') throw Object.assign(new TypeError('sensitive-internal-detail'), { cause: { code: 'ECONNRESET' } })
+      if (kind === 'timeout') throw new DOMException('sensitive-internal-detail', 'TimeoutError')
+      if (kind === 'auth') throw new CreativeError('AUTH_REQUIRED', 401, 'sensitive-internal-detail')
+      return Response.json({ success: true, data: { malformed_quote: 'sensitive-internal-detail' } })
+    }
+    if (path.includes('/operations/')) return Response.json({ success: false,
+      error: { code: 'operation_unknown', message: '原操作尚未确认，请保留原编号。' } }, { status: 404 })
+    return await original(path, init)
+  })
+  try {
+    const failed = await f.call('quote_media_operation', { ...f.input, client_operation_id: id })
+    const expected = { network: 'network_unavailable', timeout: 'request_timeout', auth: 'auth_required', protocol: 'response_invalid' }[kind]
+    expect(failed).toMatchObject({ status: 'unconfirmed', code: expected, stage: 'quote', client_operation_id: id })
+    expect(JSON.stringify(failed)).not.toContain('sensitive-internal-detail')
+    const record = await f.client.record(f.account, id)
+    expect(record.state).toBe('quoting')
+    expect(record.request).toEqual({ client_operation_id: id, ...f.input })
+    expect(record.task).toBeUndefined()
+    const recovered = await f.call('query_media_operation', { client_operation_id: id })
+    expect(recovered).toMatchObject({ status: 'unconfirmed', code: 'operation_unknown', client_operation_id: id })
+    expect(await f.client.record(f.account, id)).toEqual(record)
+    expect(observed.filter(call => call.path.endsWith('/quotes'))).toHaveLength(1)
+    expect(observed.filter(call => call.path.endsWith('/tasks'))).toHaveLength(0)
+    expect(observed.filter(call => call.path.includes('/operations/'))).toHaveLength(1)
+  } finally { fetch.mockRestore() }
+})
+
+it.each(['invalid-json', 'unreadable-record'] as const)('classifies native media receipt failures without exposing local paths: %s', async (kind) => {
+  const f = await planToolFixture(), id = '4bb4ee56-8b7b-4851-969c-87b223466e66'
+  const directory = join(f.directory, createHash('sha256').update('http://synthetic.invalid\n' + f.account.owner).digest('hex'))
+  if (kind === 'invalid-json') {
+    await f.call('quote_media_operation', { ...f.input, client_operation_id: id })
+    await writeFile(join(directory, id + '.json'), '{"sensitive-internal-detail":')
+  } else await mkdir(join(directory, id + '.json'), { recursive: true })
+  const before = f.calls.length
+  const result = await f.call('query_media_operation', { client_operation_id: id })
+  expect(result).toMatchObject({ status: 'unconfirmed', code: kind === 'invalid-json' ? 'receipt_invalid' : 'receipt_storage_unavailable',
+    stage: 'receipt', client_operation_id: id })
+  expect(JSON.stringify(result)).not.toContain(f.directory)
+  expect(JSON.stringify(result)).not.toContain('sensitive-internal-detail')
+  expect(f.calls).toHaveLength(before)
+  if (kind === 'invalid-json') expect(await readFile(join(directory, id + '.json'), 'utf8')).toBe('{"sensitive-internal-detail":')
+  else {
+    expect((await stat(join(directory, id + '.json'))).isDirectory()).toBe(true)
+    expect(await readdir(join(directory, id + '.json'))).toEqual([])
+  }
+})
+
+it('keeps an invalid local operation identifier distinct from an observed service response', async () => {
+  const f = await planToolFixture()
+  const result = await f.call('query_media_operation', { client_operation_id: 'not-an-operation' })
+  expect(result).toMatchObject({ status: 'unconfirmed', code: 'response_invalid', stage: 'query',
+    message: '媒体参数或回执格式无法核对，请保留原编号并查询，不要重复生成。' })
+  expect(f.calls).toEqual([])
+})
+
 it.each([1, 999])('carries selection constraints through exact tool details without schema rewriting: v%s', async (version) => {
   const f = await planToolFixture()
   const selection = version === 1 ? { schema_version: version,
@@ -414,7 +478,7 @@ it('recovers accepted and unknown original outputs after a plan target is remove
     const id = String(original.client_operation_id)
     if (state === 'unknown') {
       f.loseNextSubmit()
-      await expect(f.client.submit(f.account, id, new AbortController().signal)).rejects.toThrow('Lost reply')
+      await expect(f.client.submit(f.account, id, new AbortController().signal)).rejects.toMatchObject({ code: 'request_unavailable', status: 0, stage: 'submit' })
     } else await f.client.submit(f.account, id, new AbortController().signal)
     expect((await f.client.record(f.account, id)).state).toBe(state)
     f.denyPlan()

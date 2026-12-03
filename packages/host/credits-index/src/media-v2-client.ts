@@ -6,10 +6,12 @@ import { isDeepStrictEqual } from 'node:util'
 import { writePrivateState } from './private-state-file.ts'
 import { mediaFilename } from './media-filename.ts'
 import { readMediaBytes } from './media-transfer.ts'
+import { modelCatalogReadError } from './model-catalog-failure.ts'
 import type { CapturedMediaOutput } from './media-output.ts'
 import { mediaV2Id, mediaV2Object, mediaV2UUID, mediaV2TaskComplete, parseMediaV2Asset, parseMediaV2Batch, parseMediaV2TaskBatch,
   parseMediaV2Catalog, parseMediaV2Operation,
   parseMediaV2Quote, parseMediaV2Request, parseMediaV2Task,
+  MediaV2ProtocolError,
   type MediaV2Asset, type MediaV2Catalog, type MediaV2Operation, type MediaV2Quote, type MediaV2Request, type MediaV2Task } from './media-v2-protocol.ts'
 
 /** Captured account identity and a credential-owning fetch; credentials never enter this module's records. */
@@ -59,13 +61,66 @@ export interface MediaV2Record {
   updated_at: number
   saved?: { key: string; path: string; sha256: string; bytes: number }[]
 }
-/** Safe runtime failure with a stable code and observed HTTP status. */
+/** Media step owning a visible failure; this does not establish submission or billing effects. */
+export type MediaV2FailureStage = 'catalog' | 'upload' | 'quote' | 'submit' | 'query' | 'receipt' | 'save' | 'operation'
+/** Safe runtime failure. New local failures use status 0 when no upstream HTTP status was observed. */
 export class MediaV2Error extends Error {
-  constructor(readonly code: string, message: string, readonly status = 409) { super(message); this.name = 'MediaV2Error' }
+  constructor(readonly code: string, message: string, readonly status = 409, readonly stage?: MediaV2FailureStage) { super(message); this.name = 'MediaV2Error' }
+}
+const FAILURE_MESSAGES = {
+  network_unavailable: '媒体请求连接中断，请保留原编号并查询原操作，不要重复生成。',
+  network_dns: '媒体服务地址暂时无法解析，请保留原编号并稍后查询原操作。',
+  network_tls: '媒体服务安全连接验证失败，请保留原编号并检查连接，不要重复生成。',
+  request_timeout: '媒体请求等待超时，结果尚未核对，请保留原编号并查询，不要重复生成。',
+  operation_cancelled: '本次媒体等待已停止，原操作状态尚未核对，请保留原编号。',
+  request_unavailable: '媒体请求暂时无法完成，请保留原编号并查询原操作，不要重复生成。',
+  response_invalid: '媒体参数或回执格式无法核对，请保留原编号并查询，不要重复生成。',
+  receipt_invalid: '本机媒体回执内容无法核对，请保留原编号和原记录，不要补建或重复生成。',
+  receipt_storage_unavailable: '本机媒体回执暂时无法读写，请保留原编号并检查保存位置，不要重复生成。',
+  auth_required: '媒体操作的登录状态尚未确认，请核对原账号后查询原编号，不要重复生成。',
+  access_denied: '当前账号没有此媒体接口的访问权限，请保留原编号并核对账号权限。',
+  account_changed: '登录账号已变化，请切回原账号查询原编号，不要在新账号重复生成。',
+  rate_limited: '媒体接口当前请求过多，请保留原编号并稍后查询，不要重复生成。',
+  service_unavailable: '媒体服务请求未完成，请保留原编号并稍后查询，不要重复生成。',
+} as const
+type FailureCode = keyof typeof FAILURE_MESSAGES
+/**
+ * Project fixed media diagnostics without granting retries or disclosing exception details.
+ * @param error - Failure observed by the owning media step.
+ * @param stage - Owning step when a typed failure has not already retained one.
+ * @param signal - Existing invocation cancellation and deadline.
+ * @returns Safe typed failure; unknown submission effects remain unknown.
+ */
+export function mediaV2Failure(error: unknown, stage: MediaV2FailureStage = 'operation', signal?: AbortSignal): MediaV2Error {
+  if (error instanceof MediaV2Error) return error.stage === undefined
+    ? new MediaV2Error(error.code, error.message, error.status, stage) : error
+  if (error instanceof MediaV2ProtocolError || error instanceof SyntaxError) {
+    return new MediaV2Error('response_invalid', FAILURE_MESSAGES.response_invalid, 0, stage)
+  }
+  const observedCode: unknown = error !== null && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined
+  if (typeof observedCode === 'string' && ['AUTH_REQUIRED', 'UNAUTHORIZED', 'SESSION_REQUIRED', 'VIDEO_ACCOUNT_REQUIRED'].includes(observedCode)) {
+    return new MediaV2Error('auth_required', FAILURE_MESSAGES.auth_required, 0, stage)
+  }
+  if (typeof observedCode === 'string' && ['ACCOUNT_CHANGED', 'CREATIVE_ACCOUNT_CHANGED', 'IMAGE_ACCOUNT_CHANGED'].includes(observedCode)) {
+    return new MediaV2Error('account_changed', FAILURE_MESSAGES.account_changed, 0, stage)
+  }
+  // Share structured transport classification; directory-specific prose never leaves this media report.
+  const diagnostic = modelCatalogReadError(error, signal)
+  const codes: Readonly<Record<string, FailureCode>> = { NETWORK_DNS: 'network_dns', NETWORK_TLS: 'network_tls',
+    TIMEOUT: 'request_timeout', HTTP_REQUEST_TIMEOUT: 'request_timeout', TRANSPORT: 'network_unavailable',
+    ABORTED: 'operation_cancelled', AUTH: 'auth_required', RATE_LIMIT: 'rate_limited', SERVER: 'service_unavailable',
+    MODEL_CATALOG_INVALID: 'response_invalid', MODEL_CATALOG_UNAVAILABLE: 'request_unavailable' }
+  const code = codes[diagnostic.code] ?? 'request_unavailable'
+  return new MediaV2Error(code, FAILURE_MESSAGES[code], 0, stage)
+}
+function mediaV2HttpFailure(status: number, stage: MediaV2FailureStage): MediaV2Error | undefined {
+  const code = status === 401 ? 'auth_required' : status === 403 ? 'access_denied' : status === 429 ? 'rate_limited'
+    : status === 408 || status === 504 ? 'request_timeout' : status >= 500 && status <= 599 ? 'service_unavailable' : undefined
+  return code === undefined ? undefined : new MediaV2Error(code, FAILURE_MESSAGES[code], status, stage)
 }
 const REMOTE_CODES = new Set(['invalid_request', 'model_not_available', 'model_version_changed', 'invalid_parameters',
   'reference_required', 'reference_limit_exceeded', 'asset_not_ready', 'asset_not_found', 'asset_binding_mismatch',
-  'quote_expired', 'quote_changed', 'operation_conflict', 'operation_unknown', 'insufficient_quota', 'media_capacity_full', 'media_batch_client_unsupported', 'upstream_unavailable', 'price_policy_unavailable'])
+  'quote_expired', 'quote_changed', 'operation_conflict', 'operation_unknown', 'insufficient_quota', 'media_capacity_full', 'media_batch_client_unsupported', 'upstream_unavailable', 'price_policy_unavailable', 'model_price_unavailable'])
 function planOrigin(value: unknown): MediaV2PlanOrigin {
   const row = mediaV2Object(value)
   const identifier = (value: unknown): value is string => typeof value === 'string' && value.length > 0
@@ -113,6 +168,16 @@ export class MediaV2Client {
     return join(this.options.directory, createHash('sha256').update(`${this.options.baseUrl}\n${owner}`).digest('hex'), `${mediaV2UUID(id)}.json`)
   }
   private async read(account: Pick<MediaV2Account, 'owner'>, id: string): Promise<MediaV2Record | undefined> {
+    mediaV2UUID(id)
+    try { return await this.readRecord(account, id) }
+    catch (error) {
+      if (error instanceof MediaV2Error && error.code !== 'operation_unknown') throw error
+      const code = error instanceof SyntaxError || error instanceof MediaV2ProtocolError || error instanceof MediaV2Error
+        ? 'receipt_invalid' : 'receipt_storage_unavailable'
+      throw new MediaV2Error(code, FAILURE_MESSAGES[code], 0, 'receipt')
+    }
+  }
+  private async readRecord(account: Pick<MediaV2Account, 'owner'>, id: string): Promise<MediaV2Record | undefined> {
     let raw: unknown
     try { raw = JSON.parse(await readFile(this.path(account.owner, id), 'utf8')) }
     catch (error) { if (error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return undefined; throw error }
@@ -155,8 +220,12 @@ export class MediaV2Client {
     return result
   }
   private async save(record: MediaV2Record): Promise<void> {
-    await mkdir(dirname(this.path(record.owner, record.request.client_operation_id)), { recursive: true, mode: 0o700 })
-    await writePrivateState(this.path(record.owner, record.request.client_operation_id), JSON.stringify(record) + '\n')
+    try {
+      await mkdir(dirname(this.path(record.owner, record.request.client_operation_id)), { recursive: true, mode: 0o700 })
+      await writePrivateState(this.path(record.owner, record.request.client_operation_id), JSON.stringify(record) + '\n')
+    } catch (_storageFailure: unknown) {
+      throw new MediaV2Error('receipt_storage_unavailable', FAILURE_MESSAGES.receipt_storage_unavailable, 0, 'receipt')
+    }
   }
   private async single<T>(account: MediaV2Account, id: string, work: () => Promise<T>): Promise<T> {
     const key = this.path(account.owner, id), previous = this.pending.get(key)
@@ -166,21 +235,36 @@ export class MediaV2Client {
     try { return await operation } finally { if (this.pending.get(key) === operation) this.pending.delete(key) }
   }
   private async json(account: MediaV2Account, path: string, method: 'GET' | 'POST', body: unknown, signal: AbortSignal, reconfirmPrice = false): Promise<unknown> {
-    const response = await account.fetch(`/v1/media-v2${path}`, { method, headers: { accept: 'application/json',
+    const stage: MediaV2FailureStage = path === '/models' ? 'catalog' : path === '/quotes' ? 'quote'
+      : path === '/tasks' && method === 'POST' ? 'submit' : 'query'
+    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(this.options.timeoutMs)])
+    let response: Response
+    try { response = await account.fetch(`/v1/media-v2${path}`, { method, headers: { accept: 'application/json',
       'X-Yunshu-Media-Batch-Version': '2',
       ...method === 'GET' && path === '/models' ? { 'X-Yunshu-Media-Pricing-Version': '2' } : {},
       ...reconfirmPrice && method === 'POST' && path === '/quotes' ? { 'X-Yunshu-Media-Requote': '1' } : {},
       ...method === 'GET' ? {} : { 'content-type': 'application/json' } },
-    ...method === 'GET' ? {} : { body: JSON.stringify(body) }, signal: AbortSignal.any([signal, AbortSignal.timeout(this.options.timeoutMs)]) })
-    const text = (await readMediaBytes(response, 8 * 1024 * 1024, signal)).toString('utf8')
+    ...method === 'GET' ? {} : { body: JSON.stringify(body) }, signal: requestSignal }) }
+    catch (error) { throw mediaV2Failure(error, stage, requestSignal) }
+    let text: string
+    try { text = (await readMediaBytes(response, 8 * 1024 * 1024, requestSignal)).toString('utf8') }
+    catch (error) { throw mediaV2Failure(error, stage, requestSignal) }
     let row: Record<string, unknown>
-    try { row = mediaV2Object(JSON.parse(text)) } catch { throw new MediaV2Error('operation_unknown', '暂时无法核对媒体回执，请查询原操作。', response.status) }
+    try { row = mediaV2Object(JSON.parse(text)) }
+    catch { throw mediaV2HttpFailure(response.status, stage)
+      ?? new MediaV2Error('response_invalid', FAILURE_MESSAGES.response_invalid, response.status, stage) }
     if (!response.ok || row.success !== true) {
       const error = row.error !== null && typeof row.error === 'object' ? mediaV2Object(row.error) : {}
-      const code = typeof error.code === 'string' && REMOTE_CODES.has(error.code) ? error.code : 'operation_unknown'
-      const message = REMOTE_CODES.has(code) && typeof error.message === 'string' && error.message.length <= 2000
-        ? error.message : '暂时无法核对媒体操作，请保留原任务，不要重复生成。'
-      throw new MediaV2Error(code, message, response.status)
+      const known = typeof error.code === 'string' && REMOTE_CODES.has(error.code)
+      if (!known) {
+        const observed = mediaV2HttpFailure(response.status, stage)
+        if (observed !== undefined) throw observed
+      }
+      const code = known ? String(error.code) : 'operation_unknown'
+      const message = code === 'model_price_unavailable' ? '当前型号价格暂不可用，请联系管理员；请保留原编号，不要重复生成。'
+        : REMOTE_CODES.has(code) && typeof error.message === 'string' && error.message.length <= 2000
+          ? error.message : '暂时无法核对媒体操作，请保留原任务，不要重复生成。'
+      throw new MediaV2Error(code, message, response.status, stage)
     }
     return row.data
   }

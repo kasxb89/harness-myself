@@ -153,7 +153,7 @@ async function fixture(savedPreferences = true, squareOnly = false,
     const result = await ctx.tools.execute({ name, callId, arguments: args, agent, signal: new AbortController().signal })
     session.append('tool/result', { turn, step, message: createToolResultMessage({ callId, content: result.content,
       isError: result.isError }) }, { surfaceOp: 'append', sourceEventSeqs: [event.seq] })
-    expect(result.isError).toBe(false)
+    expect(result.isError, JSON.stringify(result)).toBe(false)
     if (result.value === null || typeof result.value !== 'object' || Array.isArray(result.value)) throw new Error('Expected tool object')
     return result.value as Record<string, unknown>
   }
@@ -209,6 +209,57 @@ it('uses the authenticated native controls for a promoted model without submitti
   expect(legacy.models).toEqual(expect.arrayContaining([expect.objectContaining({ id: video, durations: [5, 10] })]))
   expect(legacy).not.toHaveProperty('default_error_code')
   expect(f.posts).toEqual([])
+})
+
+it.each([
+  { name: 'server failure', status: 503, malformed: false, code: 'SERVER', partial: true },
+  { name: 'invalid native data', status: 200, malformed: true, code: 'MODEL_CATALOG_INVALID', partial: true },
+  { name: 'rejected account', status: 403, malformed: false, code: 'AUTH', partial: false },
+])('reports $name without declaring all video models unavailable or downgrading the saved model', async (scenario) => {
+  const f = await fixture(true, false, { seconds: 10, resolution: '1080p', ratio: '16:9', quality: 'standard' })
+  const native = { id: video, display_name: 'Native exact video', kind: 'video', model_version: 'n'.repeat(64),
+    enabled: true, asset_fields: [], intents: [{ id: 'text', label: 'Text', requires_assets: false }],
+    pricing: { display: 'Original exact quote required', credits_per_yuan: 1250, quote_required: true },
+    parameters_schema: { type: 'object', properties: { prompt: { type: 'string' }, duration: { type: 'string', enum: ['30'] } } } }
+  let failed = false
+  f.setDirectoryReply((path) => {
+    if (path === '/harness/api/pricing') return Response.json({ success: true, data: pricing.map(row => row.model_name === video
+      ? { ...row, media_runtime: { schema_version: 1, preferred: 'media-v2' } } : row) })
+    if (path === '/harness/v1/media-v2/models') {
+      if (failed) return scenario.malformed ? new Response('private-invalid-native-body', { status: scenario.status })
+        : Response.json({ success: false, error: { message: 'private-upstream-detail' } }, { status: scenario.status })
+      return Response.json({ success: true, data: { capabilities: { media_generation_v2: true, quote_required: true,
+        durable_operation_receipt: true, all_artifacts: true }, models: [native], credits_per_yuan: 1250 } })
+    }
+  })
+  await f.human('只读取当前视频目录')
+  failed = true
+  const listed = await f.call('list_video_models', {})
+  if (scenario.partial) {
+    expect(listed).toMatchObject({ status: 'listed', catalog_status: 'partial',
+      catalog_error: { code: scenario.code }, default_model_id: video, default_available: false,
+      default_error_code: scenario.code })
+    expect(listed.default_error_message).toContain('目录')
+    expect(listed.models).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'MiniMax-H3' })]))
+    expect(listed.models).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: video })]))
+    expect(listed.default_model_id).not.toBe('MiniMax-H3')
+  } else {
+    expect(listed).toMatchObject({ status: 'failed', code: scenario.code })
+    expect(listed).not.toHaveProperty('models')
+  }
+  const modelIds = Array.isArray(listed.models) ? listed.models.map((model: unknown) =>
+    model !== null && typeof model === 'object' && 'id' in model ? model.id : undefined) : undefined
+  await expect({ ...listed, models: modelIds }).toMatchFileSnapshot(`./expected/video-directory-${scenario.code.toLowerCase()}.json`)
+  expect(JSON.stringify(listed)).not.toMatch(/private-upstream-detail|private-invalid-native-body/u)
+  expect(f.posts).toEqual([])
+  failed = false
+  const refreshed = await f.call('list_video_models', {})
+  expect(refreshed).toMatchObject({ status: 'listed', default_model_id: video })
+  expect(refreshed.models).toEqual(expect.arrayContaining([expect.objectContaining({ id: video, execution: 'media-v2' })]))
+  expect(refreshed).not.toHaveProperty('catalog_error')
+  expect(f.posts).toEqual([])
+  expect(f.quotes).toEqual([])
+  expect(f.submissions).toEqual([])
 })
 
 it('carries the actual Go legacy/native catalog pair through the production chat Loader without generation', async () => {

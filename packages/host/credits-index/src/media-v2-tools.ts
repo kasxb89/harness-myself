@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type { JobId, JobOutcome } from '@deepseek-ai/dsh-jobs'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { MediaV2Client, MediaV2Error, type MediaV2Account, type MediaV2Record, type MediaV2UploadSource, type MediaV2PlanOrigin, type MediaV2PlanTarget } from './media-v2-client.ts'
+import { MediaV2Client, MediaV2Error, mediaV2Failure, type MediaV2FailureStage, type MediaV2Account, type MediaV2Record, type MediaV2UploadSource, type MediaV2PlanOrigin, type MediaV2PlanTarget } from './media-v2-client.ts'
 import { mediaV2TaskComplete } from './media-v2-protocol.ts'
 import { mediaRequestSelectionOf } from './media-request-selection.ts'
 import { hasCurrentHumanRequest, videoGenerationIntentOf } from './video-generation-intent.ts'
@@ -25,9 +25,9 @@ export interface MediaV2ToolOptions {
 declare module '@deepseek-ai/dsh-jobs/view' { interface JobKindMap { 'media-runtime': 'media-runtime' } }
 const output = { schema: { type: 'object' as const, properties: {}, additionalProperties: true },
   render: (_args: unknown, value: Record<string, unknown>) => [{ type: 'text' as const, text: JSON.stringify(value) }] }
-function failure(error: unknown): Record<string, unknown> {
-  return { status: 'unconfirmed', code: error instanceof MediaV2Error ? error.code : 'operation_unknown',
-    message: error instanceof MediaV2Error ? error.message : '原操作结果尚未确认，请查询原编号，不要重复生成。' }
+function failure(error: unknown, stage: MediaV2FailureStage = 'operation'): Record<string, unknown> {
+  const observed = mediaV2Failure(error, stage)
+  return { status: 'unconfirmed', code: observed.code, stage: observed.stage, message: observed.message }
 }
 /** One identity per human-requested work, independent of model tool-call retries. */
 function operationUUID(exec: ToolRunContext, parts: readonly string[]): string {
@@ -126,8 +126,7 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
             return { status: record.task !== undefined && mediaV2TaskComplete(record.task, record.quote?.batch) ? 'completed' : 'failed', result: JSON.stringify(result(record)) }
           } catch (error) {
             return { status: abort.signal.aborted || lifetime.signal.aborted ? 'killed' : 'failed',
-              detail: 'MEDIA_OPERATION_UNCONFIRMED', result: JSON.stringify({ ...failure(error), client_operation_id: id,
-                message: '原操作结果尚未完整取回；请用原编号查询或恢复保存，不要重复生成。' }) }
+              detail: 'MEDIA_OPERATION_UNCONFIRMED', result: JSON.stringify({ ...failure(error, 'query'), client_operation_id: id }) }
           }
         })()
         producers.add(done)
@@ -156,7 +155,7 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
             kind: model.kind, model_version: model.model_version, enabled: model.enabled,
             ...model.description === undefined ? {} : { description: model.description },
             intents: model.intents, pricing: model.pricing, read_details: { tool: 'list_media_models_v2', model: model.id } })) } }
-      catch (error) { return failure(error) }
+      catch (error) { return failure(error, 'catalog') }
     },
   })), 'credits-index: V2 media catalog tool')
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -175,7 +174,7 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
                 await options.client.uploadLimit(account, args.model, exec.signal, args.field)) }, exec.signal)
           : await options.client.assetByClientId(account, id, args.model, exec.signal)
         return { status: 'ready', asset }
-      } catch (error) { return { ...failure(error), client_asset_id: id, model: args.model } }
+      } catch (error) { return { ...failure(error, 'upload'), client_asset_id: id, model: args.model } }
     },
   })), 'credits-index: V2 original reference tool')
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -211,7 +210,7 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
         return result(await options.client.quote(account, { client_operation_id: id, model: args.model,
           model_version: args.model_version, intent: args.intent, parameters: args.parameters, assets: args.assets }, exec.signal, origin,
         args.reconfirm_price === true ? { reconfirmPrice: true } : undefined))
-      } catch (error) { return { ...failure(error), ...id === undefined ? {} : { client_operation_id: id } } }
+      } catch (error) { return { ...failure(error, 'quote'), ...id === undefined ? {} : { client_operation_id: id } } }
     },
   })), 'credits-index: V2 exact quote tool')
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -222,7 +221,7 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
       try {
         if (!hasCurrentHumanRequest(exec)) throw new MediaV2Error('invalid_request', '本轮没有新的用户创作请求，请查询原任务。', 400)
         return await start(exec, args.client_operation_id)
-      } catch (error) { return { ...failure(error), client_operation_id: args.client_operation_id } }
+      } catch (error) { return { ...failure(error, 'submit'), client_operation_id: args.client_operation_id } }
     },
   })), 'credits-index: V2 receipt-first generation tool')
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -240,7 +239,7 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
           record = await options.client.saveArtifacts(account, args.client_operation_id, exec.signal)
         }
         return result(record)
-      } catch (error) { return { ...failure(error), client_operation_id: args.client_operation_id } }
+      } catch (error) { return { ...failure(error, 'query'), client_operation_id: args.client_operation_id } }
     },
   })), 'credits-index: V2 original result query tool')
 }

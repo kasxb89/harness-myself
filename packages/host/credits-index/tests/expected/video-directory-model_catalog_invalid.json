@@ -1,0 +1,30 @@
+{
+  "catalog_error": {
+    "code": "MODEL_CATALOG_INVALID",
+    "message": "视频目录数据未通过校验，请刷新目录或联系管理员；原选择已保留，尚未提交生成。",
+    "source": "native",
+  },
+  "catalog_status": "partial",
+  "default_available": false,
+  "default_configured": true,
+  "default_error_code": "MODEL_CATALOG_INVALID",
+  "default_error_message": "视频目录数据未通过校验，请刷新目录或联系管理员；原选择已保留，尚未提交生成。",
+  "default_model_id": "ycapi-seedance-2-0-official",
+  "default_source": "personal",
+  "message": "当前只列出已核对的视频型号，原生目录尚未确认；请重新读取目录后继续原型号，原选择和素材已保留，不要据此自动更换模型。",
+  "models": [
+    "MiniMax-H3",
+    "ycapi-minimax-h3",
+  ],
+  "native_media_catalog": "list_media_models_v2",
+  "selected_parameters": {
+    "quality": "standard",
+    "ratio": "16:9",
+    "resolution": "1080p",
+    "seconds": 10,
+  },
+  "status": "listed",
+  "unverified_model_ids": [
+    "ycapi-seedance-2-0-official",
+  ],
+}

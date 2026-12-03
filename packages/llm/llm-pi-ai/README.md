@@ -147,6 +147,8 @@ Confined Harness chat POSTs set `X-Yunshu-Text-Reselection: 1`, asking supportin
 
 An observed Harness HTTP 408 finishes with `HTTP_REQUEST_TIMEOUT` and status `408`, independently of whether its body is empty, HTML or JSON. The default retry policy excludes this code because submission is unconfirmed; the caller must decide whether to retry manually. Its safe message omits gateway response text. A connection ending without an HTTP response retains its transport classification and is not inferred to be HTTP 408. The adapter retains bounded typed DNS, TLS, connection and timeout facts before SDK flattening without parsing exception messages or retaining private diagnostics. An interrupted response preserves an observed HTTP error status; authentication, rate-limit and server HTTP errors do not become customer-network faults.
 
+When the SDK has discarded structured status, the compatibility path recognizes a server error only from an explicit `HTTP` status prefix. An incidental number such as 500 milliseconds or 503 tokens is not HTTP evidence; timeout, connection and unrecognized failures retain their separate identities. Typed transport observations still take precedence.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

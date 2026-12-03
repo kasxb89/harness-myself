@@ -116,14 +116,31 @@ describe('SSE framing and provider failures', () => {
   it('does not flush an unterminated terminal event', async () => {
     await expect(read(sse(textEvents).trimEnd())).rejects.toMatchObject({ code: 'STREAM_CLOSED' })
   })
-  it('normalizes in-band overloads', async () => {
-    await expect(read(sse([{ type: 'error', error: { type: 'overloaded_error', message: 'busy' } }]))).rejects.toMatchObject({ code: 'SERVER' })
+  it.each(['api_error', 'overloaded_error'])('normalizes declared in-band %s failures', async (type) => {
+    await expect(read(sse([{ type: 'error', error: { type, message: 'busy' } }]))).rejects.toMatchObject({ code: 'SERVER' })
+  })
+  it('does not invent a service outage for an unknown error after HTTP200 text output', async () => {
+    const response = new Response(sse([...textEvents.slice(0, 3),
+      { type: 'error', error: { type: 'unrecognized_error', message: 'request stopped' } },
+    ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    const received: unknown[] = []
+    let failure: unknown
+    try {
+      for await (const chunk of translate(parseSse(response.body!, () => {}), MODEL)) received.push(chunk)
+    } catch (error) {
+      failure = error
+    }
+    expect(response.status).toBe(200)
+    expect(received).toContainEqual({ type: 'text-delta', index: 0, text: 'Hello 世界' })
+    expect(failure).toMatchObject({ code: 'UNKNOWN' })
+    expect(failure).not.toHaveProperty('failure.status')
+    expect(received).not.toContainEqual(expect.objectContaining({ type: 'finish' }))
   })
   it.each([
     [401, {}, 'AUTH'], [403, {}, 'AUTH'], [402, {}, 'QUOTA'], [429, {}, 'RATE_LIMIT'],
     [400, {}, 'INVALID_REQUEST'], [413, {}, 'INVALID_REQUEST'], [503, {}, 'SERVER'], [404, {}, 'HTTP_404'],
     [undefined, { type: 'authentication_error' }, 'AUTH'], [undefined, { type: 'rate_limit_error' }, 'RATE_LIMIT'],
-    [undefined, { type: 'invalid_request_error' }, 'INVALID_REQUEST'], [undefined, {}, 'SERVER'],
+    [undefined, { type: 'invalid_request_error' }, 'INVALID_REQUEST'], [undefined, {}, 'UNKNOWN'],
     [400, { message: 'maximum context length exceeded' }, 'CONTEXT_WINDOW_EXCEEDED'],
     [400, { message: 'insufficient balance' }, 'QUOTA'],
   ])('classifies status %s and error %j', (status, error, code) => {

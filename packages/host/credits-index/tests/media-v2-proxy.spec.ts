@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
-import { MediaV2Client } from '../src/media-v2-client.ts'
+import { MediaV2Client, MediaV2Error } from '../src/media-v2-client.ts'
 import { createMediaV2Proxy } from '../src/media-v2-proxy.ts'
 
 const servers: Server[] = [], cleanup: (() => Promise<void>)[] = []
@@ -57,6 +57,18 @@ it('passes only an exact explicit quote header as a local option without changin
   expect(quote).toHaveBeenCalledTimes(1)
   expect(quote.mock.calls[0]?.[1]).toEqual(body)
   expect(quote.mock.calls[0]?.[4]).toEqual({ reconfirmPrice: true })
+})
+it('keeps a local media transport failure distinct from an observed upstream HTTP status', async () => {
+  const { base, client, requests } = await fixture()
+  const catalog = vi.spyOn(client, 'catalog').mockRejectedValue(new MediaV2Error('network_unavailable',
+    '媒体请求连接中断，请保留原编号。', 0, 'catalog'))
+  try {
+    const response = await fetch(base + '/models', { headers: { 'x-local-test': 'connected' } })
+    expect(response.status).toBe(502)
+    expect(await response.json()).toEqual({ success: false, error: { code: 'network_unavailable',
+      stage: 'catalog', message: '媒体请求连接中断，请保留原编号。' } })
+    expect(requests()).toBe(0)
+  } finally { catalog.mockRestore() }
 })
 it('bridges the real HTTP wrapper and injects the existing Host product scale without exposing credentials', async () => {
   const { base } = await fixture()

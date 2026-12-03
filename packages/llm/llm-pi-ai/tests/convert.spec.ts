@@ -939,6 +939,18 @@ describe('mapStopReason / mapUsage', () => {
   })
 
   it.each([
+    ['provider stopped after 503 output tokens', 'PI_AI_ERROR'],
+    ['provider timed out after 500 ms', 'TIMEOUT'],
+    ['ECONNRESET after receiving 502 bytes', 'TRANSPORT'],
+    ['Stream ended without finish_reason after 500 bytes', 'TRANSPORT'],
+    ['HTTP 503: service unavailable', 'SERVER'],
+    ['HTTP/1.1 502 Bad Gateway', 'SERVER'],
+  ])('does not treat an incidental status-shaped number as HTTP evidence: %s', (errorMessage, code) => {
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+      .toMatchObject({ kind: 'error', failure: { code } })
+  })
+
+  it.each([
     'other side closed',
     'HTTP2 request did not get a response',
     'WebSocket closed unexpectedly',

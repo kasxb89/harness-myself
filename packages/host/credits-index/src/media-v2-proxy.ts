@@ -1,6 +1,6 @@
 /** Fixed-origin, account-owned media V2 browser bridge. Keys stay in Host closures. @module */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { MediaV2Client, MediaV2Error, type MediaV2Account } from './media-v2-client.ts'
+import { MediaV2Client, MediaV2Error, mediaV2Failure, type MediaV2Account } from './media-v2-client.ts'
 import { mediaV2Id, mediaV2Object, mediaV2UUID } from './media-v2-protocol.ts'
 
 /** Existing account controller closures and fixed-route runtime used by the local bridge. */
@@ -126,8 +126,9 @@ export function createMediaV2Proxy(options: MediaV2ProxyOptions): MediaV2Proxy {
           reply(response, { success: true, data })
         } catch (error) {
           if (response.headersSent) { response.destroy(); return }
-          if (!response.destroyed) reply(response, { success: false, error: { code: error instanceof MediaV2Error ? error.code : 'operation_unknown',
-            message: error instanceof MediaV2Error ? error.message : '媒体操作结果尚未确认，请保留原操作编号并查询，不要重复提交。' } }, error instanceof MediaV2Error ? error.status : 502)
+          const observed = mediaV2Failure(error)
+          if (!response.destroyed) reply(response, { success: false, error: { code: observed.code,
+            message: observed.message, stage: observed.stage } }, observed.status >= 400 && observed.status <= 599 ? observed.status : 502)
         }
       })()
       active.add(operation)
