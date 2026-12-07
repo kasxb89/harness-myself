@@ -75,6 +75,46 @@ function harness(options: {
 }
 
 describe('demand controller', () => {
+  it('stops hidden periodic demand reads after bootstrap while retaining explicit refresh and visibility recovery', async () => {
+    vi.useFakeTimers()
+    const h = harness()
+    await h.ready()
+    await vi.advanceTimersByTimeAsync(0)
+    const bootstrap = h.request.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(h.request).toHaveBeenCalledTimes(bootstrap)
+    h.control.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.request.mock.calls.length).toBeGreaterThan(bootstrap)
+    const explicit = h.request.mock.calls.length
+    h.control.setVisible(true)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(h.request.mock.calls.length).toBeGreaterThan(explicit)
+    h.control.setVisible(false)
+    const hidden = h.request.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(h.request).toHaveBeenCalledTimes(hidden)
+  })
+
+  it('retains frozen pending demand submissions through hidden and visible transitions without replay', async () => {
+    vi.useFakeTimers()
+    const journal = createDemandJournal(memory()), operationId = '00000000-0000-4000-8000-000000000099'
+    const operation: PendingOperation = { version: 1, operationId, scopeKey: 'example-restored', kind: 'create', path: '', createdAt: 100,
+      body: JSON.stringify({ client_request_id: operationId, engineer_id: engineer.id, text: 'Retained original request',
+        attachment_ids: [], title: '', budget: '', expected_date: '' }) }
+    journal.put({ id: '1', owner: ownerHash }, operation)
+    const h = harness({ journal })
+    await h.ready()
+    h.control.setVisible(false)
+    await vi.advanceTimersByTimeAsync(60_000)
+    h.control.setVisible(true)
+    await vi.advanceTimersByTimeAsync(15_000)
+    h.control.setVisible(false)
+    expect(journal.read({ id: '1', owner: ownerHash })).toEqual([operation])
+    expect(h.snapshot().draft?.text).toBe('Retained original request')
+    expect(h.request.mock.calls.some(([, input]) => input.method === 'POST' && input.path === '')).toBe(false)
+  })
+
   it('projects each demand and draft budget verbatim without borrowing the selected scope values', async () => {
     const h = harness({ rows: [rawDemand({ budget: 'USD 800–1,200, negotiable', expected_date: '2026-12-01' }),
       rawDemand({ id: 'example-other', budget: '', expected_date: '' })] })

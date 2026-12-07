@@ -415,9 +415,11 @@ export function createCommunityController(accountSource: Context['creditsSession
   }
   const schedule = (): void => {
     if (timer !== undefined) clearTimeout(timer)
-    if (!active || owner === null || unsupported || !config.enabled) return
+    timer = undefined
+    if (!active || !foreground() || owner === null || unsupported || !config.enabled) return
     timer = setTimeout(() => {
       timer = undefined
+      if (!active || !foreground() || owner === null || unsupported || !config.enabled) return
       track(async () => {
         const captured = owner
         if (captured === null) return
@@ -425,7 +427,7 @@ export function createCommunityController(accountSource: Context['creditsSession
         else if (selectedOrderId !== null) await readMessages(captured, selectedOrderId)
         schedule()
       })
-    }, foreground() ? config.foregroundPollMs ?? 3000 : config.backgroundPollMs ?? 15_000)
+    }, config.foregroundPollMs ?? 3000)
   }
   const clearConsumedUploads = (captured: CommunityOwner, ids: readonly string[]): void => {
     for (const item of operations.values()) if (item.upload?.attachmentId !== null && item.upload?.attachmentId !== undefined
@@ -687,8 +689,11 @@ export function createCommunityController(accountSource: Context['creditsSession
       return () => { void dispose() }
     }, dispose,
     setVisible: (next) => {
+      const before = foreground()
       visible = next
-      if (active && next) track(async () => { await refreshAll(); schedule() })
+      const after = foreground()
+      if (before === after) return
+      if (active && after) track(async () => { await refreshAll(); schedule() })
       else schedule()
     },
     refresh: () => { unsupported = false; if (active) track(async () => { await refreshAll(); schedule() }) },

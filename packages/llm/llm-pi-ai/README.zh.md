@@ -149,7 +149,7 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 
 实际收到 Harness HTTP 408 时，终止错误使用 `HTTP_REQUEST_TIMEOUT` 和状态 `408`，不受空正文、HTML 或 JSON 正文影响。因提交结果未确认，默认重试策略不包含此错误码，由调用方决定是否手动重试。安全提示不包含网关响应原文。连接未返回 HTTP 响应便结束时，保留其传输错误分类，不推断为 HTTP 408。适配器在 SDK 扁平化之前保留有界的类型化 DNS、TLS、连接和超时事实，不分析异常消息。原异常保留在 cause 链中，序列化的传输错误不包含私有诊断。完整返回和读取中断的 HTTP 拒绝均保留实际状态，正文中的连接相关词不能将其改标为网络错误。
 
-SDK 丢失结构化状态后，兼容路径只根据明确的 `HTTP` 状态前缀识别服务端错误。500 毫秒或 503 个 Token 等附带数字不是 HTTP 证据。单独出现 network、connection、socket 或 fetch 等诊断词不能确定传输故障。响应缺少协议完成事件时使用 `STREAM_CLOSED`，保留已有部分输出，不推断中断原因，也不授予重复提交权限。有类型的传输观测仍优先。
+SDK 丢失结构化状态后，明确的 `HTTP` 状态前缀仍沿用既有服务端错误分类。数字 `5xx:` 前缀后若为完整 JSON 对象，仅在 16,384 个字符内检查：已知组合 `new_api_error` / `do_request_failed` 使用 `UPSTREAM_ERROR`，`new_api_error` / `system_cpu_overloaded` 使用 `SERVER_BUSY`。这两个展示标识均不在默认重试集合中；诊断正文不能建立实际 HTTP 状态或提交、计费、重试证明。500 毫秒或 503 个 Token 等附带数字不是 HTTP 证据。单独出现 network、connection、socket 或 fetch 等诊断词不能确定传输故障。响应缺少协议完成事件时使用 `STREAM_CLOSED`，保留已有部分输出，不推断中断原因，也不授予重复提交权限。有类型的传输观测仍优先。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现

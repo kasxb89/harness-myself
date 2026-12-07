@@ -86,6 +86,58 @@ function publishedReceipt(input: CommunityRequest, id: string): CommunityResult 
 }
 
 describe('community controller', () => {
+  it('stops hidden periodic community reads after bootstrap while retaining explicit refresh and visibility recovery', async () => {
+    vi.useFakeTimers()
+    const h = harness()
+    await h.ready()
+    await vi.waitFor(() => { expect(h.snapshot().orders.all.items).toHaveLength(1) })
+    await vi.advanceTimersByTimeAsync(0)
+    const bootstrap = h.request.mock.calls.length
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(h.request).toHaveBeenCalledTimes(bootstrap)
+    h.control.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.request.mock.calls.length).toBeGreaterThan(bootstrap)
+    const explicit = h.request.mock.calls.length
+    h.control.setVisible(true)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(h.request.mock.calls.length).toBeGreaterThan(explicit)
+    const visible = h.request.mock.calls.length
+    h.control.setVisible(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.request).toHaveBeenCalledTimes(visible)
+    h.control.setVisible(false)
+    const hidden = h.request.mock.calls.length
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(h.request).toHaveBeenCalledTimes(hidden)
+  })
+
+  it('finishes an original community publication after hiding without aborting or resubmitting it', async () => {
+    const response = deferred<CommunityResult>(), entered = deferred<CommunityRequest>()
+    const h = harness({ rows: [], intercept: (_owner, input) => {
+      if (input.method !== 'POST' || input.path !== '/orders') return undefined
+      entered.resolve(input)
+      return response.promise
+    } })
+    await h.ready()
+    h.control.setVisible(true)
+    h.control.startPublication()
+    const scope = h.snapshot().activePublicationScope ?? ''
+    h.control.updatePublication(scope, { title: 'Original publication', publicSummary: 'Retained public summary', publishToCommunity: true })
+    h.control.publish(scope)
+    const input = await entered.promise
+    try {
+      h.control.setVisible(false)
+      expect(input.signal.aborted).toBe(false)
+      expect(h.journal.read({ id: '1', owner: hash })[0]?.body).toBe(input.body)
+    } finally {
+      response.resolve(publishedReceipt(input, 'confirmed-original'))
+    }
+    await vi.waitFor(() => { expect(h.snapshot().pending).toHaveLength(0) })
+    expect(h.snapshot().publications[0]?.orderId).toBe('confirmed-original')
+    expect(h.request.mock.calls.filter(([, request]) => request.method === 'POST' && request.path === '/orders')).toHaveLength(1)
+  })
+
   it('probes exact new config shape and retains disabled participant messages without fake engineers', async () => {
     const h = harness({ enabled: false }); await h.ready(); await h.open()
     expect(h.snapshot().conversation?.order.acceptor?.id).toBe(2)

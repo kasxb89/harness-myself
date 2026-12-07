@@ -34,8 +34,8 @@ export function DemandPage(props: DemandPageProps): ReactNode {
   const communityAvailable = community.availability !== 'login-required' && (community.config !== null
     && community.availability !== 'unavailable' || community.accountId !== null && retainedCommunity)
   useEffect(() => {
-    props.setWorkspaceView(view === 'forum' ? 'forum' : view === 'requests' ? 'legacy'
-      : view === 'personal' && communityAvailable ? 'community' : 'other')
+    props.setWorkspaceView(view === 'forum' ? 'forum' : view === 'personal' && communityAvailable ? 'community'
+      : view === 'personal' || view === 'requests' || view === 'official' ? 'legacy' : 'other')
     return () => { props.setWorkspaceView('other') }
   }, [props.setWorkspaceView, view, communityAvailable])
   useEffect(() => {

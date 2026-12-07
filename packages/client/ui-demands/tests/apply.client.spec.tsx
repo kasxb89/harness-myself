@@ -5,6 +5,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as clientPlugin from '../src/client/index.ts'
 import { DemandPage } from '../src/client/DemandPage.tsx'
@@ -17,7 +18,7 @@ import type { IndexInjection } from '@deepseek-ai/dsh-host-webserver'
 
 type AccountSnapshot = ReturnType<Context['creditsSession']['getSnapshot']>
 type FixtureFace = Pick<DemandWorkspaceFace, 'hooks' | 'refresh' | 'loadMoreRequests' | 'openRequest' | 'startRequest'
-  | 'startServiceRequest' | 'send' | 'addAttachments' | 'openLogin' | 'showcaseItems' | 'showcases'> & {
+  | 'startServiceRequest' | 'send' | 'addAttachments' | 'openLogin' | 'showcaseItems' | 'showcases' | 'setWorkspaceView'> & {
     community: Pick<DemandWorkspaceFace['community'], 'refresh' | 'loadOrders' | 'openOrder' | 'startPublication'
     | 'publish' | 'sendMessage' | 'addAttachments'>
     forum: Pick<DemandWorkspaceFace['forum'], 'refresh' | 'openPost' | 'startPost' | 'publishPost' | 'sendComment' | 'setLiked'>
@@ -36,7 +37,7 @@ function hasFunctions(value: unknown, names: readonly string[]): value is Record
 function fixtureFace(value: Record<string, unknown>): value is Record<string, unknown> & FixtureFace {
   const hooks = value.hooks
   return hasFunctions(value, ['refresh', 'loadMoreRequests', 'openRequest', 'startRequest', 'startServiceRequest',
-    'send', 'addAttachments', 'openLogin'])
+    'send', 'addAttachments', 'openLogin', 'setWorkspaceView'])
     && hasFunctions(value.community, ['refresh', 'loadOrders', 'openOrder', 'startPublication', 'publish', 'sendMessage', 'addAttachments'])
     && hasFunctions(value.forum, ['refresh', 'openPost', 'startPost', 'publishPost', 'sendComment', 'setLiked'])
     && hasFunctions(value.showcases, ['refreshShowcases', 'loadMoreShowcases', 'setShowcaseCategory'])
@@ -49,7 +50,7 @@ function FixtureFrame({ renderSlot }: PropsRenderSlots<'main' | 'sidebar.panelli
 
 afterEach(async () => {
   try { await Promise.all([...owners].map(owner => owner.dispose())) }
-  finally { owners.clear(); vi.unstubAllGlobals(); localStorage.clear() }
+  finally { owners.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); localStorage.clear() }
 })
 
 async function mount(state: 'signed-out' | 'loading' | 'error' | 'disabled' = 'signed-out', enabled?: boolean, hostConfig?: Config) {
@@ -83,7 +84,8 @@ async function mount(state: 'signed-out' | 'loading' | 'error' | 'disabled' = 's
   ctx.provide('locale', new LocaleRuntime(ctx))
   ctx.provide('creditsSession', account)
   const selectPanel = vi.fn()
-  ctx.provide('layout', { panelInfo: createSnapshotStore({ activePanelId: null }), selectPanel })
+  const panelInfo = createSnapshotStore<{ activePanelId: MainPanelId | null }>({ activePanelId: null })
+  ctx.provide('layout', { panelInfo, selectPanel })
   const slots = ctx.get('slots') as SlotRegistry
   slots.register({ name: 'root', children: { main: { kind: 'keyed', scope: 'root' },
     'sidebar.panellist': { kind: 'list', scope: 'root' } } }, FixtureFrame)
@@ -100,10 +102,38 @@ async function mount(state: 'signed-out' | 'loading' | 'error' | 'disabled' = 's
   if (entry?.inject === undefined) throw new Error('Demand page inject was not registered')
   const face = entry.inject()
   if (!fixtureFace(face)) throw new Error('Demand page commands or observables were not registered')
-  return { slots, plugin, face, fetcher, account, selectPanel }
+  return { slots, plugin, face, fetcher, account, selectPanel, panelInfo }
 }
 
 describe('demand navigation registration', () => {
+  it('keeps legacy personal requests visible with community while hidden workspaces stop their list polls', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const h = await mount('disabled', true, { foregroundPollMs: 1000, listPollMs: 1000, backgroundPollMs: 60_000 })
+    await vi.waitFor(() => {
+      expect(h.face.hooks.demands.getSnapshot().availability).toBe('disabled')
+      expect(h.face.hooks.community.getSnapshot().availability).toBe('disabled')
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    const count = (path: string) => h.fetcher.mock.calls.filter(([input]) => input === path).length
+    const demandConfig = '/credits/api/demands/config', communityConfig = '/credits/api/community-demands/config'
+    const initialDemand = count(demandConfig), initialCommunity = count(communityConfig)
+    h.face.setWorkspaceView('community')
+    h.panelInfo.set({ activePanelId: 'demands' as MainPanelId })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(count(demandConfig)).toBeGreaterThan(initialDemand)
+    expect(count(communityConfig)).toBeGreaterThan(initialCommunity)
+    h.face.setWorkspaceView('other')
+    const hiddenDemand = count(demandConfig), hiddenCommunity = count(communityConfig)
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(count(demandConfig)).toBe(hiddenDemand)
+    expect(count(communityConfig)).toBe(hiddenCommunity)
+    h.face.setWorkspaceView('legacy')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(count(demandConfig)).toBeGreaterThan(hiddenDemand)
+    expect(count(communityConfig)).toBe(hiddenCommunity)
+  })
+
   it('consumes Host-projected public cases instead of silently using empty browser defaults', async () => {
     const showcaseItems: NonNullable<Config['showcaseItems']> = [{ id: 'public-case', title: '产品界面', description: '公开素材',
       category: 'web', coverUrl: '/case-media/cover.png', media: [{ kind: 'image', url: '/case-media/image.png' }],

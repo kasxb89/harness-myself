@@ -474,10 +474,12 @@ export function createDemandController(accountSource: Context['creditsSession'],
   }
   const schedule = (): void => {
     if (timer !== undefined) clearTimeout(timer)
-    if (!active || owner === null || unsupported || !config.enabled) return
-    const delay = (foreground() ? config.foregroundPollMs ?? 3000 : config.backgroundPollMs ?? 15_000) * Math.min(16, 2 ** backoff)
+    timer = undefined
+    if (!active || !foreground() || owner === null || unsupported || !config.enabled) return
+    const delay = (config.foregroundPollMs ?? 3000) * Math.min(16, 2 ** backoff)
     timer = setTimeout(() => {
       timer = undefined
+      if (!active || !foreground() || owner === null || unsupported || !config.enabled) return
       void track(async () => {
         if (now() - lastListRead >= (config.listPollMs ?? 15_000) || serverConfig === null) await refreshAll()
         else { const scope = currentScope(); if (scope !== undefined) await readMessages(scope) }
@@ -799,9 +801,16 @@ export function createDemandController(accountSource: Context['creditsSession'],
       return () => { void dispose() }
     },
     dispose,
-    setVisible: (value) => { const was = foreground(); visible = value; if (active) { if (!was && foreground()) {
-      const scope = currentScope(), captured = owner
-      if (scope !== undefined && captured !== null) void track(() => readMessages(scope))
-    } schedule() } },
+    setVisible: (value) => {
+      const before = foreground()
+      visible = value
+      const after = foreground()
+      if (!active || before === after) return
+      if (after) {
+        const scope = currentScope(), captured = owner
+        if (scope !== undefined && captured !== null) void track(() => readMessages(scope))
+      }
+      schedule()
+    },
   }
 }

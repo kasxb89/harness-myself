@@ -63,7 +63,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const visibility = (): void => {
     const foreground = ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL_ID
       && document.visibilityState !== 'hidden' && document.hasFocus()
-    setVisible(foreground && workspaceView === 'legacy')
+    setVisible(foreground && (workspaceView === 'legacy' || workspaceView === 'community'))
     setCommunityVisible(foreground && workspaceView === 'community')
     setForumVisible(foreground && workspaceView === 'forum')
   }

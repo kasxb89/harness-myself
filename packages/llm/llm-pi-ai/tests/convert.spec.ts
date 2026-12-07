@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AttachmentId, ImageVariantId } from '@deepseek-ai/dsh-attachment'
 import type { AttachmentStore, ImageAttachmentRef, ImageRequestTarget, RequestImageAttachment } from '@deepseek-ai/dsh-attachment'
-import { createToolResultMessage, createUserMessage, ToolCallId, CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, createMessage } from '@deepseek-ai/dsh-llm'
+import { createToolResultMessage, createUserMessage, ToolCallId, CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, createMessage, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { AssistantMessage, AssistantMessageEvent, Usage } from '@earendil-works/pi-ai'
 import { transformMessages } from '@earendil-works/pi-ai/api/transform-messages'
@@ -936,6 +936,42 @@ describe('mapStopReason / mapUsage', () => {
       stopReason: 'error',
       errorMessage: 'vector length limit exceeded',
     }))).toMatchObject({ kind: 'error', failure: { code: 'PI_AI_ERROR' } })
+  })
+
+  it.each([
+    ['500: {"message":"upstream error: do request failed (request id: original-request)","type":"new_api_error","param":"","code":"do_request_failed"}', 'UPSTREAM_ERROR'],
+    ['503: {"message":"system cpu overloaded (current: 92.1%, threshold: 90%)","type":"new_api_error","param":"","code":"system_cpu_overloaded"}', 'SERVER_BUSY'],
+    ['502: {"error":{"message":"upstream connection timed out","type":"new_api_error","code":"do_request_failed"}}', 'UPSTREAM_ERROR'],
+    ['500: {"message":"upstream connection failure","type":"new_api_error","code":"do_request_failed","accepted":false,"charged":false,"reserved":false,"retryable":true,"resubmittable":true,"submission_state":"not_submitted"}', 'UPSTREAM_ERROR'],
+    ['503: {"message":"system cpu overloaded","type":"new_api_error","code":"system_cpu_overloaded","accepted":false,"charged":false,"reserved":false,"retryable":true,"resubmittable":true,"submission_state":"not_submitted"}', 'SERVER_BUSY'],
+  ])('presents a known SDK gateway envelope without status or retry authority: %s', (errorMessage, expectedCode) => {
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+      .toEqual({ kind: 'error', failure: { code: expectedCode, message: errorMessage } })
+    const retryPolicy = resolveRetryPolicy(undefined, 'test gateway failure')
+    if (retryPolicy.mode !== 'normal') throw new Error('Expected a normal default retry policy')
+    expect(retryPolicy.retryableCodes).not.toContain('UPSTREAM_ERROR')
+    expect(retryPolicy.retryableCodes).not.toContain('SERVER_BUSY')
+  })
+
+  it.each([
+    '500: upstream error: do request failed',
+    '500: {"type":"new_api_error","code":"unknown_error"}',
+    '500: {"type":"provider_error","code":"do_request_failed"}',
+    '500: {"type":"new_api_error","code":"do_request_failed"',
+    '500: [{"type":"new_api_error","code":"do_request_failed"}]',
+    '499: {"type":"new_api_error","code":"do_request_failed"}',
+    'provider stopped after 500: {"type":"new_api_error","code":"do_request_failed"}',
+    '500: {"type":"new_api_error","code":"do_request_failed"} trailing text',
+    '{"type":"new_api_error","code":"do_request_failed"}',
+  ])('does not promote arbitrary diagnostic text to a known gateway envelope: %s', (errorMessage) => {
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+      .toEqual({ kind: 'error', failure: { code: 'PI_AI_ERROR', message: errorMessage } })
+  })
+
+  it('bounds structured SDK error body inspection', () => {
+    const errorMessage = `500: ${JSON.stringify({ type: 'new_api_error', code: 'do_request_failed', message: 'x'.repeat(16_384) })}`
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+      .toEqual({ kind: 'error', failure: { code: 'PI_AI_ERROR', message: errorMessage } })
   })
 
   it.each([

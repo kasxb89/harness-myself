@@ -36,6 +36,29 @@ export function mapUsage(usage: PiUsage): TokenUsage {
 // available; these patterns remain for SDK-generated protocol failures and
 // terminal events that did not cross that observer.
 function classifyPiAiError(message: string): string {
+  // Some SDKs retain gateway 5xx failures only as a numeric prefix plus JSON.
+  // This is presentation evidence, not an observed HTTP status or retry proof.
+  // Keep it outside SERVER's default retry set even when the body claims that
+  // billing or submission never started.
+  const gatewayEnvelope = message.length <= 16_384 ? /^\s*5\d{2}:\s*(\{[\s\S]*\})\s*$/u.exec(message)?.[1] : undefined
+  if (gatewayEnvelope !== undefined) {
+    let payload: unknown
+    try {
+      payload = JSON.parse(gatewayEnvelope)
+    } catch (error: unknown) {
+      // Malformed SDK JSON retains the ordinary conservative classification.
+      if (!(error instanceof SyntaxError)) throw error
+    }
+    if (typeof payload === 'object' && payload !== null && !Array.isArray(payload)) {
+      const root = payload as Record<string, unknown>
+      const detail = typeof root.error === 'object' && root.error !== null && !Array.isArray(root.error)
+        ? root.error as Record<string, unknown> : root
+      if (detail.type === 'new_api_error') {
+        if (detail.code === 'do_request_failed') return 'UPSTREAM_ERROR'
+        if (detail.code === 'system_cpu_overloaded') return 'SERVER_BUSY'
+      }
+    }
+  }
   if (/\b(?:401|403)\b/.test(message)) return 'AUTH'
   if (isQuotaExceededError(message)) return QUOTA_EXCEEDED_CODE
   if (/\b429\b|rate.?limit/i.test(message)) return 'RATE_LIMIT'

@@ -91,6 +91,15 @@ function openOfficial() {
 }
 
 describe('human-engineer demand page', () => {
+  it('keeps official services and legacy personal requests attached to the visible legacy controller', () => {
+    const actions = page({}, { availability: 'unavailable', config: null, accountId: null })
+    expect(actions.setWorkspaceView).toHaveBeenLastCalledWith('legacy')
+    openOfficial()
+    expect(actions.setWorkspaceView).toHaveBeenLastCalledWith('legacy')
+    fireEvent.click(screen.getByRole('tab', { name: zh.showcaseTab }))
+    expect(actions.setWorkspaceView).toHaveBeenLastCalledWith('other')
+  })
+
   it('keeps configured case materials separate from customer requests and forum publications', () => {
     const actions = page({ availability: 'disabled' }, {}, {}, [{ id: 'case-reference', title: '公开产品界面',
       description: '已经配置的作品素材', category: 'web', coverUrl: '/case-media/cover.png',
