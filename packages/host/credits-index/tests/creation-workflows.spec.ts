@@ -85,7 +85,8 @@ it('loads native media orchestration only on demand with real plan links and ret
   expect(content).toContain('同一计划的新真人独立作品')
   expect(content).toContain('legacy项目整体失败但返回clip_paths')
   expect(content).toContain('V2 partial仍按原完整度门禁，完整前不下载、不报保存完成')
-  expect(content).not.toContain('prepare_video_works')
+  expect(content).toContain('prepare_video_works')
+  expect(content).toContain('work_id')
   expect(VIDEO_DIRECTOR_PROMPT).not.toContain('yunshu-media-agent')
   const director = (await ctx.skills.get('yunshu-video-director'))?.content
   expect(director).toContain('The remaining legacy sections apply only to models admitted by the legacy catalog')

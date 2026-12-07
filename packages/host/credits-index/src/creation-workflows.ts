@@ -34,7 +34,7 @@ export const VIDEO_DIRECTOR_PROMPT = [
   'Use only the selected model’s declared controls. Do not invent unsupported audio switches, duration values, resolutions or reference types. Absence of an audio switch does not establish that the output is silent; an unknown audio capability is not a guarantee of either sound or silence. Do not blindly request audio:true to test support. A prompt cannot enable an API capability that the model does not support.',
 ].join('\n')
 
-const NATIVE_MEDIA_REQUEST_GUIDANCE = '未指定数量默认一件作品，图片一张、视频一条。只有用户明确要求多件才准备对应数量；原生count只放在当前型号声明的parameters中，最大数量、分镜数量、抽帧数量和并发容量都不是默认生成数量。普通确认、查询、参数讨论和保存失败恢复不是新作品。同一计划的新真人独立作品保留自己的原操作编号，不能因为旧任务等待或未知而拒绝；也不能把普通确认当成另做一件。work_key仅标识同一真人请求中明确另要的作品，不能用它绕开未知或已受理任务。'
+const NATIVE_MEDIA_REQUEST_GUIDANCE = '未指定数量默认一件作品，图片一张、视频一条。只有用户明确要求多件才准备对应数量；最大数量、分镜数量、抽帧数量和并发容量都不是默认生成数量。多份独立原生视频逐件生成时，先调用prepare_video_works准备用户明确要求的作品数，再为每件quote_media_operation传入各自返回的work_id。原生count只放在当前型号声明的parameters中；采用原生视频count=N批量时，先准备完整N个连续作品，整批报价传入起始work_id，仍使用一个client_operation_id并只提交一次任务，覆盖完整N个已准备作品，不能拆成N次生成或再乘数量。同一已保存计划中逐镜头生成一份成片时，复用同一个work_id并传入真实plan_id和各自shot_ids；不同镜头可继续，同一镜头重试仍查询原UUID，不能改镜头编号或扩写计划绕过原任务。计划中的图片或视频素材asset_id不占最终成片作品。work_key不能替代Host登记的视频work_id、增加作品数量或绕开未知及已受理任务。为视频计划生成的角色或参考图片不占视频作品编号；图片继续用work_key标识同一真人请求中明确另要的图片，不为图片分配视频work_id。普通确认、查询、参数讨论和保存失败恢复不是新作品。同一计划的新真人独立作品保留自己的原操作编号，不能因为旧任务等待或未知而拒绝；也不能把普通确认当成另做一件。'
 
 const VIDEO_WORKFLOW = [
   '# Yunshu video direction and execution',

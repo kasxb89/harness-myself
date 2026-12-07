@@ -72,6 +72,48 @@ describe('typed fetch and response-stream failures', () => {
     expect(transport).toHaveBeenCalledOnce()
   })
 
+  it('retains the original typed transport cause without exposing it in the failure payload', () => {
+    const original = coded('ECONNRESET')
+    const failure = providerTransportFailure(original)
+    expect(failure?.cause).toBe(original)
+    expect(failure?.failure.code).toBe('TRANSPORT')
+    expect(JSON.stringify(failure?.failure)).not.toContain('private')
+  })
+
+  it.each([[403, 'AUTH'], [429, 'RATE_LIMIT'], [502, 'SERVER'], [503, 'SERVER'], [504, 'HTTP_REQUEST_TIMEOUT']] as const)(
+    'keeps observed HTTP%s rejection distinct from connection words in its body', async (status, code) => {
+      const transport = vi.fn<typeof fetch>(async () => Response.json({
+        error: { message: 'upstream socket connection rejected', type: 'upstream_error' },
+      }, { status }))
+      vi.stubGlobal('fetch', transport)
+      const chunks = await stream('https://custom-provider.invalid/v1')
+      expect(chunks.at(-1)).toMatchObject({ reason: { kind: 'error', failure: { code, status } } })
+      expect(chunks.at(-1)).not.toHaveProperty('reason.failure.textRetry')
+      expect(transport).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('keeps an untyped failure unconfirmed instead of inferring a network cause', async () => {
+    const transport = vi.fn<typeof fetch>(async () => { throw new Error('provider connection pool rejected the request') })
+    vi.stubGlobal('fetch', transport)
+    expect((await stream('https://custom-provider.invalid/v1')).at(-1))
+      .toMatchObject({ reason: { kind: 'error', failure: { code: 'PI_AI_ERROR' } } })
+    expect(transport).toHaveBeenCalledOnce()
+  })
+
+  it('retains partial output when the response ends without its terminal event and sends no second POST', async () => {
+    const transport = vi.fn<typeof fetch>(async () => new Response(`data: ${JSON.stringify({
+      id: 'partial-response', object: 'chat.completion.chunk', created: 0, model: 'observed-model',
+      choices: [{ index: 0, delta: { content: 'retained partial output' }, finish_reason: null }],
+    })}\n\n`, { headers: { 'content-type': 'text/event-stream' } }))
+    vi.stubGlobal('fetch', transport)
+    const chunks = await stream('https://custom-provider.invalid/v1')
+    expect(chunks).toContainEqual(expect.objectContaining({ type: 'text-delta', text: 'retained partial output' }))
+    expect(chunks.at(-1)).toMatchObject({ reason: { kind: 'error', failure: { code: 'STREAM_CLOSED' } } })
+    expect(chunks.at(-1)).not.toHaveProperty('reason.failure.textRetry')
+    expect(transport).toHaveBeenCalledOnce()
+  })
+
   it('retains a typed response-body socket failure without another POST', async () => {
     const transport = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({
       start(controller) { controller.error(coded('UND_ERR_SOCKET')) },

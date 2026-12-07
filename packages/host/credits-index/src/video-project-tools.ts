@@ -57,6 +57,8 @@ interface VideoToolResult {
   work_id?: string
   work_request_id?: string
   operation_id?: string
+  client_operation_id?: string
+  client_operation_ids?: string[]
   path?: string
   paths?: string[]
   model?: string
@@ -64,7 +66,16 @@ interface VideoToolResult {
   request_id?: string
   submission_state?: string
   pending_work_ids?: string[]
-  works?: { work_id: string; index: number; state: string; plan_id?: string; operation_id?: string; project_id?: string }[]
+  works?: {
+    work_id: string
+    index: number
+    state: string
+    plan_id?: string
+    operation_id?: string
+    project_id?: string
+    client_operation_id?: string
+    client_operation_ids?: string[]
+  }[]
 }
 
 /** All fields are programmatically available; prose never carries the only job id. */
@@ -86,10 +97,12 @@ const output = {
       plan_id: { type: 'string' },
       remaining_works: { type: 'number' },
       work_id: { type: 'string' }, work_request_id: { type: 'string' }, operation_id: { type: 'string' },
+      client_operation_id: { type: 'string' }, client_operation_ids: { type: 'array', items: { type: 'string' } },
       pending_work_ids: { type: 'array', items: { type: 'string' } },
       works: { type: 'array', items: { type: 'object', properties: {
         work_id: { type: 'string', required: true }, index: { type: 'number', required: true }, state: { type: 'string', required: true },
         plan_id: { type: 'string' }, operation_id: { type: 'string' }, project_id: { type: 'string' },
+        client_operation_id: { type: 'string' }, client_operation_ids: { type: 'array', items: { type: 'string' } },
       }, additionalProperties: false } },
     }, additionalProperties: false,
   },
@@ -111,6 +124,8 @@ function preparedWorks(batch: VideoWorkBatch): VideoToolResult {
   return { status: 'prepared', work_request_id: batch.requestId,
     pending_work_ids: batch.works.filter(work => work.state === 'prepared').map(work => work.workId),
     works: batch.works.map(work => ({ work_id: work.workId, index: work.index, state: work.state,
+      ...work.nativeOperationId === undefined ? {} : { client_operation_id: work.nativeOperationId,
+        client_operation_ids: work.nativePlan?.operations.map(operation => operation.clientOperationId) ?? [work.nativeOperationId] },
       ...work.link === undefined ? {} : { plan_id: work.link.projectId, operation_id: work.link.operationId,
         ...work.link.videoProjectId === undefined ? {} : { project_id: work.link.videoProjectId } } })),
     message: '作品编号已准备，尚未新增生成。每条成片使用对应 work_id；继续、重试和恢复同一作品时始终复用原编号。' }

@@ -893,7 +893,7 @@ describe('MessageItem arms', () => {
     expect(details?.dataset.active).toBe('true')
     expect(view.getByRole('status').textContent).toBe('正在重试模型请求（1/2） · 3s')
     expect(view.getByText('重试延迟：').parentElement?.textContent).toBe('重试延迟：2500毫秒')
-    expect(view.getByText('失败原因：').parentElement?.textContent).toBe('失败原因：网络连接中断或无法建立，请检查网络或代理；若请求已提交，请先查看原请求状态')
+    expect(view.getByText('失败原因：').parentElement?.textContent).toBe('失败原因：连接中断或无法建立，故障位置尚未确认；可能涉及本机网络、服务器或上游。请先查看原请求状态，勿重复提交')
 
     act(() => { vi.advanceTimersByTime(1_100) })
     expect(view.getByRole('status').textContent).toBe('正在重试模型请求（1/2） · 2s')

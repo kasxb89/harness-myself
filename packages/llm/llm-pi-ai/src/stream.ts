@@ -45,19 +45,15 @@ function classifyPiAiError(message: string): string {
   if (/\b400\b|invalid.?request/i.test(message)) return 'INVALID_REQUEST'
   if (/^\s*HTTP(?:\/\d(?:\.\d)?)?\s+5\d\d\b/i.test(message)) return 'SERVER'
   if (/\btime(?:d)?\s*out\b|timeout/i.test(message)) return 'TIMEOUT'
-  // A stream truncated before the provider's terminal event: each pi-ai provider
-  // throws its own wording when the wire closes mid-response without a terminal
-  // event (`… stream ended before message_stop`, `… before a terminal response
-  // event`, `… ended without a terminal event`, `Stream ended without
-  // finish_reason`). The connection dropped mid-response, so this is a transport
-  // truncation, not a model-level error.
-  if (/stream ended (?:before|without)\b/i.test(message)) return 'TRANSPORT'
-  if (/\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b/i.test(message)
+  // Missing protocol completion establishes an incomplete response, not the
+  // location or cause of the interruption.
+  if (/stream ended (?:before|without)\b/i.test(message)) return 'STREAM_CLOSED'
+  if (/\bECONN(?:RESET|REFUSED|ABORTED)\b/.test(message)
     || /\b(?:other side closed|HTTP2 request did not get a response|WebSocket closed unexpectedly)\b/i.test(message)
     // undici renders a mid-stream socket drop as a bare `terminated` (its
     // `cause` — the real SocketError — was flattened away upstream); Node's
     // stream layer says `Premature close`.
-    || /\bterminated\b|premature close/i.test(message)) {
+    || /^(?:terminated|premature close)$/i.test(message)) {
     return 'TRANSPORT'
   }
   return 'PI_AI_ERROR'

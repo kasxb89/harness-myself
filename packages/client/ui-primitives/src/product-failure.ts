@@ -95,6 +95,7 @@ export function productFailureKind(code: unknown): ProductFailureKind {
     case 'media_account_capacity_exhausted':
     case 'VIDEO_SUBMIT_BUSY': return 'busy'
     case 'TASK_FAILED':
+    case 'STREAM_CLOSED':
     case 'PROVIDER_TASK_FAILED':
     case 'UPSTREAM_ERROR':
     case 'H3_UPSTREAM_AUTH_REJECTED':

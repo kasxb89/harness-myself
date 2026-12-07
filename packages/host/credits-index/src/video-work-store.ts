@@ -40,12 +40,29 @@ export interface VideoWorkLink {
   readonly videoProjectId?: VideoProjectId
 }
 
+/** Host-verified target within one owned plan's complete frozen ordered shot list. */
+export interface VideoWorkNativePart {
+  readonly planId: string
+  readonly shotIds: readonly string[]
+  readonly allShotIds: readonly string[]
+}
+
+/** Original native operations occupying disjoint parts of one retained finished-video plan. */
+export interface VideoWorkNativePlan {
+  readonly planId: string
+  readonly allShotIds: readonly string[]
+  readonly operations: readonly { readonly clientOperationId: string; readonly shotIds: readonly string[] }[]
+}
+
 /** Credential-free state shown to the calling workflow; claim nonces remain private. */
 export interface VideoWorkView {
   readonly workId: VideoWorkId
   readonly index: number
   readonly state: 'prepared' | 'preparing' | 'linked' | 'cancelled'
   readonly link?: VideoWorkLink
+  /** Original native operation occupying this same finished work, never a new attempt id. */
+  readonly nativeOperationId?: string
+  readonly nativePlan?: VideoWorkNativePlan
 }
 
 /** Concrete works for one original source; only a new Host-captured reply can append more works. */
@@ -102,13 +119,15 @@ type BatchRecord = BatchFields & ({ version: 1 } | {
 })
 type CurrentBatchRecord = Extract<BatchRecord, { version: 2 }>
 interface ClaimRecord {
-  version: 1
+  version: 1 | 2
   requestId: VideoWorkRequestId
   workId: VideoWorkId
   owner: CreativeOwner
   nonce: string
   state: 'preparing' | 'linked' | 'cancelled'
   link?: VideoWorkLink
+  nativeOperationId?: string
+  nativePlan?: VideoWorkNativePlan
 }
 
 function invalid(): never {
@@ -158,6 +177,63 @@ function linkValue(value: unknown): VideoWorkLink {
   if (videoProjectId !== undefined && !/^vp_[A-Za-z0-9_-]+$/u.test(videoProjectId)) return invalid()
   return { projectId: projectId as CreativeProjectId, operationId: operationId as CreativeOperationId,
     ...videoProjectId === undefined ? {} : { videoProjectId: videoProjectId as VideoProjectId } }
+}
+function nativeOperationId(value: unknown): string {
+  const id = text(value, 36)
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(id)) return invalid()
+  return id
+}
+function shotIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 256) return invalid()
+  const ids = value.map(id => text(id, 256))
+  if (new Set(ids).size !== ids.length) return invalid()
+  return ids
+}
+/**
+ * Validate retained plan-part metadata without deriving a target or authorization from model prose.
+ * @param value - Local Host metadata already resolved against the actual owned creation plan.
+ * @returns Bounded ordered shot identifiers, with every selected shot included in the complete frozen list.
+ */
+export function parseVideoWorkNativePart(value: unknown): VideoWorkNativePart {
+  const part = object(value, ['planId', 'shotIds', 'allShotIds'])
+  const allShotIds = shotIds(part.allShotIds), selected = shotIds(part.shotIds)
+  if (selected.some(id => !allShotIds.includes(id))) return invalid()
+  return { planId: text(part.planId, 256), shotIds: selected, allShotIds }
+}
+function nativePlanValue(value: unknown): VideoWorkNativePlan {
+  const plan = object(value, ['planId', 'allShotIds', 'operations'])
+  const allShotIds = shotIds(plan.allShotIds)
+  if (!Array.isArray(plan.operations) || plan.operations.length < 1 || plan.operations.length > allShotIds.length) return invalid()
+  const occupied = new Set<string>(), operationIds = new Set<string>()
+  const operations = plan.operations.map((value) => {
+    const operation = object(value, ['clientOperationId', 'shotIds'])
+    const id = nativeOperationId(operation.clientOperationId), selected = shotIds(operation.shotIds)
+    if (operationIds.has(id) || selected.some(shot => !allShotIds.includes(shot) || occupied.has(shot))) return invalid()
+    operationIds.add(id)
+    for (const shot of selected) occupied.add(shot)
+    return { clientOperationId: id, shotIds: selected }
+  })
+  return { planId: text(plan.planId, 256), allShotIds, operations }
+}
+function sameIds(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index])
+}
+/**
+ * Find the exact protected operation when a native part overlaps or changes a parent's frozen plan.
+ * @param work - Current durable parent work, including any existing native part associations.
+ * @param part - Host-verified target and complete stable plan shot list.
+ * @param operationId - Original UUID on submission reentry; omission also reports its occupied part during quotation.
+ * @returns The original conflicting work with the matching UUID selected, or undefined for an unoccupied valid part.
+ */
+export function nativeVideoPartConflict(work: VideoWorkView, part: VideoWorkNativePart, operationId?: string): VideoWorkView | undefined {
+  if (work.state === 'prepared') return undefined
+  const plan = work.nativePlan
+  if (work.state !== 'linked' || plan === undefined || plan.planId !== part.planId || !sameIds(plan.allShotIds, part.allShotIds)) return work
+  const original = plan.operations.find(operation => operation.clientOperationId === operationId)
+  if (original !== undefined) return sameIds(original.shotIds, part.shotIds) ? undefined
+    : { ...work, nativeOperationId: original.clientOperationId }
+  const overlap = plan.operations.find(operation => operation.shotIds.some(shot => part.shotIds.includes(shot)))
+  return overlap === undefined ? undefined : { ...work, nativeOperationId: overlap.clientOperationId }
 }
 function sameOwner(left: CreativeOwner, right: CreativeOwner): boolean {
   return left.accountId === right.accountId && left.sessionId === right.sessionId && left.workspaceRoot === right.workspaceRoot
@@ -218,16 +294,24 @@ function batchRecord(value: unknown): BatchRecord {
   return { ...fields, version: 2, preparedRevision, preparedCount, revisions }
 }
 function claimRecord(value: unknown): ClaimRecord {
-  const item = object(value, ['version', 'requestId', 'workId', 'owner', 'nonce', 'state', 'link'])
-  if (item.version !== 1 || item.state !== 'preparing' && item.state !== 'linked' && item.state !== 'cancelled') return invalid()
+  const item = object(value, ['version', 'requestId', 'workId', 'owner', 'nonce', 'state', 'link', 'nativeOperationId', 'nativePlan'])
+  if (item.version !== 1 && item.version !== 2
+    || item.version === 1 && (item.nativeOperationId !== undefined || item.nativePlan !== undefined)
+    || item.state !== 'preparing' && item.state !== 'linked' && item.state !== 'cancelled') return invalid()
   const id = requestId(item.requestId)
   const work = workId(item.workId)
   if (!work.startsWith(`vw_${id.slice(3)}_`)) return invalid()
   const nonce = text(item.nonce, 36)
-  if (!/^[a-f0-9-]{36}$/u.test(nonce) || item.state === 'linked' && item.link === undefined
-    || item.state === 'preparing' && item.link !== undefined) return invalid()
-  return { version: 1, requestId: id, workId: work, owner: owner(item.owner), nonce, state: item.state,
-    ...item.link === undefined ? {} : { link: linkValue(item.link) } }
+  if (!/^[a-f0-9-]{36}$/u.test(nonce) || item.link !== undefined && item.nativeOperationId !== undefined
+    || item.state === 'linked' && item.link === undefined && item.nativeOperationId === undefined
+    || item.state === 'preparing' && (item.link !== undefined || item.nativeOperationId !== undefined || item.nativePlan !== undefined)) return invalid()
+  const nativePlan = item.nativePlan === undefined ? undefined : nativePlanValue(item.nativePlan)
+  if (nativePlan !== undefined
+    && (item.link !== undefined || nativePlan.operations[0]?.clientOperationId !== item.nativeOperationId)) return invalid()
+  return { version: item.version, requestId: id, workId: work, owner: owner(item.owner), nonce, state: item.state,
+    ...item.link === undefined ? {} : { link: linkValue(item.link) },
+    ...item.nativeOperationId === undefined ? {} : { nativeOperationId: nativeOperationId(item.nativeOperationId) },
+    ...nativePlan === undefined ? {} : { nativePlan } }
 }
 function encode(value: BatchRecord | ClaimRecord): string {
   const encoded = JSON.stringify(value)
@@ -338,7 +422,9 @@ export class VideoWorkStore {
     if (claim.workId !== prepared.workId || claim.requestId !== record.requestId || !sameOwner(claim.owner, record.owner)
       || prepared.link !== undefined) return invalid()
     return { workId: prepared.workId, index: prepared.index, state: claim.state,
-      ...claim.link === undefined ? {} : { link: claim.link } }
+      ...claim.link === undefined ? {} : { link: claim.link },
+      ...claim.nativeOperationId === undefined ? {} : { nativeOperationId: claim.nativeOperationId },
+      ...claim.nativePlan === undefined ? {} : { nativePlan: claim.nativePlan } }
   }
 
   private async view(record: BatchRecord): Promise<VideoWorkBatch> {
@@ -389,7 +475,7 @@ export class VideoWorkStore {
     const unmatched = legacyLinks.map(linkValue).filter(link => !result.works.some(work => work.link !== undefined
       && work.link.projectId === link.projectId && work.link.operationId === link.operationId
       && work.link.videoProjectId === link.videoProjectId))
-    const reserved = result.works.filter(work => work.state !== 'prepared' && work.link === undefined)
+    const reserved = result.works.filter(work => work.state !== 'prepared' && work.link === undefined && work.nativeOperationId === undefined)
     if (unmatched.length > reserved.length) return invalid()
     await this.current(captured)
     return result
@@ -503,10 +589,74 @@ export class VideoWorkStore {
   attach(claim: VideoWorkClaim, link: VideoWorkLink): Promise<VideoWorkView> {
     return this.settle(claim, async (record, path) => {
       const parsed = linkValue(link)
-      if (record.state === 'cancelled' || record.link !== undefined && JSON.stringify(record.link) !== JSON.stringify(parsed)) return invalid()
+      if (record.state === 'cancelled' || record.nativeOperationId !== undefined
+        || record.link !== undefined && JSON.stringify(record.link) !== JSON.stringify(parsed)) return invalid()
       await writeFileAtomic(path, encode({ ...record, state: 'linked', link: parsed }), { mode: 0o600, dirMode: 0o700 })
       return { workId: record.workId, index: Number(record.workId.split('_').at(-1)), state: 'linked', link: parsed }
     })
+  }
+
+  /**
+   * Persist the original native UUID before any paid submission; another route cannot replace it.
+   * @param claim - Exact process-private reservation of this work; stale or foreign claims are rejected.
+   * @param operationId - Original native UUID, retained unchanged for querying and saving its outputs.
+   * @param part - Optional Host-verified plan part whose complete shot list is frozen on the first association.
+   * @returns The linked work view; an existing different native or legacy association is never replaced.
+   */
+  attachNative(claim: VideoWorkClaim, operationId: string, part?: VideoWorkNativePart): Promise<VideoWorkView> {
+    return this.settle(claim, async (record, path) => {
+      const id = nativeOperationId(operationId)
+      const selected = part === undefined ? undefined : parseVideoWorkNativePart(part)
+      if (record.state === 'cancelled' || record.link !== undefined
+        || record.nativeOperationId !== undefined && record.nativeOperationId !== id) return invalid()
+      const work: VideoWorkView = { workId: record.workId, index: Number(record.workId.split('_').at(-1)),
+        state: record.state, ...record.nativeOperationId === undefined ? {} : { nativeOperationId: record.nativeOperationId },
+        ...record.nativePlan === undefined ? {} : { nativePlan: record.nativePlan } }
+      if (record.nativeOperationId !== undefined && (selected === undefined ? record.nativePlan !== undefined
+        : nativeVideoPartConflict(work, selected, id) !== undefined)) return invalid()
+      const nativePlan = record.nativePlan ?? (selected === undefined ? undefined
+        : { planId: selected.planId, allShotIds: selected.allShotIds, operations: [{ clientOperationId: id, shotIds: selected.shotIds }] })
+      await writeFileAtomic(path, encode({ ...record, version: 2, state: 'linked', nativeOperationId: id,
+        ...nativePlan === undefined ? {} : { nativePlan } }), { mode: 0o600, dirMode: 0o700 })
+      return { ...work, state: 'linked', nativeOperationId: id, ...nativePlan === undefined ? {} : { nativePlan } }
+    })
+  }
+
+  /**
+   * Atomically associate one disjoint target with an already occupied native plan parent before a task POST.
+   * @param captured - Current captured account, login, chat and workspace owning the retained parent work.
+   * @param suppliedWorkId - Exact parent work selected by the original quote's local binding.
+   * @param operationId - Original native UUID for this target, retained before submission.
+   * @param part - Host-verified selected shots and the same complete frozen plan shot list.
+   * @returns Ready after retaining this exact target, or the original conflicting operation without changing it.
+   */
+  async attachNativePart(captured: CreativeOwner, suppliedWorkId: string, operationId: string,
+    part: VideoWorkNativePart): Promise<{ kind: 'ready' | 'existing'; work: VideoWorkView }> {
+    const id = nativeOperationId(operationId), selected = parseVideoWorkNativePart(part)
+    const batch = await this.batchForWork(captured, suppliedWorkId)
+    const prepared = batch.works.find(work => work.workId === suppliedWorkId)
+    if (prepared === undefined) return invalid()
+    const path = await this.path(prepared.workId)
+    try {
+      return await withFileLock(path, async () => {
+        const record = claimRecord(await this.read(path))
+        if (record.workId !== suppliedWorkId || record.requestId !== batch.requestId || !sameOwner(record.owner, captured)) return invalid()
+        const work: VideoWorkView = { workId: record.workId, index: prepared.index, state: record.state,
+          ...record.link === undefined ? {} : { link: record.link },
+          ...record.nativeOperationId === undefined ? {} : { nativeOperationId: record.nativeOperationId },
+          ...record.nativePlan === undefined ? {} : { nativePlan: record.nativePlan } }
+        const conflict = nativeVideoPartConflict(work, selected, id)
+        if (conflict !== undefined) return { kind: 'existing', work: conflict }
+        const plan = record.nativePlan
+        if (plan === undefined) return invalid()
+        await this.current(captured)
+        if (plan.operations.some(operation => operation.clientOperationId === id)) return { kind: 'ready', work }
+        const nativePlan: VideoWorkNativePlan = { ...plan,
+          operations: [...plan.operations, { clientOperationId: id, shotIds: selected.shotIds }] }
+        await writeFileAtomic(path, encode({ ...record, nativePlan }), { mode: 0o600, dirMode: 0o700 })
+        return { kind: 'ready', work: { ...work, nativePlan } }
+      })
+    } catch (error) { return unavailable(error) }
   }
 
   /**
@@ -516,7 +666,7 @@ export class VideoWorkStore {
    */
   release(claim: VideoWorkClaim): Promise<boolean> {
     return this.settle(claim, async (record, path) => {
-      if (record.state !== 'preparing' || record.link !== undefined) return false
+      if (record.state !== 'preparing' || record.link !== undefined || record.nativeOperationId !== undefined) return false
       await unlink(path)
       return true
     })
@@ -531,8 +681,26 @@ export class VideoWorkStore {
     return this.settle(claim, async (record, path) => {
       await writeFileAtomic(path, encode({ ...record, state: 'cancelled' }), { mode: 0o600, dirMode: 0o700 })
       return { workId: record.workId, index: Number(record.workId.split('_').at(-1)), state: 'cancelled',
-        ...record.link === undefined ? {} : { link: record.link } }
+        ...record.link === undefined ? {} : { link: record.link },
+        ...record.nativeOperationId === undefined ? {} : { nativeOperationId: record.nativeOperationId },
+        ...record.nativePlan === undefined ? {} : { nativePlan: record.nativePlan } }
     })
+  }
+
+  /**
+   * Read the exact owned prepared list containing a Host-issued work id; this never claims a work.
+   * @param captured - Current captured account, login, chat and workspace requesting the retained list.
+   * @param suppliedWorkId - Exact Host-issued work belonging to that owned list; no latest-work inference occurs.
+   * @returns Every work in its original order with retained preparation, cancellation and operation associations.
+   */
+  async batchForWork(captured: CreativeOwner, suppliedWorkId: string): Promise<VideoWorkBatch> {
+    await this.current(captured)
+    const id = workId(suppliedWorkId)
+    const record = await this.record(captured, requestId(`vr_${id.slice(3).split('_')[0]}`))
+    if (!record.works.some(work => work.workId === id)) return invalid()
+    const batch = await this.view(record)
+    await this.current(captured)
+    return batch
   }
 
   /**
@@ -542,12 +710,7 @@ export class VideoWorkStore {
    * @returns Prepared work ids in their original order.
    */
   async pending(captured: CreativeOwner, suppliedWorkId: string): Promise<readonly VideoWorkId[]> {
-    await this.current(captured)
-    const id = workId(suppliedWorkId)
-    const record = await this.record(captured, requestId(`vr_${id.slice(3).split('_')[0]}`))
-    if (!record.works.some(work => work.workId === id)) return invalid()
-    const batch = await this.view(record)
-    await this.current(captured)
+    const batch = await this.batchForWork(captured, suppliedWorkId)
     return batch.works.filter(work => work.state === 'prepared').map(work => work.workId)
   }
 }

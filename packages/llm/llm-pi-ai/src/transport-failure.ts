@@ -32,16 +32,16 @@ export function providerTransportFailure(error: unknown): LlmError | undefined {
       const code = own(current, 'code'), declaredName = own(current, 'name')
       const name = declaredName ?? (current instanceof DOMException ? current.name : undefined)
       if (name === 'TimeoutError' || typeof code === 'string' && timeoutCodes.has(code)) {
-        return new LlmError('The model connection timed out; submission status is unconfirmed.', 'TIMEOUT')
+        return new LlmError('The model connection timed out; submission status is unconfirmed.', 'TIMEOUT', { cause: error })
       }
       if (typeof code === 'string' && dnsCodes.has(code)) {
-        return new LlmError('The model service name could not be resolved; check the network and DNS settings.', 'NETWORK_DNS')
+        return new LlmError('The model service name could not be resolved; check the network and DNS settings.', 'NETWORK_DNS', { cause: error })
       }
       if (typeof code === 'string' && tlsCodes.has(code)) {
-        return new LlmError('The secure connection to the model service could not be verified.', 'NETWORK_TLS')
+        return new LlmError('The secure connection to the model service could not be verified.', 'NETWORK_TLS', { cause: error })
       }
       if (name === 'NetworkError' || typeof code === 'string' && connectionCodes.has(code)) {
-        return new LlmError('The model connection was interrupted; submission status is unconfirmed.', 'TRANSPORT')
+        return new LlmError('The model connection was interrupted; submission status is unconfirmed.', 'TRANSPORT', { cause: error })
       }
       current = own(current, 'cause')
     }
@@ -51,14 +51,20 @@ export function providerTransportFailure(error: unknown): LlmError | undefined {
   return undefined
 }
 
-function interruptedResponseFailure(error: unknown, status: number): LlmError | undefined {
+/**
+ * Retain an observed HTTP rejection when SDK text cannot establish a more specific failure.
+ * @param status - Status received from the provider response.
+ * @param cause - Original exception when reading the rejected response failed.
+ * @returns Status-based failure, or absence for a successful response.
+ */
+export function providerHttpFailure(status: number, cause?: unknown): LlmError | undefined {
   if (status >= 400) {
     const code = status === 401 || status === 403 ? 'AUTH' : status === 429 ? 'RATE_LIMIT'
       : status === 408 || status === 504 ? 'HTTP_REQUEST_TIMEOUT' : status >= 500 ? 'SERVER'
         : status === 400 || status === 413 || status === 422 ? 'INVALID_REQUEST' : 'HTTP_ERROR'
-    return new LlmError('The model service returned an HTTP error before its response completed.', code, { status })
+    return new LlmError('The model service returned an HTTP error.', code, { status, cause })
   }
-  return providerTransportFailure(error)
+  return undefined
 }
 
 /**
@@ -78,7 +84,7 @@ export function observeTransportResponse(response: Response, failed: (failure: L
         const next = await reader.read()
         if (next.done) { release(); controller.close() } else controller.enqueue(next.value)
       } catch (error: unknown) {
-        const failure = interruptedResponseFailure(error, response.status)
+        const failure = providerHttpFailure(response.status, error) ?? providerTransportFailure(error)
         if (failure !== undefined) failed(failure)
         release()
         controller.error(error)

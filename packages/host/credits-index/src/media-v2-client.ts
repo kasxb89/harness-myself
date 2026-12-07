@@ -1,6 +1,7 @@
 /** Receipt-first typed media transport with private, restart-safe operation records. @module */
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, readdir, unlink } from 'node:fs/promises'
+import { parseVideoWorkNativePart } from './video-work-store.ts'
 import { dirname, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { writePrivateState } from './private-state-file.ts'
@@ -52,6 +53,8 @@ export interface MediaV2Record {
   version: 1
   owner: string
   origin?: MediaV2PlanOrigin
+  /** Local Host work identities; excluded from the request, quotation hash and supplier body. */
+  video_work?: { workIds: readonly string[]; part?: { planId: string; shotIds: readonly string[]; allShotIds: readonly string[] } }
   request: MediaV2Request
   state: 'quoting' | 'quoted' | 'quote-rejected' | 'submitting' | 'accepted' | 'unknown'
   quote_failure?: { code: string; message: string }
@@ -189,6 +192,19 @@ export class MediaV2Client {
       ...row.origin === undefined ? {} : { origin: planOrigin(row.origin) },
       ...row.quote === undefined ? {} : { quote: parseMediaV2Quote(row.quote) },
       ...row.task === undefined ? {} : { task: parseMediaV2Task(row.task) } }
+    if (row.video_work !== undefined) {
+      const binding = mediaV2Object(row.video_work)
+      if (!Array.isArray(binding.workIds) || binding.workIds.length < 1 || binding.workIds.length > 50
+        || binding.workIds.some(id => typeof id !== 'string' || !/^vw_[a-f0-9]{64}_[1-9][0-9]*$/u.test(id))
+        || new Set(binding.workIds).size !== binding.workIds.length) {
+        throw new MediaV2Error('operation_unknown', '原视频作品关联无法核对，请保留原操作，不要重新提交。')
+      }
+      result.video_work = { workIds: binding.workIds }
+      if (binding.part !== undefined) {
+        try { result.video_work.part = parseVideoWorkNativePart(binding.part) }
+        catch { throw new MediaV2Error('operation_unknown', '原视频分镜作品关联无法核对，请保留原操作。') }
+      }
+    }
     if (row.configuration_requotes !== undefined) {
       if (!Array.isArray(row.configuration_requotes) || row.configuration_requotes.length > 256) throw new MediaV2Error('operation_unknown', '原配置报价记录无效。')
       result.configuration_requotes = row.configuration_requotes.map((value) => {
@@ -590,9 +606,11 @@ export class MediaV2Client {
    * @param account - Captured account scope and its credential-owning fetch closure.
    * @param id - Original persisted operation or upload UUID.
    * @param signal - Cancellation for this invocation; cancellation never submits another operation.
+   * @param beforeSubmit - Optional Host work admission, after quote validation and before the durable sending fence.
    * @returns The original task record; only a never-submitted quoted record sends one task POST.
    */
-  async submit(account: MediaV2Account, id: string, signal: AbortSignal): Promise<MediaV2Record> {
+  async submit(account: MediaV2Account, id: string, signal: AbortSignal,
+    beforeSubmit?: (record: MediaV2Record) => Promise<void>): Promise<MediaV2Record> {
     mediaV2UUID(id)
     return await this.single(account, id, async () => {
       const record = await this.read(account, id)
@@ -601,6 +619,7 @@ export class MediaV2Client {
       const quote = record.quote
       if (quote === undefined || quote.expires_at * 1000 <= Date.now()) throw new MediaV2Error('quote_expired', '报价已过期，尚未提交生成；请重新核对同一草稿报价。')
       this.matchRetainedQuote(record, quote)
+      await beforeSubmit?.(record)
       record.state = 'submitting'; record.updated_at = Date.now(); await this.save(record)
       try {
         const data = mediaV2Object(await this.json(account, '/tasks', 'POST', { quote_id: quote.quote_id,
@@ -697,6 +716,33 @@ export class MediaV2Client {
     const record = await this.read(account, id)
     if (record === undefined) throw new MediaV2Error('operation_unknown', '没有找到本机原操作，请保留原编号，不要补建或重发。', 404)
     return record
+  }
+  /**
+   * Retain exact Host-issued finished-work identities without changing any quoted wire fields.
+   * @param account - Current account scope.
+   * @param id - Original quoted operation UUID.
+   * @param workIds - Complete ordered Host work coverage for this one operation.
+   * @param part - Optional validated plan shot coverage; not a new finished-work identity.
+   * @returns The same record with immutable local work coverage.
+   */
+  async bindVideoWork(account: MediaV2Account, id: string, workIds: readonly string[],
+    part?: NonNullable<MediaV2Record['video_work']>['part']): Promise<MediaV2Record> {
+    return await this.single(account, id, async () => {
+      const record = await this.record(account, id)
+      if (record.video_work !== undefined && (!isDeepStrictEqual(record.video_work.workIds, workIds)
+        || !isDeepStrictEqual(record.video_work.part, part))) {
+        throw new MediaV2Error('operation_conflict', '原视频作品关联已冻结，请保留原编号。')
+      }
+      if (record.video_work === undefined && (record.state !== 'quoted' || record.task !== undefined)) {
+        throw new MediaV2Error('operation_conflict', '已提交或未知的原操作不能补建作品关联，请只查询原编号。')
+      }
+      if (workIds.length < 1 || workIds.length > 50
+        || workIds.some(id => !/^vw_[a-f0-9]{64}_[1-9][0-9]*$/u.test(id))
+        || new Set(workIds).size !== workIds.length) throw new MediaV2Error('invalid_request', '视频作品编号无效。', 400)
+      record.video_work = { workIds: [...workIds], ...part === undefined ? {} : { part } }
+      await this.save(record)
+      return record
+    })
   }
   /**
    * List this account's original receipts for page/restart recovery without model calls.

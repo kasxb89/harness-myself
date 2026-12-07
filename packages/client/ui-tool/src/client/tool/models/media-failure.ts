@@ -5,7 +5,10 @@ import type { ToolCallBlock } from '@deepseek-ai/dsh-client-ui-chat/client'
 const MEDIA_TOOLS = new Set([
   'generate_image', 'generate_video', 'generate_video_project', 'edit_video', 'assemble_video',
   'video_project_status', 'resume_video_project', 'get_creation_plan', 'update_creation_plan', 'query_image_task', 'query_video_task',
+  'list_media_models_v2', 'upload_media_asset', 'quote_media_operation', 'generate_media_operation', 'query_media_operation',
 ])
+const NATIVE_TOOLS = new Set(['list_media_models_v2', 'upload_media_asset', 'quote_media_operation',
+  'generate_media_operation', 'query_media_operation'])
 
 // These receipts cannot establish a safe new paid submission. A failed project
 // save can also precede dispatch, so the copy must not claim that charging occurred.
@@ -18,6 +21,7 @@ type MediaParameterFailure = 'model-parameters' | 'specification-unsupported' | 
   | 'media-parameters-invalid' | 'media-model-mismatch' | 'image-reference-required'
 
 type MediaFailure = ProductFailureKind | MediaParameterFailure
+  | 'media-id-required' | 'media-human-required'
   | 'balance-unknown-outcome' | 'unknown-outcome' | 'accepted-pending' | 'accepted-queued'
   | 'plan-parameters' | 'video-count-limit' | 'video-intent-unavailable'
   | 'video-quote-unavailable' | 'video-quote-changed' | 'video-choice-unavailable'
@@ -77,6 +81,25 @@ export function mediaFailure(toolName: string, block: ToolCallBlock): MediaFailu
     let value: unknown
     try { value = JSON.parse(content.text) } catch (_error) { continue }
     if (!record(value)) continue
+    if (NATIVE_TOOLS.has(toolName)) {
+      if (value.code === 'client_operation_id_required') return 'media-id-required'
+      if (value.code === 'human_request_required') return 'media-human-required'
+      if (value.status !== 'unconfirmed' && value.status !== 'failed' && value.status !== 'unknown') return null
+      switch (value.code) {
+        case 'auth_required': case 'account_changed': return 'sign-in'
+        case 'network_unavailable': case 'network_dns': case 'network_tls': return 'network'
+        case 'request_timeout': return 'timeout'
+        case 'operation_cancelled': return 'cancelled'
+        case 'service_unavailable': return 'service'
+        case 'rate_limited': return 'busy'
+        case 'invalid_request': case 'invalid_parameters': case 'model_version_changed': return 'invalid-input'
+        case 'reference_required': return 'image-reference-required'
+        case 'plan_access_denied': case 'access_denied': return 'forbidden'
+        case 'receipt_storage_unavailable': return 'local'
+        case 'operation_unknown': case 'operation_conflict': case 'quote_changed': return 'unknown-outcome'
+        default: return 'unknown'
+      }
+    }
     const balance = record(value.actionRequired) && value.actionRequired.code === 'INSUFFICIENT_BALANCE'
     if (value.status === 'unauthorized') return 'sign-in'
     if (value.submission_state === 'unknown') return balance ? 'balance-unknown-outcome' : 'unknown-outcome'

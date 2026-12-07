@@ -34,6 +34,7 @@ describe('product failure presentation', () => {
     ['REQUEST_NOT_SUBMITTED', 'busy'], ['SERVER', 'service'],
     ['HTTP_500', 'service'], ['HTTP_502', 'service'], ['HTTP_503', 'service'], ['HTTP_504', 'timeout'],
     ['UPSTREAM_AUTH', 'upstream'], ['PROVIDER_TASK_FAILED', 'upstream'], ['TASK_FAILED', 'upstream'],
+    ['STREAM_CLOSED', 'upstream'],
     ['H3_UPSTREAM_AUTH_REJECTED', 'upstream'],
     ['LOCAL_SAVE_FAILED', 'local'], ['ARTIFACT_PUBLISH_FAILED', 'local'], ['IMAGE_RECEIPT_UNAVAILABLE', 'local'],
   ])('retains the observed category for stable code %s', (code, category) => {

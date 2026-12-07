@@ -147,9 +147,9 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 
 已通过版本授权的托管 Chat Completions 请求还会发送 `X-Yunshu-Text-Retry: 1` 和新生成的 `X-Yunshu-Text-Attempt-Id`。仅保留的 `rejected-before-dispatch` 结果、精确 nonce／请求 ID 及 HTTP 429/503 上完整的 Host `text_retry` 回执产生 `REQUEST_NOT_SUBMITTED`。缺少证明、冲突任务 ID、其他端点和任意提供方错误仍为未确认。适配器不重发请求，有限恢复由实时 Session Controller 负责。
 
-实际收到 Harness HTTP 408 时，终止错误使用 `HTTP_REQUEST_TIMEOUT` 和状态 `408`，不受空正文、HTML 或 JSON 正文影响。因提交结果未确认，默认重试策略不包含此错误码，由调用方决定是否手动重试。安全提示不包含网关响应原文。连接未返回 HTTP 响应便结束时，保留其传输错误分类，不推断为 HTTP 408。 适配器在 SDK 扁平化之前保留有界的类型化 DNS、TLS、连接和超时事实，不分析异常消息或保留私有诊断。响应流中断保留已观察到的 HTTP 错误状态；认证、限流及服务器 HTTP 错误不改标为用户网络故障。
+实际收到 Harness HTTP 408 时，终止错误使用 `HTTP_REQUEST_TIMEOUT` 和状态 `408`，不受空正文、HTML 或 JSON 正文影响。因提交结果未确认，默认重试策略不包含此错误码，由调用方决定是否手动重试。安全提示不包含网关响应原文。连接未返回 HTTP 响应便结束时，保留其传输错误分类，不推断为 HTTP 408。适配器在 SDK 扁平化之前保留有界的类型化 DNS、TLS、连接和超时事实，不分析异常消息。原异常保留在 cause 链中，序列化的传输错误不包含私有诊断。完整返回和读取中断的 HTTP 拒绝均保留实际状态，正文中的连接相关词不能将其改标为网络错误。
 
-SDK 丢失结构化状态后，兼容路径只根据明确的 `HTTP` 状态前缀识别服务端错误。500 毫秒或 503 个 Token 等附带数字不是 HTTP 证据；超时、连接和未识别错误保留各自分类。有类型的传输观测仍优先。
+SDK 丢失结构化状态后，兼容路径只根据明确的 `HTTP` 状态前缀识别服务端错误。500 毫秒或 503 个 Token 等附带数字不是 HTTP 证据。单独出现 network、connection、socket 或 fetch 等诊断词不能确定传输故障。响应缺少协议完成事件时使用 `STREAM_CLOSED`，保留已有部分输出，不推断中断原因，也不授予重复提交权限。有类型的传输观测仍优先。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现

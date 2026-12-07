@@ -70,7 +70,7 @@ import { toPiContext } from './context.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 import { harnessBalanceRejected, harnessFetch } from './harness-fetch.ts'
-import { observeTransportResponse, providerTransportFailure } from './transport-failure.ts'
+import { observeTransportResponse, providerHttpFailure, providerTransportFailure } from './transport-failure.ts'
 import type { HarnessModelConfigRequest } from './harness-account.ts'
 import { gatewayReceipt, withGatewayReceipt, type GatewayReceipt } from './gateway-receipt.ts'
 
@@ -492,9 +492,10 @@ export class PiAiAdapter extends LlmAdapter {
       modelPriceFailure: LlmError | undefined
       textRetryFailure: LlmError | undefined
       transportFailure: LlmError | undefined
+      httpFailure: LlmError | undefined
     } = {
       balanceRejected: false, requestTimeout: false, status: undefined, textReselection: undefined, modelConfigFailure: undefined,
-      modelPriceFailure: undefined, textRetryFailure: undefined, transportFailure: undefined,
+      modelPriceFailure: undefined, textRetryFailure: undefined, transportFailure: undefined, httpFailure: undefined,
     }
     let hasOutput = false
     const captureReceipt = (headers: Headers): void => { receipt = gatewayReceipt(model.baseUrl, headers) }
@@ -538,6 +539,7 @@ export class PiAiAdapter extends LlmAdapter {
     const requestFetch: typeof globalThis.fetch = async (input, init) => {
       try {
         const response = await (guardedFetch ?? globalThis.fetch)(input, init)
+        gatewayState.httpFailure = providerHttpFailure(response.status)
         return observeTransportResponse(response, (failure) => { gatewayState.transportFailure = failure })
       }
       catch (error) {
@@ -640,6 +642,13 @@ export class PiAiAdapter extends LlmAdapter {
           } else if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.transportFailure !== undefined
             && !options.signal?.aborted && !watchdog.signal.aborted) {
             yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure: gatewayState.transportFailure.failure } }, receipt)
+          } else if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.httpFailure !== undefined
+            && !options.signal?.aborted && !watchdog.signal.aborted) {
+            const failure = ['PI_AI_ERROR', 'TRANSPORT', 'STREAM_CLOSED', 'TIMEOUT'].includes(chunk.reason.failure.code)
+              ? gatewayState.httpFailure.failure
+              : { ...chunk.reason.failure, ...gatewayState.httpFailure.failure.status === undefined
+                ? {} : { status: gatewayState.httpFailure.failure.status } }
+            yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure } }, receipt)
           } else yield chunk.type === 'finish' ? withGatewayReceipt(chunk, receipt) : chunk
         }
       } finally {
@@ -670,6 +679,8 @@ export class PiAiAdapter extends LlmAdapter {
       } else if (gatewayState.balanceRejected) failure = new LlmError('余额不足，请充值', 'INSUFFICIENT_BALANCE', { cause: error })
       else if (gatewayState.transportFailure !== undefined) failure = gatewayState.transportFailure
       else if (error instanceof LlmError) failure = error
+      else if (gatewayState.httpFailure !== undefined) failure = new LlmError(gatewayState.httpFailure.message,
+        gatewayState.httpFailure.code, { ...gatewayState.httpFailure.failure, cause: error })
       else if (receipt !== undefined) failure = new LlmError(error instanceof Error ? error.message : String(error), 'UNKNOWN', { cause: error })
       else throw error
       if (receipt === undefined) throw failure

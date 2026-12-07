@@ -942,12 +942,23 @@ describe('mapStopReason / mapUsage', () => {
     ['provider stopped after 503 output tokens', 'PI_AI_ERROR'],
     ['provider timed out after 500 ms', 'TIMEOUT'],
     ['ECONNRESET after receiving 502 bytes', 'TRANSPORT'],
-    ['Stream ended without finish_reason after 500 bytes', 'TRANSPORT'],
+    ['Stream ended without finish_reason after 500 bytes', 'STREAM_CLOSED'],
     ['HTTP 503: service unavailable', 'SERVER'],
     ['HTTP/1.1 502 Bad Gateway', 'SERVER'],
   ])('does not treat an incidental status-shaped number as HTTP evidence: %s', (errorMessage, code) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
       .toMatchObject({ kind: 'error', failure: { code } })
+  })
+
+  it.each([
+    'provider connection pool rejected the request',
+    'upstream socket policy denied this model',
+    'network capacity is unavailable for this model',
+    'could not fetch the requested model configuration',
+    'request terminated by provider policy',
+  ])('does not derive a network failure from diagnostic words: %s', (errorMessage) => {
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+      .toEqual({ kind: 'error', failure: { code: 'PI_AI_ERROR', message: errorMessage } })
   })
 
   it.each([
@@ -958,14 +969,19 @@ describe('mapStopReason / mapUsage', () => {
     // cause is discarded upstream before it reaches us).
     'terminated',
     'Premature close',
-    // pi-ai's per-provider throws when the wire closes before the terminal event.
+  ])('maps pi-ai transport wording %j', (errorMessage) => {
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+      .toMatchObject({ kind: 'error', failure: { code: 'TRANSPORT' } })
+  })
+
+  it.each([
     'Anthropic stream ended before message_stop',
     'OpenAI Responses stream ended before a terminal response event',
     'openrouter stream ended without a terminal event',
     'Stream ended without finish_reason',
-  ])('maps pi-ai transport wording %j', (errorMessage) => {
+  ])('keeps an incomplete provider response distinct from a confirmed network failure: %j', (errorMessage) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
-      .toMatchObject({ kind: 'error', failure: { code: 'TRANSPORT' } })
+      .toMatchObject({ kind: 'error', failure: { code: 'STREAM_CLOSED' } })
   })
 
   it('uses pi-ai provider-specific overflow classification without losing rate-limit exclusions', () => {

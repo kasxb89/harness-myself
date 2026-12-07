@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -15,16 +15,44 @@ import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import { JobId } from '@deepseek-ai/dsh-jobs'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
-import { MediaV2Client, MediaV2Error } from '../src/media-v2-client.ts'
+import { MediaV2Client, MediaV2Error, type MediaV2Account } from '../src/media-v2-client.ts'
 import { mediaV2Object } from '../src/media-v2-protocol.ts'
 import { registerMediaV2Tools } from '../src/media-v2-tools.ts'
-import { CreativeError } from '../src/creative-store.ts'
+import { CreativeError, CreativeStore } from '../src/creative-store.ts'
 import { registerVideoGenerationIntent } from '../src/video-generation-intent.ts'
 import { mediaRequestSelectionProjection } from '../src/media-request-selection.ts'
 import type { MediaRequestSelection } from '../src/media-preferences-types.ts'
+import { nativeVideoWorkTools } from '../src/native-video-work-tools.ts'
+import { VideoWorkStore } from '../src/video-work-store.ts'
+import { claimChatVideoWork, existingVideoWorkResult } from '../src/video-work-execution.ts'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
+
+it('keeps separate planned shots on one finished work while retaining exact overlap receipts', async () => {
+  const f = await planToolFixture(true), planId = await f.ownedPlan()
+  const ids: string[] = []
+  for (const shot of ['shot-1', 'shot-2']) {
+    const quote = await f.call('quote_media_operation', { ...f.input, model: 'native-video-one',
+      plan_id: planId, shot_ids: [shot] })
+    expect(quote.status).toBe('quoted')
+    const id = String(quote.client_operation_id)
+    ids.push(id)
+    const submitted = await f.call('generate_media_operation', { client_operation_id: id })
+    expect(submitted.status).toBe('background')
+    expect((await f.ctx.jobs.wait(JobId(String(submitted.job_id)), 2000, f.agent.id)).status).toBe('completed')
+    expect((await f.client.record(f.account, id)).task?.status).toBe('succeeded')
+  }
+  expect(new Set(ids).size).toBe(2)
+  const repeated = await f.call('quote_media_operation', { ...f.input, model: 'native-video-two',
+    work_key: 'must-not-recreate-shot', plan_id: planId, shot_ids: ['shot-1'] })
+  expect(repeated).toMatchObject({ status: 'existing', client_operation_id: ids[0], client_operation_ids: ids })
+  expect(f.calls.filter(call => call.path.endsWith('/tasks') && call.method === 'POST')).toHaveLength(2)
+  const legacy = await claimChatVideoWork(f.works, f.creative, f.owner,
+    { grant: { schema: 1, ...f.source, callId: 'legacy', rootCallId: 'legacy' }, calls: [], evidence: [] })
+  if (legacy.kind !== 'existing') throw new Error('Expected original native parent')
+  expect(existingVideoWorkResult(legacy)).toMatchObject({ client_operation_ids: ids })
+})
 
 it.each(['legacy', 'native-batch', 'missing-task-batch'] as const)('runs the real model-tool/job registry with %s and sends once', async (variant) => {
   const batchEnabled = variant !== 'legacy', missingTaskBatch = variant === 'missing-task-batch'
@@ -158,13 +186,18 @@ it.each(['legacy', 'native-batch', 'missing-task-batch'] as const)('runs the rea
   session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   session.append('turn/start', { turn: 2 })
   const notice = mediaV2Object(JSON.parse(await call('generate_media_operation', { client_operation_id: id }, 2)))
-  expect(notice.code).toBe('invalid_request')
+  expect(notice).toMatchObject({ status: 'unconfirmed', code: 'human_request_required', client_operation_id: id })
+  const recovered = mediaV2Object(JSON.parse(await call('query_media_operation', { client_operation_id: id }, 2)))
+  expect(recovered).toMatchObject({ status: missingTaskBatch ? 'unconfirmed' : 'succeeded', client_operation_id: id })
+  expect(mediaV2Object(recovered.task).id).toBe(task.id)
+  if (missingTaskBatch) expect(recovered.paths).toBeUndefined()
+  else expect(recovered.paths).toHaveLength(2)
   expect(submissions).toBe(1)
 })
 
 
-async function planToolFixture() {
-  const directory = await mkdtemp(join(tmpdir(), 'media-v2-plan-tools-')), ctx = new Context()
+async function planToolFixture(nativeWorks = false) {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'media-v2-plan-tools-'))), ctx = new Context()
   cleanups.push(async () => { await rm(directory, { recursive: true, force: true }) })
   cleanups.push(async () => { await ctx.fiber.dispose() })
   await ctx.plugin(SystemPrompt); await ctx.plugin(Tools); await ctx.plugin(SessionProjections)
@@ -185,28 +218,74 @@ async function planToolFixture() {
   }
   const agent = await makeAgent('original-plan-chat'), otherAgent = await makeAgent('other-plan-chat')
   const requests = new Map<string, Record<string, unknown>>(), calls: { method: string; path: string; body?: unknown }[] = []
-  let currentOwner = 'original-account', allowPlan = true, loseSubmit = false, turn = 1
-  const account = { owner: currentOwner, fetch: async (path: string, init: RequestInit) => {
+  const identity = { accountId: 'original-account', sessionFingerprint: 'synthetic-login' }
+  const current = async () => identity
+  const owner = { ...identity, sessionId: agent.id, workspaceRoot: directory }
+  const works = new VideoWorkStore({ directory: join(directory, 'works'), current })
+  const creative = new CreativeStore({ directory: join(directory, 'creative'), current,
+    video: async () => { throw new Error('Native tool tests cannot submit through legacy video') } })
+  const human = agent.session.snapshotEvents().find(event => event.type === 'user/message')
+  if (human?.type !== 'user/message') throw new Error('Missing logged human request')
+  const source = { messageId: human.data.id, sourceSeq: human.seq, turn: 1 }
+  const nativeBatch = (request: Record<string, unknown>) => {
+    const count = Number(mediaV2Object(request.parameters).count ?? 1)
+    return count === 1 ? undefined : { schema_version: 1, requested_output_count: count, expected_main_output_count: count,
+      output_duration_seconds: 5, total_output_seconds: count * 5, meter: 'total_output_seconds', admission_unit: 'native_operation',
+      admission_weight: 1, partial_policy: 'retain_reservation_until_complete', policy_revision: 'd'.repeat(64) }
+  }
+  const nativeVideo = (model: unknown) => nativeWorks && typeof model === 'string' && model.startsWith('native-video-')
+  let currentOwner = nativeWorks ? `${identity.accountId}:${identity.sessionFingerprint}` : 'original-account'
+  let allowPlan = true, loseSubmit = false, turn = 1, allowedPlan = 'plan-original'
+  const account: MediaV2Account = { owner: currentOwner, fetch: async (path: string, init: RequestInit) => {
     const body: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
     calls.push({ method: init.method ?? 'GET', path, ...body === undefined ? {} : { body } })
     const makeQuote = (request: Record<string, unknown>) => ({ ...request, quote_id: 'quote-' + String(request.client_operation_id),
-      request_sha256: 'a'.repeat(64), retail_cny: '0.30', expires_at: Math.floor(Date.now() / 1000) + 600, operation_state: 'quoted' })
-    const makeTask = (id: string) => ({ id: 'task-' + id, model: 'model-original', kind: 'image', status: 'succeeded', is_final: true,
-      created_at: 1, updated_at: 2, artifacts: ['first', 'second'].map((key, order) => ({ key, order, type: 'image', mime_type: 'image/gif', content_url: `/v1/tasks/task-${id}/artifacts/${key}/content` })) })
+      request_sha256: 'a'.repeat(64), retail_cny: '0.30', expires_at: Math.floor(Date.now() / 1000) + 600, operation_state: 'quoted',
+      ...nativeVideo(request.model) && nativeBatch(request) !== undefined ? { batch: nativeBatch(request) } : {} })
+    const makeTask = (id: string) => {
+      const request = requests.get(id), video = request !== undefined && nativeVideo(request.model)
+      const batch = video && request !== undefined ? nativeBatch(request) : undefined
+      return { id: 'task-' + id, model: nativeWorks ? request?.model : 'model-original', kind: video ? 'video' : 'image', status: 'succeeded', is_final: true,
+        ...batch === undefined ? {} : { batch: { ...batch, received_main_output_count: batch.requested_output_count, completeness: 'complete' } },
+        created_at: 1, updated_at: 2,
+        artifacts: (video ? Array.from({ length: Number(mediaV2Object(request?.parameters).count ?? 1) }, (_, order) => `video-output-${order + 1}`)
+          : ['first', 'second']).map((key, order) => ({ key, order, type: video ? 'video' : 'image', mime_type: video ? 'video/mp4' : 'image/gif',
+          ...batch === undefined ? {} : { role: 'main', output_id: `main-${order + 1}`, output_index: order },
+          content_url: `/v1/tasks/task-${id}/artifacts/${key}/content` })) }
+    }
     let data: unknown
     if (path.endsWith('/models')) data = { capabilities: { media_generation_v2: true, quote_required: true,
-      durable_operation_receipt: true, all_artifacts: true }, models: [] }
+      durable_operation_receipt: true, all_artifacts: true, ...nativeWorks ? { native_video_batch_v1: true } : {} },
+    models: nativeWorks ? ['model-original', 'native-video-one', 'native-video-two'].map(id => ({ id, display_name: id,
+      kind: id === 'model-original' ? 'image' : 'video', model_version: 'v1', enabled: true,
+      parameters_schema: { type: 'object', properties: { prompt: { type: 'string' }, count: { type: 'number' }, duration: { type: 'number' } } },
+      asset_fields: [], intents: [{ id: 'text', label: 'Text', requires_assets: false }], pricing: { display: 'Quote required', quote_required: true } })) : [] }
     else if (path.endsWith('/quotes')) {
       const request = mediaV2Object(body); requests.set(String(request.client_operation_id), request); data = makeQuote(request)
     } else if (path.endsWith('/tasks')) {
       if (loseSubmit) { loseSubmit = false; throw new Error('Lost reply after original acceptance') }
+      if (nativeWorks) {
+        const id = String(mediaV2Object(body).client_operation_id), record = await client.record(account, id)
+        if (nativeVideo(record.request.model)) {
+          expect(record.video_work?.workIds).toHaveLength(Number(record.request.parameters.count ?? 1))
+          for (const workId of record.video_work?.workIds ?? []) {
+            const retained = await works.claim(owner, source, workId)
+            expect(retained).toMatchObject({ kind: 'existing', work: { state: 'linked' } })
+            if (record.video_work?.part === undefined) expect(retained.work.nativeOperationId).toBe(id)
+            else expect(retained.work.nativePlan?.operations).toContainEqual({ clientOperationId: id,
+              shotIds: record.video_work.part.shotIds })
+          }
+        }
+      }
       data = { task: makeTask(String(mediaV2Object(body).client_operation_id)), replayed: false }
     }
     else if (path.includes('/operations/')) {
       const id = path.split('/').at(-1)!, request = requests.get(id)
       if (request === undefined) throw new Error('Missing original request')
       data = { client_operation_id: id, quote_id: 'quote-' + id, state: 'accepted', task: makeTask(id) }
-    } else if (path.includes('/artifacts/')) return new Response('GIF89a exact synthetic original', { headers: { 'content-type': 'image/gif' } })
+    } else if (path.includes('/artifacts/')) return path.includes('/artifacts/video-output-')
+      ? new Response(Buffer.from([0, 0, 0, 16, 102, 116, 121, 112, 109, 112, 52, 50, 0, 0, 0, 0]), { headers: { 'content-type': 'video/mp4' } })
+      : new Response('GIF89a exact synthetic original', { headers: { 'content-type': 'image/gif' } })
     else if (path.includes('/tasks/task-')) data = { task: makeTask(path.split('/').at(-1)!.slice(5)) }
     else throw new Error('Unexpected synthetic path ' + path)
     return new Response(JSON.stringify({ success: true, data }))
@@ -216,12 +295,14 @@ async function planToolFixture() {
       const path = join(directory, filename); await writeFile(path, bytes); return { path }
     },
     publish: async () => { throw new Error('Unused') } }) })
+  const capture = vi.fn(async () => ({ ...account, owner: currentOwner }))
   await ctx.plugin((scope: Context) => {
     registerVideoGenerationIntent(scope)
     scope.inject(['tools', 'jobs'], (owner) => { registerMediaV2Tools(owner, { client, pollIntervalMs: 1, taskTimeoutMs: 2000,
-      capture: async () => ({ ...account, owner: currentOwner }), readAsset: async () => { throw new Error('No upload permitted') },
+      ...nativeWorks ? nativeVideoWorkTools(() => ({ client, store: works, creative, current })) : {},
+      capture, readAsset: async () => { throw new Error('No upload permitted') },
       resolvePlan: async (exec, planId, target, accountOwner) => {
-        if (!allowPlan || accountOwner !== currentOwner || exec.agent?.id !== agent.id || planId !== 'plan-original'
+        if (!allowPlan || accountOwner !== currentOwner || exec.agent?.id !== agent.id || planId !== allowedPlan
           || target.shotIds?.some(id => !['shot-1', 'shot-2'].includes(id)) || target.assetId !== undefined && target.assetId !== 'asset-1') {
           throw new MediaV2Error('plan_access_denied', 'Cannot use this plan in the current scope', 403)
         }
@@ -236,7 +317,14 @@ async function planToolFixture() {
     return mediaV2Object(JSON.parse(response.content.filter(part => part.type === 'text').map(part => part.text).join('')))
   }
   const input = { model: 'model-original', model_version: 'v1', intent: 'text', parameters: { prompt: 'Original exact plan work' }, assets: {} }
-  return { ctx, agent, otherAgent, directory, calls, client, account, input, call,
+  return { ctx, agent, otherAgent, directory, calls, client, account, input, call, capture, works, creative, owner, source,
+    ownedPlan: async () => {
+      allowedPlan = await creative.updatePlan(owner, { kind: 'video', title: 'Owned two-shot plan', brief: 'Two shots in one video', style: 'Natural',
+        characters: [], assets: [], shots: ['shot-1', 'shot-2'].map((id, index) => ({ id, order: index + 1,
+          title: id, durationSeconds: 5, camera: 'Wide', scene: 'Studio', action: 'Walk', prompt: id,
+          dialogue: '', subtitles: '', characterIds: [], assetIds: [] })) })
+      return allowedPlan
+    },
     denyPlan: () => { allowPlan = false }, changeAccount: () => { currentOwner = 'changed-account' },
     workspaceAgent: (): Agent => ({ ...agent, session: Session.create(agent.id, agent.session.snapshotEvents(),
       { ...agent.session.header, cwd: join(directory, 'another-workspace') }) }),
@@ -252,7 +340,7 @@ async function planToolFixture() {
 it.each(['network', 'timeout', 'auth', 'protocol'] as const)('classifies native media failures without replaying the original operation: %s', async (kind) => {
   const f = await planToolFixture(), id = 'c1092a16-2d0b-48cc-a1e9-f9fc2c442457'
   const observed: { path: string; method: string }[] = []
-  const original = f.account.fetch
+  const original = f.account.fetch.bind(f.account)
   const fetch = vi.spyOn(f.account, 'fetch').mockImplementation(async (path, init) => {
     observed.push({ path, method: init.method ?? 'GET' })
     if (path.endsWith('/quotes')) {
@@ -310,6 +398,171 @@ it('keeps an invalid local operation identifier distinct from an observed servic
   expect(result).toMatchObject({ status: 'unconfirmed', code: 'response_invalid', stage: 'query',
     message: '媒体参数或回执格式无法核对，请保留原编号并查询，不要重复生成。' })
   expect(f.calls).toEqual([])
+})
+
+it.each([{}, { client_operation_id: '' }, { client_operation_id: ' \n\t' }].flatMap(args => [false, true].map(nativeWorks => ({ args, nativeWorks }))))('returns original-ID guidance without selecting or querying a task: %j', async ({ args, nativeWorks }) => {
+  const f = await planToolFixture(nativeWorks)
+  const record = vi.spyOn(f.client, 'record'), records = vi.spyOn(f.client, 'records')
+  const query = vi.spyOn(f.client, 'query'), submit = vi.spyOn(f.client, 'submit')
+  const result = await f.call('query_media_operation', args)
+  expect(result).toMatchInlineSnapshot(`
+    {
+      "code": "client_operation_id_required",
+      "message": "缺少原操作编号。请从本聊天原报价、生成或 job_output 回执取得 client_operation_id；已关联计划时读取原 get_creation_plan.native_operations 逐项核对，再用原编号查询。本次未查询或生成任何任务；不要猜测最新任务、重新报价或改用其他模型。",
+      "safe_action": {
+        "required_fields": [
+          "client_operation_id",
+        ],
+        "tool": "query_media_operation",
+      },
+      "stage": "query",
+      "status": "id_required",
+    }
+  `)
+  expect(f.capture).not.toHaveBeenCalled()
+  for (const call of [record, records, query, submit]) expect(call).not.toHaveBeenCalled()
+  expect(f.calls).toEqual([])
+})
+
+it('requires an explicit original ID with several retained operations and then recovers only that operation', async () => {
+  const f = await planToolFixture()
+  const first = await f.call('quote_media_operation', { ...f.input, plan_id: 'plan-original', shot_ids: ['shot-1'] })
+  const second = await f.call('quote_media_operation', { ...f.input, plan_id: 'plan-original', shot_ids: ['shot-2'] })
+  const before = f.calls.length, query = vi.spyOn(f.client, 'query'), records = vi.spyOn(f.client, 'records')
+  const submit = vi.spyOn(f.client, 'submit')
+  f.capture.mockClear()
+  const required = await f.call('query_media_operation', {})
+  expect(required).toMatchObject({ status: 'id_required', code: 'client_operation_id_required' })
+  expect(required.client_operation_id).toBeUndefined()
+  expect(JSON.stringify(required)).not.toContain(first.client_operation_id)
+  expect(JSON.stringify(required)).not.toContain(second.client_operation_id)
+  expect(f.capture).not.toHaveBeenCalled()
+  expect(query).not.toHaveBeenCalled()
+  expect(records).not.toHaveBeenCalled()
+  expect(f.calls).toHaveLength(before)
+  const recovered = await f.call('query_media_operation', { client_operation_id: first.client_operation_id })
+  expect(recovered).toMatchObject({ status: 'succeeded', client_operation_id: first.client_operation_id, origin: first.origin })
+  expect(recovered.paths).toHaveLength(2)
+  expect(query).toHaveBeenCalledWith(expect.objectContaining({ owner: f.account.owner }),
+    first.client_operation_id, expect.any(AbortSignal))
+  expect(f.calls.slice(before).every(call => call.method === 'GET')).toBe(true)
+  expect((await f.client.record(f.account, String(second.client_operation_id))).state).toBe('quoted')
+  expect(submit).not.toHaveBeenCalled()
+})
+
+it('submits one native count-two operation for two works and retains it across model, work-key and legacy retries', async () => {
+  const f = await planToolFixture(true)
+  const batch = await f.works.prepare(f.owner, f.source, 3)
+  const input = { ...f.input, model: 'native-video-one', parameters: { prompt: 'Two complete original videos', count: 2, duration: 5 } }
+  const original = await f.call('quote_media_operation', input), id = String(original.client_operation_id)
+  const record = await f.client.record(f.account, id)
+  expect(record.video_work?.workIds).toEqual(batch.works.slice(0, 2).map(work => work.workId))
+  const started = await f.call('generate_media_operation', { client_operation_id: id })
+  expect(started.status).toBe('background')
+  const job = JobId(String(started.job_id))
+  expect((await f.ctx.jobs.wait(job, 2000, f.agent.id)).status).toBe('completed')
+  const result = mediaV2Object(JSON.parse(f.ctx.jobs.read(job, f.agent.id).result ?? '{}'))
+  expect(result.client_operation_id).toBe(id)
+  expect(result.paths).toHaveLength(2)
+  expect(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/tasks'))).toHaveLength(1)
+  const occupied = await f.works.batchForWork(f.owner, batch.works[0]!.workId)
+  expect(occupied.works.slice(0, 2)).toEqual(batch.works.slice(0, 2).map(work => ({ ...work, state: 'linked', nativeOperationId: id })))
+  expect(occupied.works[2]).toEqual(batch.works[2])
+  for (const retry of [
+    { client_operation_id: '142142a1-0000-4000-8000-000000000011', model: 'native-video-two' },
+    { client_operation_id: '142142a1-0000-4000-8000-000000000012', work_key: 'another-attempt-key' },
+    { client_operation_id: '142142a1-0000-4000-8000-000000000013' },
+  ]) {
+    expect(await f.call('quote_media_operation', { ...input, ...retry })).toMatchObject({ status: 'existing', client_operation_id: id })
+    expect(await f.call('generate_media_operation', { client_operation_id: retry.client_operation_id }))
+      .toMatchObject({ status: 'existing', client_operation_id: id })
+  }
+  const legacy = await f.works.claim(f.owner, { ...f.source, callId: 'legacy-retry-call' }, batch.works[0]!.workId)
+  if (legacy.kind !== 'existing') throw new Error('Legacy retry unexpectedly acquired a new work')
+  expect(existingVideoWorkResult(legacy)).toMatchObject({ status: 'existing', client_operation_id: id,
+    pending_work_ids: [batch.works[2]!.workId], remaining_works: 1 })
+  expect(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/tasks'))).toHaveLength(1)
+  const third = await f.call('quote_media_operation', { ...f.input, model: 'native-video-two', work_key: 'third-concrete-work',
+    work_id: batch.works[2]!.workId, parameters: { prompt: 'Third independently prepared video', count: 1, duration: 5 } })
+  expect(third.status).toBe('quoted')
+  expect(third.client_operation_id).not.toBe(id)
+  const thirdStart = await f.call('generate_media_operation', { client_operation_id: third.client_operation_id })
+  expect(thirdStart.status).toBe('background')
+  expect((await f.ctx.jobs.wait(JobId(String(thirdStart.job_id)), 2000, f.agent.id)).status).toBe('completed')
+  expect(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/tasks'))).toHaveLength(2)
+  expect((await f.works.batchForWork(f.owner, batch.works[2]!.workId)).works[2])
+    .toMatchObject({ state: 'linked', nativeOperationId: third.client_operation_id })
+})
+
+it('assigns distinct automatic operation IDs to two explicitly prepared works without work keys', async () => {
+  const f = await planToolFixture(true)
+  const batch = await f.works.prepare(f.owner, f.source, 2)
+  const input = { ...f.input, model: 'native-video-one', parameters: { prompt: 'Same exact selected video specification', count: 1, duration: 5 } }
+  const first = await f.call('quote_media_operation', { ...input, work_id: batch.works[0]!.workId })
+  const second = await f.call('quote_media_operation', { ...input, work_id: batch.works[1]!.workId })
+  expect(first.status).toBe('quoted')
+  expect(second.status).toBe('quoted')
+  expect(first.client_operation_id).toEqual(expect.any(String))
+  expect(second.client_operation_id).toEqual(expect.any(String))
+  expect(second.client_operation_id).not.toBe(first.client_operation_id)
+  expect((await f.client.record(f.account, String(first.client_operation_id))).video_work?.workIds).toEqual([batch.works[0]!.workId])
+  expect((await f.client.record(f.account, String(second.client_operation_id))).video_work?.workIds).toEqual([batch.works[1]!.workId])
+  expect(await f.works.batchForWork(f.owner, batch.works[0]!.workId)).toEqual(batch)
+  expect(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/quotes'))).toHaveLength(2)
+  expect(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/tasks'))).toHaveLength(0)
+})
+
+it('reports an oversized native count as invalid input without occupying the only prepared work', async () => {
+  const f = await planToolFixture(true)
+  const batch = await f.works.prepare(f.owner, f.source)
+  const quoted = await f.call('quote_media_operation', { ...f.input, model: 'native-video-one',
+    parameters: { prompt: 'Two outputs cannot use one prepared work', count: 2, duration: 5 } })
+  expect(quoted).toMatchObject({ status: 'unconfirmed', code: 'invalid_request', stage: 'quote' })
+  expect(String(quoted.code)).not.toMatch(/network|unavailable/u)
+  expect((await f.client.record(f.account, String(quoted.client_operation_id))).video_work).toBeUndefined()
+  const rejected = await f.call('generate_media_operation', { client_operation_id: quoted.client_operation_id })
+  expect(rejected).toMatchObject({ status: 'unconfirmed', code: 'invalid_request', stage: 'submit' })
+  expect(await f.works.batchForWork(f.owner, batch.works[0]!.workId)).toEqual(batch)
+  expect(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/tasks'))).toHaveLength(0)
+})
+
+it('generates a plan character image without claiming its prepared finished-video work', async () => {
+  const f = await planToolFixture(true)
+  const batch = await f.works.prepare(f.owner, f.source)
+  const original = await f.call('quote_media_operation', { ...f.input, plan_id: 'plan-original', asset_id: 'asset-1' })
+  expect(original.status).toBe('quoted')
+  expect((await f.client.record(f.account, String(original.client_operation_id))).video_work).toBeUndefined()
+  const started = await f.call('generate_media_operation', { client_operation_id: original.client_operation_id })
+  expect(started.status).toBe('background')
+  expect((await f.ctx.jobs.wait(JobId(String(started.job_id)), 2000, f.agent.id)).status).toBe('completed')
+  expect(await f.works.batchForWork(f.owner, batch.works[0]!.workId)).toEqual(batch)
+  const video = await f.call('quote_media_operation', { ...f.input, model: 'native-video-one', parameters: { prompt: 'Use the prepared video work', count: 1, duration: 5 } })
+  expect(video.status).toBe('quoted')
+  expect((await f.client.record(f.account, String(video.client_operation_id))).video_work?.workIds).toEqual([batch.works[0]!.workId])
+  expect(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/tasks'))).toHaveLength(1)
+})
+
+it('rejects an expired native quote before finished-work admission and any task POST', async () => {
+  const f = await planToolFixture(true)
+  const quoted = await f.call('quote_media_operation', { ...f.input, model: 'native-video-one',
+    parameters: { prompt: 'Original expiring videos', count: 2, duration: 5 } })
+  const id = String(quoted.client_operation_id), record = await f.client.record(f.account, id)
+  const firstWork = record.video_work?.workIds[0]
+  if (firstWork === undefined) throw new Error('Missing original prepared work')
+  const batch = await f.works.batchForWork(f.owner, firstWork)
+  const path = join(f.directory, createHash('sha256').update('http://synthetic.invalid\n' + f.account.owner).digest('hex'), id + '.json')
+  const retained = mediaV2Object(JSON.parse(await readFile(path, 'utf8')))
+  mediaV2Object(retained.quote).expires_at = Math.floor(Date.now() / 1000) - 1
+  await writeFile(path, JSON.stringify(retained))
+  const started = await f.call('generate_media_operation', { client_operation_id: id })
+  expect(started.status).toBe('background')
+  const job = JobId(String(started.job_id))
+  expect((await f.ctx.jobs.wait(job, 2000, f.agent.id)).status).toBe('failed')
+  expect(mediaV2Object(JSON.parse(f.ctx.jobs.read(job, f.agent.id).result ?? '{}')))
+    .toMatchObject({ status: 'unconfirmed', code: 'quote_expired', client_operation_id: id })
+  expect(await f.works.batchForWork(f.owner, firstWork)).toEqual(batch)
+  expect((await f.client.record(f.account, id)).state).toBe('quoted')
+  expect(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/tasks'))).toHaveLength(0)
 })
 
 it.each([1, 999])('carries selection constraints through exact tool details without schema rewriting: v%s', async (version) => {
@@ -389,6 +642,9 @@ it.each(['chat', 'account', 'workspace'] as const)('prevents a linked query and 
   const original = await f.call('quote_media_operation', { ...f.input, plan_id: 'plan-original', asset_id: 'asset-1' })
   if (scope === 'account') f.changeAccount()
   const before = f.calls.length, caller = scope === 'chat' ? f.otherAgent : scope === 'workspace' ? f.workspaceAgent() : f.agent
+  const missing = await f.call('query_media_operation', {}, caller)
+  expect(missing).toMatchObject({ status: 'id_required', code: 'client_operation_id_required' })
+  expect(JSON.stringify(missing)).not.toContain(original.client_operation_id)
   for (const name of ['generate_media_operation', 'query_media_operation']) {
     const rejected = await f.call(name, { client_operation_id: original.client_operation_id }, caller)
     expect(rejected.status).toBe('unconfirmed')

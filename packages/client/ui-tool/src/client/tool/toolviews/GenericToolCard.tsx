@@ -31,6 +31,8 @@ export type GenericToolCardProps = ToolCallOwnerProps & {
 }
 
 const MEDIA_FAILURE_KEYS = {
+  'media-id-required': 'error.mediaOperationIdRequired',
+  'media-human-required': 'error.mediaHumanRequestRequired',
   'accepted-queued': 'error.mediaTaskQueued',
   'accepted-pending': 'error.mediaTaskPending',
   'model-parameters': 'error.mediaParameters',
@@ -62,12 +64,34 @@ const MEDIA_FAILURE_KEYS = {
   'unknown': 'error.operationFailed',
 } as const
 
+function mediaDiagnostics(block: GenericToolCardProps['block']): string | undefined {
+  if (!('content' in block)) return undefined
+  for (const entry of block.content) {
+    if (entry.type !== 'text') continue
+    let value: unknown
+    try { value = JSON.parse(entry.text) } catch (_error) { continue }
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) continue
+    const lines: string[] = []
+    for (const key of ['code', 'stage', 'client_operation_id'] as const) {
+      const item: unknown = Object.getOwnPropertyDescriptor(value, key)?.value
+      if (typeof item !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/u.test(item)) continue
+      if (key === 'client_operation_id' && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu.test(item)) continue
+      lines.push(`${key}: ${item}`)
+    }
+    if (lines.length > 0) return lines.join('\n')
+  }
+  return undefined
+}
+
 /** @param props - current tool stage and locale. @returns its preparation or dispatched card. */
 export function GenericToolCard({ toolName, block, cwd, home, openFile, inspect, useDisclosure, t }: GenericToolCardProps) {
   const model = toolRowModel(toolName, block, cwd, home)
   const mediaError = mediaFailure(toolName, block)
   const pending = mediaError === 'accepted-pending' || mediaError === 'accepted-queued'
   const mediaFailureText = mediaError === null ? null : t(MEDIA_FAILURE_KEYS[mediaError])
+  const diagnostics = mediaError === null || !toolName.endsWith('_media_operation') ? undefined : mediaDiagnostics(block)
+  const mediaOutput = mediaFailureText === null ? null : diagnostics === undefined
+    ? mediaFailureText : `${mediaFailureText}\n\n${diagnostics}`
   const mediaFailureSummary = mediaError === 'plan-parameters' ? `${toolName} · ${mediaFailureText}` : mediaFailureText
   const autoReview = model.autoReviewDenial === null
     ? null
@@ -96,7 +120,7 @@ export function GenericToolCard({ toolName, block, cwd, home, openFile, inspect,
       // args interaction. A card is not an args body: a read/write/edit row is
       // single-file AND carries a card, so the card expands under the path link.
       bodyRaw={singleFile || autoReview !== null || mediaError !== null ? null : model.bodyRaw}
-      output={mediaFailureText ?? autoReview?.output ?? model.output}
+      output={mediaOutput ?? autoReview?.output ?? model.output}
       errorSummary={mediaFailureSummary ?? autoReview?.summary ?? model.errorSummary}
       terminal={terminal}
       diff={diff}

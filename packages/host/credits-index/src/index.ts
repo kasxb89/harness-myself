@@ -119,6 +119,7 @@ import type { VideoProjectIdentity, VideoProjectInput, VideoProjectOptions, Vide
 import { CreativeError, CreativeStore, parseCreativePlanChange, type CreativeOperation, type CreativeOwner } from './creative-store.ts'
 import { VideoWorkStore, type VideoWorkClaim } from './video-work-store.ts'
 import { claimChatVideoWork, existingVideoWorkResult, settleVideoWorkPreparation } from './video-work-execution.ts'
+import { nativeVideoWorkTools } from './native-video-work-tools.ts'
 import { creativeOwner, registerCreativeTools } from './creative-tools.ts'
 import { hasCurrentHumanRequest, videoGenerationIntentOf, videoModelChoiceCancelled } from './video-generation-intent.ts'
 import { videoShotInput } from './video-shot-references.ts'
@@ -2756,6 +2757,7 @@ export function apply(ctx: Context, config: Config): void {
   const mediaV2Proxy = createMediaV2Proxy({ client: mediaV2Client,
     requestRejection: demandProxyOptions.requestRejection, capture: captureMediaV2Account })
   registerMediaV2Tools(ctx, { client: mediaV2Client, capture: captureMediaV2Account,
+    ...nativeVideoWorkTools(() => ({ client: mediaV2Client, store: videoWorks, creative, current: creativeIdentity })),
     resolvePlan: async (exec, planId, target, accountOwner) => {
       const identity = await creativeIdentity()
       if (identity === undefined || `${identity.accountId}:${identity.sessionFingerprint}` !== accountOwner) {

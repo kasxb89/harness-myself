@@ -8,7 +8,7 @@ import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { MediaV2Client, MediaV2Error, mediaV2Failure, type MediaV2FailureStage, type MediaV2Account, type MediaV2Record, type MediaV2UploadSource, type MediaV2PlanOrigin, type MediaV2PlanTarget } from './media-v2-client.ts'
 import { mediaV2TaskComplete } from './media-v2-protocol.ts'
 import { mediaRequestSelectionOf } from './media-request-selection.ts'
-import { hasCurrentHumanRequest, videoGenerationIntentOf } from './video-generation-intent.ts'
+import { hasCurrentHumanRequest, videoGenerationIntentOf, type VideoGenerationIntent } from './video-generation-intent.ts'
 
 /** Existing account, file authorization and configured polling used by native tools. */
 export interface MediaV2ToolOptions {
@@ -20,6 +20,12 @@ export interface MediaV2ToolOptions {
   capture(signal: AbortSignal): Promise<MediaV2Account>
   /** Validate the exact local plan/target against this captured account, actual chat and workspace. */
   resolvePlan?(exec: ToolRunContext, planId: string, target: MediaV2PlanTarget, accountOwner: string): Promise<MediaV2PlanOrigin>
+  /** Bind native finished-video coverage; an occupied work returns its original recovery coordinates. */
+  prepareVideoWork?(exec: ToolRunContext, account: MediaV2Account, record: MediaV2Record,
+    workId?: string): Promise<{ record: MediaV2Record } | { existing: Record<string, unknown> }>
+  /** Runs inside the client's never-submitted quotation fence, before any task POST. */
+  admitVideoWork?(exec: ToolRunContext, account: MediaV2Account, record: MediaV2Record,
+    intent: VideoGenerationIntent | undefined): Promise<Record<string, unknown> | undefined>
   readAsset(path: string, exec: ToolRunContext, maximum: number): Promise<{ filename: string; mime: string } & MediaV2UploadSource>
 }
 declare module '@deepseek-ai/dsh-jobs/view' { interface JobKindMap { 'media-runtime': 'media-runtime' } }
@@ -29,10 +35,13 @@ function failure(error: unknown, stage: MediaV2FailureStage = 'operation'): Reco
   const observed = mediaV2Failure(error, stage)
   return { status: 'unconfirmed', code: observed.code, stage: observed.stage, message: observed.message }
 }
+class ExistingVideoWork extends Error {
+  constructor(readonly result: Record<string, unknown>) { super('Original finished work retained'); this.name = 'ExistingVideoWork' }
+}
 /** One identity per human-requested work, independent of model tool-call retries. */
 function operationUUID(exec: ToolRunContext, parts: readonly string[]): string {
   const session = exec.agent?.session
-  if (!hasCurrentHumanRequest(exec)) throw new MediaV2Error('invalid_request', '本轮没有新的用户创作请求；可查询原任务，不能自动新建生成。', 400)
+  if (!hasCurrentHumanRequest(exec)) throw new MediaV2Error('human_request_required', '本轮没有新的用户创作请求；可查询原任务，不能自动新建生成。', 400)
   if (session === undefined) throw new MediaV2Error('auth_required', '请从工作区聊天发起媒体操作。', 401)
   const source = videoGenerationIntentOf(exec)?.grant.sourceSeq
   if (source === undefined) throw new MediaV2Error('invalid_request', '无法确认当前真人请求，尚未提交媒体操作。', 400)
@@ -46,6 +55,7 @@ function result(record: MediaV2Record): Record<string, unknown> {
   const unconfirmedBatch = (count !== 1 || record.quote?.batch !== undefined || record.task?.batch !== undefined)
     && record.task?.status === 'succeeded' && !completed
   return { status: unconfirmedBatch ? 'unconfirmed' : record.task?.status ?? record.state, client_operation_id: record.request.client_operation_id,
+    ...record.video_work === undefined ? {} : { work_id: record.video_work.workIds[0], work_ids: record.video_work.workIds },
     model: record.request.model, intent: record.request.intent,
     ...record.origin === undefined ? {} : { origin: record.origin }, ...record.quote === undefined ? {} : { quote: record.quote },
     ...record.task === undefined ? {} : { task: record.task },
@@ -92,10 +102,16 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
   }
   const start = async (exec: ToolRunContext, id: string): Promise<Record<string, unknown>> => {
     const jobs = ctx.get('jobs'), agent = exec.agent
+    const workIntent = videoGenerationIntentOf(exec)
     if (jobs === undefined || agent === undefined) throw new MediaV2Error('jobs_unavailable', '后台任务服务未就绪，尚未提交生成。', 503)
     const account = await options.capture(exec.signal), key = `${account.owner}:${id}`
-    const original = await options.client.record(account, id)
+    let original = await options.client.record(account, id)
     await validateRecord(exec, account, original, original.state === 'quoted' && original.task === undefined)
+    if (original.state === 'quoted' && original.task === undefined && options.prepareVideoWork !== undefined) {
+      const prepared = await options.prepareVideoWork(exec, account, original)
+      if ('existing' in prepared) return prepared.existing
+      original = prepared.record
+    }
     const previous = active.get(key)
     if (previous !== undefined) return { status: 'background', job_id: previous, client_operation_id: id,
       ...original.origin === undefined ? {} : { origin: original.origin }, message: '原任务已在后台运行，请使用原 job_output，不会重复生成。' }
@@ -110,7 +126,10 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
             let record = await options.client.record(account, id)
             const admission = record.state === 'quoted' && record.task === undefined
             await validateRecord(context, account, record, admission)
-            record = admission ? await options.client.submit(account, id, signal) : await options.client.query(account, id, signal)
+            record = admission ? await options.client.submit(account, id, signal, async (candidate) => {
+              const existing = await options.admitVideoWork?.(context, account, candidate, workIntent)
+              if (existing !== undefined) throw new ExistingVideoWork(existing)
+            }) : await options.client.query(account, id, signal)
             while (record.task?.is_final !== true) {
               job.updateProgress(record.task?.status === 'running' ? '生成或处理中' : '等待原任务结果')
               await delay(record.task?.kind === 'image' ? options.imagePollIntervalMs ?? options.pollIntervalMs
@@ -125,6 +144,8 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
             }
             return { status: record.task !== undefined && mediaV2TaskComplete(record.task, record.quote?.batch) ? 'completed' : 'failed', result: JSON.stringify(result(record)) }
           } catch (error) {
+            if (error instanceof ExistingVideoWork) return { status: 'failed', detail: 'ORIGINAL_VIDEO_WORK_RETAINED',
+              result: JSON.stringify(error.result) }
             return { status: abort.signal.aborted || lifetime.signal.aborted ? 'killed' : 'failed',
               detail: 'MEDIA_OPERATION_UNCONFIRMED', result: JSON.stringify({ ...failure(error, 'query'), client_operation_id: id }) }
           }
@@ -185,12 +206,13 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
       parameters: { type: 'object', properties: {}, additionalProperties: true, required: true },
       assets: { type: 'object', properties: {}, additionalProperties: true, required: true },
       client_operation_id: { type: 'string' }, work_key: { type: 'string' }, plan_id: { type: 'string' },
+      work_id: { type: 'string', description: 'Host-issued finished-video work_id from prepare_video_works. Reuse it for the same work across native or legacy routes. A native batch covers its complete count from this starting work; images do not consume finished-video work ids.' },
       shot_ids: { type: 'array', items: { type: 'string' } }, asset_id: { type: 'string' },
       reconfirm_price: { type: 'boolean', description: 'Only after the human explicitly asks to reconfirm the original price. Requires the original client_operation_id; never set automatically after failure or unknown status.' } }, output,
     async execute(args, exec): Promise<Record<string, unknown>> {
       let id: string | undefined
       try {
-        if (!hasCurrentHumanRequest(exec)) throw new MediaV2Error('invalid_request', '本轮没有新的用户创作请求，请查询原任务。', 400)
+        if (!hasCurrentHumanRequest(exec)) throw new MediaV2Error('human_request_required', '本轮没有新的用户创作请求，请查询原任务。', 400)
         if (args.reconfirm_price === true && args.client_operation_id === undefined) {
           throw new MediaV2Error('invalid_request', '重新核价必须使用原操作编号，请先核对原报价。', 400)
         }
@@ -206,10 +228,17 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
           { ...args.shot_ids === undefined ? {} : { shotIds: args.shot_ids },
             ...args.asset_id === undefined ? {} : { assetId: args.asset_id } })
         id = args.client_operation_id ?? operationUUID(exec, ['operation', args.model, args.work_key ?? 'primary',
+          ...args.work_id === undefined ? [] : ['video-work', args.work_id],
           ...origin === undefined ? [] : [JSON.stringify(origin)]])
-        return result(await options.client.quote(account, { client_operation_id: id, model: args.model,
+        let record = await options.client.quote(account, { client_operation_id: id, model: args.model,
           model_version: args.model_version, intent: args.intent, parameters: args.parameters, assets: args.assets }, exec.signal, origin,
-        args.reconfirm_price === true ? { reconfirmPrice: true } : undefined))
+        args.reconfirm_price === true ? { reconfirmPrice: true } : undefined)
+        if (record.state === 'quoted' && record.task === undefined && options.prepareVideoWork !== undefined) {
+          const prepared = await options.prepareVideoWork(exec, account, record, args.work_id)
+          if ('existing' in prepared) return prepared.existing
+          record = prepared.record
+        }
+        return result(record)
       } catch (error) { return { ...failure(error, 'quote'), ...id === undefined ? {} : { client_operation_id: id } } }
     },
   })), 'credits-index: V2 exact quote tool')
@@ -219,27 +248,33 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
     parameters: { client_operation_id: { type: 'string', required: true } }, output,
     async execute(args, exec): Promise<Record<string, unknown>> {
       try {
-        if (!hasCurrentHumanRequest(exec)) throw new MediaV2Error('invalid_request', '本轮没有新的用户创作请求，请查询原任务。', 400)
+        if (!hasCurrentHumanRequest(exec)) throw new MediaV2Error('human_request_required', '本轮没有新的用户创作请求，请查询原任务。', 400)
         return await start(exec, args.client_operation_id)
       } catch (error) { return { ...failure(error, 'submit'), client_operation_id: args.client_operation_id } }
     },
   })), 'credits-index: V2 receipt-first generation tool')
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'query_media_operation',
-    description: 'Read the exact original V2 operation/task and save every original output when ready. This never generates media. Pending, unknown, 404, timeout and partial downloads retain the operation; recover again with the same ID rather than resubmitting. GIF remains animated, vectors are files and every layer/output is returned. No first-output slicing.',
-    parameters: { client_operation_id: { type: 'string', required: true } }, output,
+    description: 'Read the exact original V2 operation/task and save every original output when ready. This never generates media. Supply the original client_operation_id from this chat’s quote, generation or job_output receipt, or the owned creation plan’s native_operations. Without an ID, return id_required with query guidance only; do not infer the latest operation or list another chat’s receipts. Pending, unknown, 404, timeout and partial downloads retain the operation; recover again with the same ID rather than resubmitting. GIF remains animated, vectors are files and every layer/output is returned. No first-output slicing.',
+    parameters: { client_operation_id: { type: 'string', description: 'Exact original V2 operation UUID. Omit only to receive guidance for recovering the original ID; no task is selected or queried.' } }, output,
     async execute(args, exec): Promise<Record<string, unknown>> {
+      const id = args.client_operation_id
+      if (id === undefined || id.trim() === '') return {
+        status: 'id_required', code: 'client_operation_id_required', stage: 'query',
+        safe_action: { tool: 'query_media_operation', required_fields: ['client_operation_id'] },
+        message: '缺少原操作编号。请从本聊天原报价、生成或 job_output 回执取得 client_operation_id；已关联计划时读取原 get_creation_plan.native_operations 逐项核对，再用原编号查询。本次未查询或生成任何任务；不要猜测最新任务、重新报价或改用其他模型。',
+      }
       try {
         const account = await options.capture(exec.signal)
-        const original = await options.client.record(account, args.client_operation_id)
+        const original = await options.client.record(account, id)
         await validateRecord(exec, account, original)
-        let record = await options.client.query(account, args.client_operation_id, exec.signal)
+        let record = await options.client.query(account, id, exec.signal)
         if (record.task !== undefined && mediaV2TaskComplete(record.task, record.quote?.batch)) {
           await validateRecord(exec, account, record)
-          record = await options.client.saveArtifacts(account, args.client_operation_id, exec.signal)
+          record = await options.client.saveArtifacts(account, id, exec.signal)
         }
         return result(record)
-      } catch (error) { return { ...failure(error, 'query'), client_operation_id: args.client_operation_id } }
+      } catch (error) { return { ...failure(error, 'query'), client_operation_id: id } }
     },
   })), 'credits-index: V2 original result query tool')
 }

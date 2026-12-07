@@ -22,6 +22,26 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it.each([
+  ['id_required', 'client_operation_id_required', 'error.mediaOperationIdRequired'],
+  ['unconfirmed', 'human_request_required', 'error.mediaHumanRequestRequired'],
+  ['unconfirmed', 'network_unavailable', 'error.networkFailure'],
+  ['unconfirmed', 'service_unavailable', 'error.serviceUnavailable'],
+] as const)('shows safe native media recovery details for %s/%s', (status, code, key) => {
+  const id = '142142a1-48e0-4d41-80c6-be2eb5527da9'
+  const text = JSON.stringify({ status, code, stage: 'query', client_operation_id: id,
+    message: 'private provider stack https://private.invalid?secret=not-for-display', token: 'secret-value' })
+  const block = result({ call: { name: 'query_media_operation', argsRaw: '{}' }, content: [{ type: 'text', text }] })
+  const view = render(<GenericToolCard {...props('query_media_operation', block)} />)
+  expect(view.getByText(zh[key])).toBeTruthy()
+  fireEvent.click(view.getByRole('button'))
+  expect(view.container.textContent).toContain(`code: ${code}`)
+  expect(view.container.textContent).toContain(`client_operation_id: ${id}`)
+  expect(view.container.textContent).not.toContain('private provider stack')
+  expect(view.container.textContent).not.toContain('secret-value')
+  expect(block.content).toEqual([{ type: 'text', text }])
+})
+
 const t: GenericToolCardProps['t'] = makeTranslate(zh, commonZh)
 
 const running = (over?: Partial<StartedToolCall>): StartedToolCall => {
