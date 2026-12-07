@@ -86,7 +86,7 @@ describe('CI workflow', () => {
         .toContainEqual(expect.objectContaining({ name: 'Build', run: command }))
     }
     const scripts = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> }
-    expect(scripts.scripts['build:lib:host']).toContain('tsc -b tsconfig.host.json')
+    expect(scripts.scripts['build:lib:host']).toContain('scripts/host-typescript.ts -b tsconfig.host.json')
     expect(scripts.scripts['build:lib:client']).toContain('tsc -b tsconfig.client.json')
     expect(scripts.scripts.typecheck).toBe('npm run build:lib:host && npm run typecheck:contracts-ready')
   })
@@ -672,7 +672,10 @@ describe('CI workflow', () => {
     const wineGates = readFileSync(resolve(root, 'scripts/wine-windows-gates.sh'), 'utf8')
 
     expect(wineGates).toContain(
-      'wine_node "$scratch/logs/host-tsc.log" --max-old-space-size=4096 "$tsc_js" -b tsconfig.host.json --pretty false',
+      'host_tsc_heap_mb="$(node "$repo_root/scripts/host-typescript.ts" --print-heap)"',
+    )
+    expect(wineGates).toContain(
+      'DSH_HOST_TSC_HEAP_MB="$host_tsc_heap_mb" wine_node "$scratch/logs/host-tsc.log" scripts/host-typescript.ts -b tsconfig.host.json --pretty false',
     )
   })
 

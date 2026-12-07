@@ -59,7 +59,7 @@ describe('Harness model prefix and redirects', () => {
       const chunks = await complete('https://8.133.202.230/harness/v1')
       expect(chunks.find(chunk => chunk.type === 'finish')).toMatchObject({ reason: { kind: 'error', failure: {
         code: 'HTTP_REQUEST_TIMEOUT', status: 408,
-        message: '请求超时，提交状态未确认。请检查网络或减少图片后手动重试。',
+        message: '请求超时，提交状态未确认。',
       } } })
       expect(JSON.stringify(chunks)).not.toContain('private')
       const policy = adapter('https://8.133.202.230/harness/v1').providerRetryPolicy('product-relay')

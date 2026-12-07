@@ -1,8 +1,8 @@
-/** One same-human-turn recovery after a proved local or gateway zero-effect refusal. */
+/** Owned managed text retries with capped backoff and proved same-human model recovery. */
 import { setTimeout as delay } from 'node:timers/promises'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
-import { LlmError, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { LlmError, isAgentLoopRequest, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import { ApiSessionAgentController, hasApiSessionSubagentOwner } from './agent.ts'
 import { awaitPromptModel, recoverPromptModel, refreshPromptModelConfiguration } from './prompt-model.ts'
@@ -18,17 +18,51 @@ interface AttemptOwner {
   readonly selectionRevision: number
   readonly reasoningEffort: string | undefined
   used: boolean
+  retries: number
 }
+
+/** Automatic recovery of an ordinary managed chat step with capped exponential backoff. */
+export interface ManagedTextRetryConfig {
+  /** Optional finite recovery-action limit per step; omitted keeps retrying transient failures, zero retains proved-refusal recovery. */
+  readonly maxRetries?: number
+  /** Positive integral initial exponential-backoff delay in milliseconds (default 1000). */
+  readonly initialDelayMs?: number
+  /** Positive integral maximum delay, at least the initial delay (default 10000). */
+  readonly maxDelayMs?: number
+}
+
+interface RecoveryGuard {
+  readonly turn: number
+  readonly step: number
+  readonly model: string
+  readonly provider: string
+  readonly owner: string
+  readonly managedScope: string
+  readonly selectionRevision: number
+  readonly reasoningEffort: string | undefined
+  readonly humanId: string
+  readonly humanSeq: number
+}
+
+const TRANSIENT_TEXT_CODES = [
+  'TRANSPORT', 'TIMEOUT', 'STREAM_CLOSED', 'UPSTREAM_ERROR', 'SERVER', 'SERVER_BUSY', 'HTTP_REQUEST_TIMEOUT', 'EMPTY_RESPONSE',
+]
 
 /**
  * Register product-gateway recovery on the existing failed-attempt hook.
- * Confined gateway receipts and owned local preflight facts are distinct; ordinary retries remain separate.
+ * Receipts govern model reassembly; only typed transient text failures enter automatic retry.
  * @param ctx - Session Controller owner, including its lifetime and account-binding event.
  * @param agents - Session-local model selection owner; global defaults are never saved here.
+ * @param config - Capped backoff and optional same-step recovery budget; zero preserves receipt-only recovery.
  */
-export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAgentController): void {
+export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAgentController, config: ManagedTextRetryConfig = {}): void {
+  const maxRetries = config.maxRetries
+  const backoff = { initialDelayMs: config.initialDelayMs ?? 1000, maxDelayMs: config.maxDelayMs ?? 10000 }
+  const policy = resolveRetryPolicy(maxRetries === undefined ? { mode: 'always', backoff }
+    : { mode: 'normal', maxRetries, retryableCodes: [...TRANSIENT_TEXT_CODES, 'RATE_LIMIT', 'REQUEST_NOT_SUBMITTED'], backoff },
+  'session-controller.managedTextRetry')
   const attempts = new WeakMap<Agent, AttemptOwner>()
-  const guards = new WeakMap<Agent, { turn: number; model: string; provider: string; owner: string; managedScope: string }>()
+  const guards = new WeakMap<Agent, RecoveryGuard>()
   const active = new Set<Promise<RequestErrorAction>>()
   const preparations = new Set<Promise<void>>()
   const lifetime = new AbortController()
@@ -37,7 +71,32 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
     if (fiber === ownerFiber && fiber.state === FiberState.UNLOADING) lifetime.abort(new Error('Session model recovery unloading'))
   })
   const owner = (): string | undefined => ctx.waterfall('api-session/prompt-owner', () => undefined)
+
+  function assertGuard(agent: Agent, guard: RecoveryGuard, signal: AbortSignal, incomingStep?: number): void {
+    signal.throwIfAborted()
+    const authority = ctx.sessionProjections.stateOf(agent.session, 'peerSessionRelay')
+    const attempt = attempts.get(agent)
+    const step = incomingStep ?? attempt?.step
+    if (guard.owner !== owner() || authority?.open !== true || authority.turn !== guard.turn
+      || attempt?.turn !== guard.turn || step === undefined || step < guard.step) {
+      throw new LlmError('会话或登录账号已变化，本次不再提交。', 'ABORTED')
+    }
+    // A later step owns normal model selection and admission. Recovery freezes
+    // only its failed step; the account and lifetime still belong to this turn.
+    if (step > guard.step) return
+    const selection = agents.selectionFor(agent)
+    const current = selection.current
+    if (selection.revision !== guard.selectionRevision || current.provider !== guard.provider
+      || current.model !== guard.model || current.reasoningEffort !== guard.reasoningEffort
+      || authority.human?.id !== guard.humanId || authority.human.seq !== guard.humanSeq) {
+      throw new LlmError('会话、登录账号或模型选择已变化，本次不再提交。', 'ABORTED')
+    }
+  }
+
   ctx.on('agent/request', async ({ agent, turn, step, signal }, next) => {
+    const guard = guards.get(agent)
+    if (guard !== undefined && guard.turn !== turn) guards.delete(agent)
+    else if (guard !== undefined) assertGuard(agent, guard, AbortSignal.any([signal, lifetime.signal]), step)
     const capturedOwner = owner()
     const selection = agents.selectionFor(agent)
     const selectionRevision = selection.revision
@@ -50,16 +109,60 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
       managedScope: model?.limits?.managedScope,
       selectionRevision, reasoningEffort,
       used: previous?.turn === turn && previous.used,
+      retries: previous?.turn === turn && previous.step === step ? previous.retries : 0,
     })
     if (guards.get(agent)?.turn !== turn) guards.delete(agent)
     return config
   })
+
+  async function retryText(
+    payload: Parameters<import('@deepseek-ai/cordis').Events['agent/request-error']>[0],
+    next: () => Promise<RequestErrorAction>,
+    captured: AttemptOwner,
+  ): Promise<RequestErrorAction> {
+    const { agent, turn, step, provider, model, signal } = payload
+    const combined = AbortSignal.any([signal, lifetime.signal])
+    if (combined.aborted || maxRetries === 0 || maxRetries !== undefined && captured.retries >= maxRetries
+      || model === undefined || captured.turn !== turn || captured.step !== step
+      || captured.provider !== provider || captured.model !== model || captured.managedScope === undefined
+      || captured.owner === undefined || captured.owner === 'signed-out'
+      || hasApiSessionSubagentOwner(ctx, agent.session, agent) || ctx.get('tokenMeter') === undefined) return
+    const authority = ctx.sessionProjections.stateOf(agent.session, 'peerSessionRelay')
+    if (authority?.open !== true || authority.turn !== turn || authority.human === undefined) return
+    const guard: RecoveryGuard = {
+      turn, step, provider, model, owner: captured.owner, managedScope: captured.managedScope,
+      selectionRevision: captured.selectionRevision, reasoningEffort: captured.reasoningEffort,
+      humanId: authority.human.id, humanSeq: authority.human.seq,
+    }
+    assertGuard(agent, guard, combined)
+    captured.retries += 1
+    const previousPolicy = payload.retryPolicy
+    const previousSignal = payload.signal
+    // The existing executor owns durable countdown events and its cancellable wait.
+    // Its fixed policy key cannot reset the budget when transient codes change.
+    payload.retryPolicy = policy
+    payload.signal = combined
+    let action: RequestErrorAction
+    try { action = await next() } finally {
+      payload.retryPolicy = previousPolicy
+      payload.signal = previousSignal
+    }
+    assertGuard(agent, guard, combined)
+    if (action?.kind !== 'retry' || action.reassemble === true) return
+    guards.set(agent, guard)
+    return { kind: 'retry', signal: lifetime.signal }
+  }
 
   async function recover(
     payload: Parameters<import('@deepseek-ai/cordis').Events['agent/request-error']>[0],
     next: () => Promise<RequestErrorAction>,
   ): Promise<RequestErrorAction> {
     const { agent, turn, step, provider, model, failure, hasOutput, signal } = payload
+    const captured = attempts.get(agent)
+    const transient = TRANSIENT_TEXT_CODES.includes(failure.code) || failure.code === 'RATE_LIMIT' && failure.status === 429
+    if (maxRetries !== 0 && transient) {
+      return captured?.managedScope === undefined ? next() : retryText(payload, next, captured)
+    }
     const temporaryRefusal = failure.code === 'REQUEST_NOT_SUBMITTED' && failure.textRetry !== undefined
     const preparationChanged = failure.code === 'MODEL_PREPARATION_CHANGED' && failure.modelPreparationChange !== undefined
     const configurationChanged = preparationChanged || failure.code === 'MODEL_CONFIG_CHANGED' && failure.modelConfigChange !== undefined
@@ -68,9 +171,9 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
         : failure.code === 'MODEL_UNAVAILABLE_NOT_SUBMITTED'
           ? failure.textReselection : undefined
     if (proof === undefined) return next()
-    const captured = attempts.get(agent)
     const combined = AbortSignal.any([signal, lifetime.signal])
-    if (combined.aborted || hasOutput !== false || model === undefined || captured === undefined || captured.used
+    if (combined.aborted || hasOutput !== false || model === undefined || captured === undefined
+      || captured.used && !(temporaryRefusal && maxRetries !== 0)
       || captured.turn !== turn || captured.step !== step || captured.provider !== provider || captured.model !== model
       || proof.model !== model
       || (preparationChanged ? failure.status !== undefined || failure.requestId !== undefined
@@ -80,12 +183,15 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
       || proof.origin !== 'https://8.133.202.230' || proof.managedScope !== captured.managedScope
       || captured.owner === undefined || captured.owner === 'signed-out' || captured.owner !== owner()
       || hasApiSessionSubagentOwner(ctx, agent.session, agent)) return
+    if (temporaryRefusal && maxRetries !== 0) return retryText(payload, next, captured)
+    if (maxRetries !== undefined && maxRetries > 0 && captured.retries >= maxRetries) return
     const meter = ctx.get('tokenMeter')
     if (meter === undefined) return
     const capturedOwner = captured.owner
     const authority = ctx.sessionProjections.stateOf(agent.session, 'peerSessionRelay')
     if (authority === undefined) throw new Error('api-session: required peerSessionRelay projection is not registered')
     if (!authority.open || authority.turn !== turn || authority.human === undefined) return
+    const human = authority.human
     const assertCurrent = (): void => {
       combined.throwIfAborted()
       if (captured.owner !== owner()) throw new LlmError('登录账号已变化，本次不再提交。', 'ABORTED')
@@ -98,6 +204,7 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
     if (current.provider !== provider || current.model !== model || revision !== captured.selectionRevision
       || current.reasoningEffort !== captured.reasoningEffort) return
     captured.used = true
+    if (maxRetries !== 0) captured.retries += 1
     try {
       const constraints: Omit<import('./prompt-model.ts').PromptModelRecoveryConstraints, 'confirmedUnavailable'> = {
         managedScope: proof.managedScope,
@@ -129,7 +236,10 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
         if (revision !== selection.revision || latest.provider !== current.provider || latest.model !== current.model
           || latest.reasoningEffort !== current.reasoningEffort) return
         if (!configurationChanged && !temporaryRefusal) agents.selectForNextRequest(agent, replacement)
-        guards.set(agent, { ...replacement, turn, owner: capturedOwner, managedScope: proof.managedScope })
+        guards.set(agent, { ...replacement, turn, step, owner: capturedOwner, managedScope: proof.managedScope,
+          selectionRevision: selection.revision, reasoningEffort: selection.current.reasoningEffort,
+          humanId: human.id, humanSeq: human.seq,
+        })
         return { kind: 'retry', reassemble: true, signal: lifetime.signal }
       }), combined)
     } catch (error) {
@@ -147,13 +257,17 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
     if (!isAgentLoopRequest(request)) { yield* next(); return }
     const agent = ctx.agents.currentInitiator()
     const guard = agent === undefined ? undefined : guards.get(agent)
-    if (guard === undefined || agent === undefined || request.provider !== guard.provider || request.model !== guard.model) {
+    if (guard === undefined || agent === undefined) {
       yield* next(); return
     }
     const combined = request.signal === undefined ? lifetime.signal : AbortSignal.any([request.signal, lifetime.signal])
+    assertGuard(agent, guard, combined)
+    if (attempts.get(agent)?.step !== guard.step) { yield* next(); return }
     const preparation = (async () => {
-      combined.throwIfAborted()
-      if (guard.owner !== owner()) throw new LlmError('登录账号已变化，本次不再提交。', 'ABORTED')
+      assertGuard(agent, guard, combined)
+      if (request.provider !== guard.provider || request.model !== guard.model) {
+        throw new LlmError('模型路由已变化，本次不再提交。', 'ABORTED')
+      }
       const target = await ctx.llm.resolveModelInfo(request.provider, request.model, combined)
       const meter = ctx.get('tokenMeter')
       const output = request.maxTokens
@@ -167,12 +281,11 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
         || pressure > (target.textCapabilities?.maxInputTokens ?? Number.POSITIVE_INFINITY)) {
         throw new LlmError('原输入超出替代模型的可用容量，本次未发送；原内容已保留。', 'MODEL_RESELECTION_CAPACITY')
       }
-      combined.throwIfAborted()
-      if (guard.owner !== owner()) throw new LlmError('登录账号已变化，本次不再提交。', 'ABORTED')
+      assertGuard(agent, guard, combined)
     })()
     preparations.add(preparation)
     try { await preparation } finally { preparations.delete(preparation) }
-    combined.throwIfAborted()
+    assertGuard(agent, guard, combined)
     yield* next()
   }, { prepend: true })
 

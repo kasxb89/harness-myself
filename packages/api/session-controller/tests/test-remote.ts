@@ -97,6 +97,7 @@ export interface TestSessionRemoteDefaults {
   readonly defaultModelSelection: () => AgentModelSelection
   readonly cwd: string
   readonly nativeOpen?: boolean
+  readonly managedTextRetry?: { readonly maxRetries?: number; readonly initialDelayMs?: number; readonly maxDelayMs?: number }
   readonly saveDefaultModelSelection?: (selection: AgentModelSelection) => void | Promise<void>
   readonly openPath?: (path: string, signal: AbortSignal) => Promise<void>
   readonly fileApplications?: SessionControllerInternals['fileApplications']
@@ -297,6 +298,7 @@ function installControllers(
       ctx,
       {
         ...defaults.nativeOpen === undefined ? {} : { nativeOpen: defaults.nativeOpen },
+        ...defaults.managedTextRetry === undefined ? {} : { managedTextRetry: defaults.managedTextRetry },
       },
       {
         ...defaults.openPath === undefined ? {} : { openPath: defaults.openPath },

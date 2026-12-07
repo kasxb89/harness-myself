@@ -41,6 +41,7 @@ import {
   attributionHeaders,
   cloneTextCapabilities, effectiveTextCapability, textCapabilityImageAvailable, textCapabilityRouteAvailable,
   contentHasImage,
+  isAgentLoopRequest,
   LlmAdapter,
   LlmError,
   ReasoningEffortId,
@@ -484,6 +485,7 @@ export class PiAiAdapter extends LlmAdapter {
     }
     let receipt: GatewayReceipt | undefined
     const gatewayState: {
+      transportStarted: boolean
       balanceRejected: boolean
       requestTimeout: boolean
       status: number | undefined
@@ -494,7 +496,8 @@ export class PiAiAdapter extends LlmAdapter {
       transportFailure: LlmError | undefined
       httpFailure: LlmError | undefined
     } = {
-      balanceRejected: false, requestTimeout: false, status: undefined, textReselection: undefined, modelConfigFailure: undefined,
+      transportStarted: false, balanceRejected: false, requestTimeout: false, status: undefined,
+      textReselection: undefined, modelConfigFailure: undefined,
       modelPriceFailure: undefined, textRetryFailure: undefined, transportFailure: undefined, httpFailure: undefined,
     }
     let hasOutput = false
@@ -537,6 +540,7 @@ export class PiAiAdapter extends LlmAdapter {
     authorizedConfig === undefined ? undefined : () => this.config.modelConfigStatus?.(options.provider, authorizedConfig)
       ?? Promise.resolve('unavailable'))
     const requestFetch: typeof globalThis.fetch = async (input, init) => {
+      gatewayState.transportStarted = true
       try {
         const response = await (guardedFetch ?? globalThis.fetch)(input, init)
         gatewayState.httpFailure = providerHttpFailure(response.status)
@@ -635,7 +639,7 @@ export class PiAiAdapter extends LlmAdapter {
           } else if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.requestTimeout && !options.signal?.aborted) {
             yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure: {
               code: 'HTTP_REQUEST_TIMEOUT', status: 408,
-              message: '请求超时，提交状态未确认。请检查网络或减少图片后手动重试。',
+              message: '请求超时，提交状态未确认。',
             } } }, receipt)
           } else if (chunk.type === 'finish' && chunk.reason.kind === 'error' && gatewayState.balanceRejected && !options.signal?.aborted) {
             yield withGatewayReceipt({ ...chunk, reason: { kind: 'error', failure: { code: 'INSUFFICIENT_BALANCE', message: '余额不足，请充值' } } }, receipt)
@@ -662,6 +666,7 @@ export class PiAiAdapter extends LlmAdapter {
       }
     } catch (error: unknown) {
       let failure: LlmError
+      let observedRequestFailure = false
       if (gatewayState.modelConfigFailure !== undefined && !options.signal?.aborted && !watchdog.signal.aborted) {
         failure = gatewayState.modelConfigFailure
       } else if (gatewayState.textRetryFailure !== undefined && !hasOutput && !options.signal?.aborted && !watchdog.signal.aborted) {
@@ -671,19 +676,32 @@ export class PiAiAdapter extends LlmAdapter {
       } else if (gatewayState.textReselection !== undefined && !hasOutput && !options.signal?.aborted && !watchdog.signal.aborted) {
         failure = rejectedWithoutSubmission(gatewayState.textReselection)
       } else if (gatewayState.requestTimeout && !options.signal?.aborted) {
-        failure = new LlmError('请求超时，提交状态未确认。请检查网络或减少图片后手动重试。', 'HTTP_REQUEST_TIMEOUT', { status: 408, cause: error })
+        failure = new LlmError('请求超时，提交状态未确认。', 'HTTP_REQUEST_TIMEOUT', { status: 408, cause: error })
+        observedRequestFailure = true
       } else if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
         failure = new LlmError(`pi-ai stream idle timeout after ${streamIdleTimeoutMs}ms`, 'TIMEOUT', { cause: error })
+        observedRequestFailure = true
       } else if (options.signal?.aborted) {
         failure = new LlmError('pi-ai request aborted by caller', 'ABORTED', { cause: error })
       } else if (gatewayState.balanceRejected) failure = new LlmError('余额不足，请充值', 'INSUFFICIENT_BALANCE', { cause: error })
-      else if (gatewayState.transportFailure !== undefined) failure = gatewayState.transportFailure
-      else if (error instanceof LlmError) failure = error
-      else if (gatewayState.httpFailure !== undefined) failure = new LlmError(gatewayState.httpFailure.message,
-        gatewayState.httpFailure.code, { ...gatewayState.httpFailure.failure, cause: error })
-      else if (receipt !== undefined) failure = new LlmError(error instanceof Error ? error.message : String(error), 'UNKNOWN', { cause: error })
+      else if (gatewayState.transportFailure !== undefined) {
+        failure = gatewayState.transportFailure
+        observedRequestFailure = true
+      } else if (error instanceof LlmError && error.code === 'STREAM_CLOSED') {
+        failure = gatewayState.httpFailure === undefined ? error : new LlmError(gatewayState.httpFailure.message,
+          gatewayState.httpFailure.code, { ...gatewayState.httpFailure.failure, cause: error })
+        observedRequestFailure = true
+      } else if (error instanceof LlmError) failure = error
+      else if (gatewayState.httpFailure !== undefined) {
+        failure = new LlmError(gatewayState.httpFailure.message,
+          gatewayState.httpFailure.code, { ...gatewayState.httpFailure.failure, cause: error })
+        observedRequestFailure = true
+      } else if (receipt !== undefined) failure = new LlmError(error instanceof Error ? error.message : String(error), 'UNKNOWN', { cause: error })
       else throw error
-      if (receipt === undefined) throw failure
+      // Agent recovery consumes terminal request outcomes, not escaped SDK throws.
+      // Other callers and unobserved defects retain their existing throw behavior.
+      if (receipt === undefined && !(isAgentLoopRequest(options) && gatewayState.transportStarted
+        && observedRequestFailure)) throw failure
       yield withGatewayReceipt({ type: 'finish', reason: { kind: options.signal?.aborted ? 'aborted' : 'error', failure: failure.failure } }, receipt)
     } finally {
       consumer.abort('pi-ai stream consumer stopped')

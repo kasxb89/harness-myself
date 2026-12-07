@@ -127,7 +127,7 @@ const handle = await ctx.agents.create({
 
 `turn/end` 声明的类型是 `TurnEndCancelCause`；取消时，循环在其中记录一份新的 `AgentCancelCause`，保留调用方的 `kind` 和 hook 的 `reason` 文本。实时 `AbortSignal.reason` 仍是调用方的那个对象，传输层可能向其添加属性——Node 的 fetch 会给它赋一个 `stack`——因此这份拷贝既让该调用栈不进入日志，也让结束事件保持可追加。
 
-最终适配器选择、分发与迭代失败以终止结束的形式到达并进入 `agent/request-error`；处理该失败的监听器返回 `{ kind: 'retry' }` 且不调用 `next()`，未被处理的失败则是终态。循环提供失败的 `model` 与 `hasOutput`；缺少输出事实不能授权安全换型。可选的 `reassemble: true` 动作刷新提示词和工具组装，但不重复 pre-step 副作用或用户消息准入。它的进程内 owner signal 可取消本轮，包括后续工具步骤与 SDK 等待；轮次关闭时移除订阅，普通重试及后续轮次保持独立。Middleware、结果处理、工具及其他扩展失败仍会抛出并直接关闭轮次——插件失败结束的是轮次，不是循环。取消后未分发的模型工具调用会收到合成的 `tool/call` 加 `ABORTED_BEFORE_DISPATCH` 结果对。
+最终适配器选择、分发与迭代失败以终止结束的形式到达并进入 `agent/request-error`；处理该失败的监听器返回 `{ kind: 'retry' }` 且不调用 `next()`，未被处理的失败则是终态。循环提供失败的 `model` 与 `hasOutput`；缺少输出事实不能授权安全换型。可选的 `reassemble: true` 动作刷新提示词和工具组装，但不重复 pre-step 副作用或用户消息准入。任何重试动作均可携带进程内 owner signal，取消本轮的后续准备、工具步骤与 SDK 等待。即使持续重试，每轮也只按信号订阅一次；轮次关闭时移除全部订阅，后续轮次保持独立。Middleware、结果处理、工具及其他扩展失败仍会抛出并直接关闭轮次——插件失败结束的是轮次，不是循环。取消后未分发的模型工具调用会收到合成的 `tool/call` 加 `ABORTED_BEFORE_DISPATCH` 结果对。
 
 关闭失败步骤之前，驱动器为每个尚无结果的 assistant 工具调用记录错误结果。已有 `tool/call` 记录但尚无已提交结果的调用获得 `TOOL_OUTCOME_UNKNOWN`；没有调用记录的请求获得 `TOOL_NOT_STARTED`。已提交的结果保持完整，已启动的派发先结算再恢复，轮次保留原始失败。这些结果让后续请求使用配对完整的工具历史，而不自动重试结果不明的操作。
 

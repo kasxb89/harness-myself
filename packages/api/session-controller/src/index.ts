@@ -26,7 +26,7 @@ import { SessionFileReferences } from './file-references.ts'
 import { ApiSessionList } from './list.ts'
 import { buildModelCatalog, hasProviderApiKey } from './catalog.ts'
 import { installModelSelectionProjection } from './model-selection-projection.ts'
-import { registerRequestModelRecovery } from './request-model-recovery.ts'
+import { registerRequestModelRecovery, type ManagedTextRetryConfig } from './request-model-recovery.ts'
 import { SessionSkillCatalog } from './skill-catalog.ts'
 import { SessionMediaReferences } from './media-references.ts'
 import { ArchivedSessionGate } from './archived-session-gate.ts'
@@ -100,6 +100,9 @@ export interface Config {
   readonly peerResultBytes?: number
   /** Maximum UTF-8 bytes of one complete sender-framed peer message. */
   readonly peerMessageBytes?: number
+  /** Managed text transient recovery uses capped backoff.
+   * An explicit retry limit is optional; zero retains proved-refusal recovery. */
+  readonly managedTextRetry?: ManagedTextRetryConfig
 }
 
 /** Deployment policy after schema defaults have been applied. */
@@ -109,6 +112,7 @@ type ResolvedConfig = Config & {
   readonly peerReadLimit: number
   readonly peerResultBytes: number
   readonly peerMessageBytes: number
+  readonly managedTextRetry: ManagedTextRetryConfig & { readonly initialDelayMs: number; readonly maxDelayMs: number }
 }
 
 /** Host integrations replaceable by direct unit tests. */
@@ -148,6 +152,11 @@ export class SessionController extends TypertRemoteService {
     peerReadLimit: z.natural().min(1).default(30),
     peerResultBytes: z.natural().min(1024).default(32768),
     peerMessageBytes: z.natural().min(256).default(16384),
+    managedTextRetry: z.object({
+      maxRetries: z.natural().max(Number.MAX_SAFE_INTEGER),
+      initialDelayMs: z.natural().min(1).default(1000),
+      maxDelayMs: z.natural().min(1).default(10000),
+    }).default({}),
   })
 
   private readonly agents: ApiSessionAgentController
@@ -181,7 +190,7 @@ export class SessionController extends TypertRemoteService {
       maxResultBytes: resolved.peerResultBytes, maxMessageBytes: resolved.peerMessageBytes,
     })
     this.commands = new SessionCommandController(ctx, this.agents, process.cwd())
-    registerRequestModelRecovery(ctx, this.agents)
+    registerRequestModelRecovery(ctx, this.agents, resolved.managedTextRetry)
     ctx.effect(() => ctx.fileUploads.registerAgentResolver(async (sessionId) => {
       const result = await this.agents.resolveAgent(sessionId)
       if ('error' in result) throw result.error

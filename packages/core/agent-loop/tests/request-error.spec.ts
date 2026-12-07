@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { installModelSelection } from '@deepseek-ai/dsh-agent'
@@ -31,6 +32,86 @@ function fail(message: string, code: string): () => never {
 }
 
 describe('agent/request-error', () => {
+  it('keeps one subscription through twelve retries, cancels preparation and releases the next turn', async () => {
+    const adapter = new MockAdapter([
+      ...Array.from({ length: 12 }, () => fail('temporary failure', 'TRANSPORT')),
+      textResponse('independent next turn'),
+    ])
+    const ctx = await harness(adapter)
+    const owner = new AbortController()
+    const preparing = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    try {
+      const agent = await ctx.agentLoop.create(SessionId('continuous-retry-owner-subscription'), { provider: 'mock', model: 'mock' })
+      let preparations = 0
+      ctx.on('agent/request', async ({ signal }, next) => {
+        if (++preparations === 13) {
+          preparing.resolve(undefined)
+          await release.promise
+          signal.throwIfAborted()
+        }
+        return await next()
+      })
+      ctx.on('agent/request-error', async () => ({ kind: 'retry', signal: owner.signal }))
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'first request' }], source: { kind: 'user' } }))
+      await preparing.promise
+      expect(getEventListeners(owner.signal, 'abort')).toHaveLength(1)
+      owner.abort()
+      release.resolve(undefined)
+      await agent.whenIdle()
+      expect(adapter.requests).toHaveLength(12)
+      expect(getEventListeners(owner.signal, 'abort')).toHaveLength(0)
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'independent request' }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+      expect(adapter.requests).toHaveLength(13)
+      const endings = agent.session.snapshotEvents().flatMap(event => event.type === 'turn/end' ? [event.data.reason.kind] : [])
+      expect(endings).toEqual(['aborted', 'completed'])
+    } finally {
+      owner.abort()
+      release.resolve(undefined)
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('cancels an ordinary partial retry when its owner is disposed during the next request preparation', async () => {
+    const adapter = new MockAdapter([[
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text: 'interrupted prefix' },
+      { type: 'finish', reason: { kind: 'error', failure: { code: 'TRANSPORT', message: 'connection closed' } } },
+    ], textResponse('must not send')])
+    const ctx = await harness(adapter)
+    const owner = new AbortController()
+    const preparing = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    try {
+      const agent = await ctx.agentLoop.create(SessionId('ordinary-retry-owner-preparation'), { provider: 'mock', model: 'mock' })
+      let preparations = 0
+      ctx.on('agent/request', async ({ signal }, next) => {
+        if (++preparations === 2) {
+          preparing.resolve(undefined)
+          await release.promise
+          signal.throwIfAborted()
+        }
+        return await next()
+      })
+      ctx.on('agent/request-error', async ({ hasOutput }) => {
+        expect(hasOutput).toBe(true)
+        return { kind: 'retry', signal: owner.signal }
+      })
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'one human request' }], source: { kind: 'user' } }))
+      await preparing.promise
+      owner.abort()
+      release.resolve(undefined)
+      await agent.whenIdle()
+      expect(adapter.requests).toHaveLength(1)
+      expect(agent.session.snapshotEvents().find(event => event.type === 'turn/end')).toMatchObject({ data: { reason: { kind: 'aborted' } } })
+    } finally {
+      owner.abort()
+      release.resolve(undefined)
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('reassembles a selected model in the same step without claiming or admitting the human message again', async () => {
     const adapter = new MockAdapter([fail('reselect safely', 'SYNTHETIC_ZERO_SEND'), textResponse('ok')])
     const ctx = await harness(adapter)
@@ -79,13 +160,13 @@ describe('agent/request-error', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it('releases a recovery owner when its turn settles so disposal does not cancel a later ordinary turn', async () => {
+  it.each([false, true])('releases a recovery owner when its turn settles so disposal does not cancel a later turn (reassemble=%s)', async (reassemble) => {
     const adapter = new MockAdapter([fail('reselect safely', 'SYNTHETIC_ZERO_SEND'), textResponse('first'), textResponse('second')])
     const ctx = await harness(adapter)
     try {
       const agent = await ctx.agentLoop.create(SessionId('recovery-owner-next-turn'), { provider: 'mock', model: 'first' })
       const owner = new AbortController()
-      ctx.on('agent/request-error', async () => ({ kind: 'retry', reassemble: true, signal: owner.signal }))
+      ctx.on('agent/request-error', async () => ({ kind: 'retry', ...reassemble ? { reassemble: true } : {}, signal: owner.signal }))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'first request' }], source: { kind: 'user' } }))
       await agent.whenIdle()
       owner.abort()

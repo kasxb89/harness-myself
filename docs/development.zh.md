@@ -81,13 +81,15 @@ Host 与 Client 保持两个 aggregate program，是因为两侧在相同键下�
 根构建按生成依赖排序：
 
 ```sh
-tsc -b tsconfig.host.json
+pnpm exec tsx scripts/host-typescript.ts -b tsconfig.host.json
 tsdown --env.DSH_BUILD_FACE host
 pnpm --filter @deepseek-ai/dsh-desktop run bundle
 tsc -b tsconfig.client.json
 tsdown --env.DSH_BUILD_FACE client
 pnpm run build:web
 ```
+
+普通构建、产物构建、`typecheck`、`lint`、pre-push 检查与 Wine 中的 Host 编译共用同一内存策略。当物理内存与容器限制共同决定的有效内存预算至少为 8 GiB 时，编译器获得至少 6144 MiB 的老生代堆空间；16 GiB 机器选择 6144 MiB。更大的预算按比例增加，默认最高为 8192 MiB。策略为其他工作预留至少 2 GiB 且不少于有效内存的四分之一。更小的预算选择较低堆空间并打印警告。`DSH_HOST_TSC_HEAP_MB` 可在该预留范围内指定正整数 MiB 值；无效值在编译前直接失败。这限制的是编译器的老生代堆空间，不是进程或系统的总内存。
 
 `pnpm run build --artifacts-only` 产出相同的 project 和应用产物，但只检查并编译各 compiler face 的现有包 reference。必需的 Linux 与 Windows 普通构建以及公开 `typecheck` 还检查仓库级测试和脚本 program。CI benchmark 准备阶段还对其临时 library 输出使用 `--noCheck`，由这些必需构建负责诊断；其他产物 builder 保留包检查（[理由](../.agents/notes/implemented/process/2026-10-05-pr-artifact-typechecks.zh.md)）。
 

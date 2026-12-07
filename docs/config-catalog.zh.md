@@ -241,6 +241,19 @@ export interface Config {
   readonly peerResultBytes?: number
   /** Maximum UTF-8 bytes of one complete sender-framed peer message. */
   readonly peerMessageBytes?: number
+  /** Managed text transient recovery uses capped backoff.
+   * An explicit retry limit is optional; zero retains proved-refusal recovery. */
+  readonly managedTextRetry?: ManagedTextRetryConfig
+}
+
+/** Automatic recovery of an ordinary managed chat step with capped exponential backoff. */
+export interface ManagedTextRetryConfig {
+  /** Optional finite recovery-action limit per step; omitted keeps retrying transient failures, zero retains proved-refusal recovery. */
+  readonly maxRetries?: number
+  /** Positive integral initial exponential-backoff delay in milliseconds (default 1000). */
+  readonly initialDelayMs?: number
+  /** Positive integral maximum delay, at least the initial delay (default 10000). */
+  readonly maxDelayMs?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-session-controller -->

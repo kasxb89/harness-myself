@@ -19,6 +19,8 @@
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
+# The native process sees Linux cgroup limits that Windows Node under Wine may not expose.
+host_tsc_heap_mb="$(node "$repo_root/scripts/host-typescript.ts" --print-heap)"
 # The scratch tree has no Git metadata or Windows Git executable.
 DSH_CLIENT_COMMIT_HASH="$(git -C "$repo_root" rev-parse HEAD)"
 export DSH_CLIENT_COMMIT_HASH
@@ -247,7 +249,7 @@ grep -q '^smoke: win32 x64' "$scratch/logs/smoke.log" || { echo 'wine-windows-ga
 # outputs, then compile and bundle the Client face.
 # Both statuses are captured so one failure cannot hide the other's result.
 build_gate() {
-  wine_node "$scratch/logs/host-tsc.log" --max-old-space-size=4096 "$tsc_js" -b tsconfig.host.json --pretty false || return $?
+  DSH_HOST_TSC_HEAP_MB="$host_tsc_heap_mb" wine_node "$scratch/logs/host-tsc.log" scripts/host-typescript.ts -b tsconfig.host.json --pretty false || return $?
   wine_node "$scratch/logs/host-tsdown.log" "$tsdown_js" --env.DSH_BUILD_FACE host || return $?
   (cd apps/desktop && wine_node "$scratch/logs/desktop-tsdown.log" "../../$tsdown_js") || return $?
   wine_node "$scratch/logs/client-tsc.log" "$tsc_js" -b tsconfig.client.json --pretty false || return $?

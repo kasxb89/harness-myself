@@ -5,6 +5,7 @@ import { relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import ts from 'typescript'
+import { hostTypeScriptArguments } from './host-typescript.ts'
 import { pnpmCommand } from './release/process.ts'
 
 type CompilationMode = 'checked' | 'benchmark-emit'
@@ -57,14 +58,16 @@ export function compileReferencedProjects(
     throw new Error(`compile-referenced-projects: ${configPath} requires noEmit: true to exclude its aggregate program`)
   }
   const compiler = fileURLToPath(import.meta.resolve('typescript/bin/tsc'))
-  const result = spawnSync(process.execPath, [
-    ...face === 'host' ? ['--max-old-space-size=4096'] : [],
-    compiler,
+  const args = [
     '-b',
     ...mode === 'benchmark-emit' ? ['--noCheck'] : [],
     // Relative arguments keep the complete workspace graph below Windows' command-line limit.
     ...references.map(reference => relative(root, reference.path)),
-  ], { cwd: root, stdio: 'inherit' })
+  ]
+  const result = spawnSync(process.execPath, face === 'host' ? hostTypeScriptArguments(args) : [compiler, ...args], {
+    cwd: root,
+    stdio: 'inherit',
+  })
   if (result.error !== undefined) throw result.error
   if (result.status !== 0) {
     throw new Error(`compile-referenced-projects: ${face} compiler exited with ${String(result.status ?? result.signal)}`)

@@ -77,13 +77,15 @@ Six packages split Host and Client tsconfigs: `api/remotes`, `api/gateway`, `api
 The root build follows the generated dependency order:
 
 ```sh
-tsc -b tsconfig.host.json
+pnpm exec tsx scripts/host-typescript.ts -b tsconfig.host.json
 tsdown --env.DSH_BUILD_FACE host
 pnpm --filter @deepseek-ai/dsh-desktop run bundle
 tsc -b tsconfig.client.json
 tsdown --env.DSH_BUILD_FACE client
 pnpm run build:web
 ```
+
+Host compilation in normal builds, artifact builds, `typecheck`, `lint`, pre-push checks, and Wine uses the same memory policy. The compiler receives at least 6144 MiB of old space when the effective physical or container memory budget is at least 8 GiB; a 16 GiB machine selects 6144 MiB. Larger budgets scale to a default maximum of 8192 MiB. The policy reserves at least 2 GiB and one quarter of effective memory for other work. Smaller budgets select a lower heap and print a warning. `DSH_HOST_TSC_HEAP_MB` accepts a positive whole MiB override within that reserve; invalid values fail before compilation. This limits the compiler's old space, not total process or system memory.
 
 `pnpm run build --artifacts-only` emits the same project and application artifacts while checking and compiling only the existing package references of each compiler face. Required Linux and Windows normal builds and public `typecheck` also check the repository-wide test and script programs. CI benchmark preparation additionally uses `--noCheck` for its disposable library outputs, relying on those required builds for diagnostics; other artifact builders keep package checking ([rationale](../.agents/notes/implemented/process/2026-10-05-pr-artifact-typechecks.md)).
 

@@ -111,7 +111,7 @@ turn/end
 
 输入通过同一个 inbox 到达驱动器；注入的上下文等待一条唤醒消息。AgentLoop 的持久 `inbox` 投影使待处理输入在没有活跃 Agent 时仍可读取。
 
-`agent/pre-step` 接纳、改写或拒绝输入；首次领取为空或被拒绝时，关闭不含步骤的轮次。组装与 `step/start` 后，`agent/request` 和 `prepareCall()` 先解析路由，再提交提示词与用户消息；取消时两者均不提交。准入依据已准备调用的能力。每次尝试刷新事实、协调提示词、仅接纳一次用户消息、恢复上下文、记录并冻结请求。普通重试跳过组装和 pre-step；`reassemble: true` 重试重建提示词与工具，不重新领取收件箱或接纳用户；已有内容或用量时禁止。Surface 替换和图片省略开启新序列，未变化的恢复延续序列。提示词使用 `system/message` 历史，按能力记录更新。首个步骤在用户之前预留系统头。包装监听器保留序列声明（[循环契约](../packages/core/agent-loop/README.zh.md#understand-the-implementation)；[系统消息决策](../.agents/notes/implemented/architecture/2026-09-02-system-prompt-as-surface-node.zh.md)）。
+`agent/pre-step` 接纳、改写或拒绝输入；首次领取为空或被拒绝时，关闭不含步骤的轮次。组装与 `step/start` 后，`agent/request` 和 `prepareCall()` 先解析路由，再提交提示词与用户消息；取消时两者均不提交。准入依据已准备调用的能力。每次尝试刷新事实、协调提示词、仅接纳一次用户消息、恢复上下文、记录并冻结请求。任何重试均可将所属组件生命周期绑定到轮次取消，每个信号只绑定一次，轮次关闭即移除全部绑定。普通重试跳过组装和 pre-step；`reassemble: true` 重试重建提示词与工具，不重新领取收件箱或接纳用户；已有内容或用量时禁止。Surface 替换和图片省略开启新序列，未变化的恢复延续序列。提示词使用 `system/message` 历史，按能力记录更新。首个步骤在用户之前预留系统头。包装监听器保留序列声明（[循环契约](../packages/core/agent-loop/README.zh.md#understand-the-implementation)；[系统消息决策](../.agents/notes/implemented/architecture/2026-09-02-system-prompt-as-surface-node.zh.md)）。
 
 循环的不可变请求支持取消，仅对冻结对象复用冻结证据；[agent-loop](../packages/core/agent-loop/README.zh.md) 负责构建。模型上限临时收紧时，实例保留显式输出意图；请求头仅记录生效参数。
 
