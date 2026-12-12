@@ -10,7 +10,8 @@ it('selects H3 notation only for the exact generation model without guessing fro
 
 it('keeps clip formatting local and compact while separating exact dialogue from background music', () => {
   expect(Buffer.byteLength(MINIMAX_H3_PROMPT_GUIDANCE)).toBeLessThanOrEqual(4000)
-  expect(MINIMAX_H3_PROMPT_GUIDANCE).toContain('<d>[Chinese]我在这里等你。</d>')
+  expect(MINIMAX_H3_PROMPT_GUIDANCE).not.toMatch(/<d>.*?<\/d>|我在这里等你/u)
+  expect(MINIMAX_H3_PROMPT_GUIDANCE).toContain('Omit dialogue tags for shots without speech.')
   expect(MINIMAX_H3_PROMPT_GUIDANCE).toContain('integrated_multimodal_description, overall_soundscape, non_diegetic_music')
   expect(MINIMAX_H3_PROMPT_GUIDANCE).toContain('not proof that the resulting speech, lips or subtitles match')
   expect(MINIMAX_H3_PROMPT_GUIDANCE).toContain('Default to Simplified Chinese')

@@ -2048,6 +2048,28 @@ describe('durable account-bound video projects', () => {
     expect(fixture.submitted).toBe(0)
   })
 
+  it('keeps H3 silent shots free of dialogue examples and preserves actual dialogue in its own shot', async () => {
+    const fixture = await setup([15])
+    vi.spyOn(fixture.provider, 'model').mockResolvedValue({ id: 'MiniMax-H3', durations: [15] })
+    const build = vi.spyOn(fixture.provider, 'build')
+    const line = '<d>[Chinese]请保留原句。</d>'
+    const input = {
+      prompt: '雨天街景，只保留指定声音。',
+      totalDurationSeconds: 45,
+      shotPrompts: ['只听雨声，无对白。', `店主说：${line}`, '镜头拉远，纯音乐，无人声。'],
+    }
+    const manifest = await prepareVideoProject(fixture.options, input, 'chat-one', fixture.workspace, fixture.provider, fixture.editor, fixture.signal)
+    expect(build).toHaveBeenCalledTimes(3)
+    for (const [i, segment] of manifest.segments.entries()) {
+      const prompt = build.mock.calls[i]![2]
+      expect(segment.prompt).toBe(prompt)
+      expect(segment.request.prompt).toBe(prompt)
+      expect(prompt).toContain(input.shotPrompts[i])
+      expect(i === 1 ? prompt.replace(line, '') : prompt).not.toMatch(/<\/?d>|原句|我在这里等你/u)
+    }
+    expect(fixture.submitted).toBe(0)
+  })
+
   it('adds H3 native speech guidance without changing or double-wrapping the supplied line', async () => {
     const fixture = await setup([15])
     vi.spyOn(fixture.provider, 'model').mockResolvedValue({ id: 'MiniMax-H3', durations: [15] })
@@ -2063,8 +2085,9 @@ describe('durable account-bound video projects', () => {
     expect(prompt).toContain(input.prompt)
     expect(prompt.split('<d>[Chinese]你好，世界。</d>')).toHaveLength(2)
     expect(prompt).toContain('MiniMax-H3 原生音画表达：integrated_multimodal_description 描述本镜画面、动作和对白；overall_soundscape 只描述环境与非语言声音；non_diegetic_music 只描述背景配乐。')
-    expect(prompt).toContain('仅对本镜明确要求发声的原句使用 <d>[原语言]原句</d>，中文台词使用 <d>[Chinese]原句</d>；原句与标点逐字保留，已有标签不重复包裹。说话人标识、动作和语气放在 <d> 外。')
-    expect(prompt).toContain('画外旁白使用 says in an off-screen voiceover，并在对应 <d> 后明确画内角色嘴唇保持闭合；需要显示的字幕用英文双引号括起原文，不翻译。')
+    expect(prompt.match(/<d>.*?<\/d>/gu)).toEqual(['<d>[Chinese]你好，世界。</d>'])
+    expect(manifest.segments[0]?.request.prompt).toBe(prompt)
+    expect(prompt).toContain('不要朗读标记、说明或在片尾追加人声。')
     expect(fixture.submitted).toBe(0)
   })
 

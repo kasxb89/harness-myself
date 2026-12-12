@@ -278,8 +278,9 @@ function segmentPrompt(input: VideoProjectInput, model: string, index: number, c
   ]
   if (model === 'MiniMax-H3') {
     parts.push('MiniMax-H3 原生音画表达：integrated_multimodal_description 描述本镜画面、动作和对白；overall_soundscape 只描述环境与非语言声音；non_diegetic_music 只描述背景配乐。')
-    parts.push('仅对本镜明确要求发声的原句使用 <d>[原语言]原句</d>，中文台词使用 <d>[Chinese]原句</d>；原句与标点逐字保留，已有标签不重复包裹。说话人标识、动作和语气放在 <d> 外。')
-    parts.push('画外旁白使用 says in an off-screen voiceover，并在对应 <d> 后明确画内角色嘴唇保持闭合；需要显示的字幕用英文双引号括起原文，不翻译。')
+    // H3 can speak dialogue examples even when they appear in formatting instructions.
+    parts.push('仅朗读本镜指定的台词，保留已有语言标记和标点。没有台词时不生成人声。不要朗读标记、说明或在片尾追加人声。')
+    parts.push('画外旁白期间画内角色嘴唇保持闭合；需要显示的字幕用英文双引号括起原文，不翻译。')
   }
   return parts.join('\n\n')
 }
