@@ -87,6 +87,9 @@ describe('modality schema boundary', () => {
 
 describe('request image policy bounds', () => {
   it.each([
+    ['historicalImageSoftBudgetBytes', 0, /historicalImageSoftBudgetBytes must be a positive safe integer/],
+    ['historicalImageSoftBudgetBytes', 1.5, /historicalImageSoftBudgetBytes must be a positive safe integer/],
+    ['historicalImageSoftBudgetBytes', Number.MAX_SAFE_INTEGER + 1, /historicalImageSoftBudgetBytes must be a positive safe integer/],
     ['requestImagePixelBudget', 0, /requestImagePixelBudget must be a positive safe integer/],
     ['requestImagePixelBudget', Number.MAX_SAFE_INTEGER + 1, /requestImagePixelBudget must be a positive safe integer/],
     ['requestImageMaxBytes', 0, /requestImageMaxBytes must be a positive safe integer/],
@@ -105,5 +108,11 @@ describe('request image policy bounds', () => {
     expect(() => {
       assertServiceable(programmatic)
     }).toThrow(message)
+  })
+  it('keeps history previews opt-in and preserves a configured budget', () => {
+    const route = { api: 'openai-completions' as const, baseURL: 'https://acme.test', models: [{ id: 'm' }] }
+    expect(resolveProfiles({ acme: route }).get('acme')?.historicalImageSoftBudgetBytes).toBeUndefined()
+    expect(resolveProfiles({ acme: { ...route, historicalImageSoftBudgetBytes: 4194304 } }).get('acme')?.historicalImageSoftBudgetBytes).toBe(4194304)
+    expect(routeWith({ historicalImageSoftBudgetBytes: 0 })).toThrow()
   })
 })

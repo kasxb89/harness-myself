@@ -1,8 +1,12 @@
 /** HTTP transport confinement for the product's deployed Harness model API. */
 import { randomUUID } from 'node:crypto'
+import { promisify } from 'node:util'
+import { constants, gzip } from 'node:zlib'
 import { LlmAttemptId, LlmError, ProviderRequestId } from '@deepseek-ai/dsh-llm'
 import type { LlmTextReselectionProof, LlmTextRetryProof } from '@deepseek-ai/dsh-llm'
 import type { HarnessModelConfigRequest } from './harness-account.ts'
+
+const compress = promisify(gzip)
 
 /** Prepared route identity required before accepting a chat request's zero-send evidence. */
 export interface HarnessTextReselectionRequest {
@@ -137,6 +141,8 @@ export async function harnessBalanceRejected(response: Response): Promise<boolea
 
 /**
  * Protect the deployed Harness prefix on its shared production authority.
+ * Large versioned product chat JSON travels gzip-encoded when smaller. The
+ * live account check runs after compression and before the only dispatch.
  * @param baseUrl - Configured model API root.
  * @param onResponse - Optional transport observer, including rejected HTTP responses.
  * @param reselection - Prepared managed route identity; absent prevents accepting reselection evidence.
@@ -188,9 +194,28 @@ export function harnessFetch(
     headers.delete('X-Yunshu-Text-Attempt-Id')
     if (chatPost) headers.set('X-Yunshu-Text-Reselection', '1')
     if (authorizedConfig !== undefined) {
-      if (!chatPost || url.search !== '' || !matchesRequest(init?.body, {
+      const sameIdentity = canProve && reselection.model === authorizedConfig.model
+        && reselection.managedScope === authorizedConfig.scope
+      if (!chatPost || url.search !== '' || !sameIdentity && !matchesRequest(init?.body, {
         model: authorizedConfig.model, managedScope: authorizedConfig.scope,
       })) throw new LlmError('The SDK request does not match the authorized model configuration', 'INVALID_REQUEST')
+
+      // The experimental worker shim exposes a gzip stub but no gzip level constants.
+      if (production && sameIdentity && typeof init?.body === 'string' && !headers.has('content-encoding')
+        && headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
+        && Object.hasOwn(constants, 'Z_BEST_SPEED')) {
+        const bytes = Buffer.byteLength(init.body)
+        if (bytes > 64 * 1024) {
+          init.signal?.throwIfAborted()
+          const encoded = await compress(init.body, { level: constants.Z_BEST_SPEED })
+          init.signal?.throwIfAborted()
+          if (encoded.byteLength < bytes) {
+            init = { ...init, body: encoded }
+            headers.set('Content-Encoding', 'gzip')
+            headers.set('Content-Length', String(encoded.byteLength))
+          }
+        }
+      }
       const authorized = await authorizeConfig?.()
       if (authorized !== true) {
         if (authorized === false && await configStatus?.() === 'stale') {

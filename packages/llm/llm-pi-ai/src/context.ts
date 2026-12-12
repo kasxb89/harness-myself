@@ -6,7 +6,7 @@
 
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { contentHasImage, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError, offloadedImageText, projectOffloadedImages, requestImageHandleText, requiredImageOffload } from '@deepseek-ai/dsh-llm'
-import type { ContentBlock, GenerateOptions, ImageAttachmentAccessResolver, Message, RequestMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, ImageAttachmentAccessResolver, ImageBlock, Message, RequestMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type {
   AttachmentId,
   AttachmentStore,
@@ -66,7 +66,7 @@ function assertSupportedHistory(messages: readonly RequestMessage[]): void {
 
 function userContent(
   blocks: readonly ContentBlock[],
-  requestImages: ReadonlyMap<AttachmentId, RequestImageAttachment>,
+  requestImages: ReadonlyMap<ImageBlock, RequestImageAttachment>,
   resolveImageAccess: ImageAttachmentAccessResolver,
 ): string | (TextContent | ImageContent)[] {
   const content: (TextContent | ImageContent)[] = []
@@ -76,7 +76,7 @@ function userContent(
         if (block.text.length > 0) content.push({ type: 'text', text: block.text })
         break
       case 'image': {
-        const version = requestImages.get(block.attachment.attachmentId) as RequestImageAttachment
+        const version = requestImages.get(block) as RequestImageAttachment
         content.push({
           type: 'text',
           text: requestImageHandleText(block.attachment, version, resolveImageAccess(block.attachment)),
@@ -113,7 +113,7 @@ async function prepareRequestImages(
   attachments: AttachmentStore,
   budget: PiImageRequestBudget,
   signal?: AbortSignal,
-): Promise<Map<AttachmentId, RequestImageAttachment>> {
+): Promise<Map<ImageBlock, RequestImageAttachment>> {
   const refs = new Map<AttachmentId, ImageAttachmentRef>()
   for (const message of messages) collectImageRefs(message.content, refs)
   const orderedRefs = [...refs.values()]
@@ -124,7 +124,83 @@ async function prepareRequestImages(
   for (const [index, ref] of orderedRefs.entries()) {
     versions.set(ref.attachmentId, prepared[index] as RequestImageAttachment)
   }
-  return versions
+  const occurrences = new Map<ImageBlock, RequestImageAttachment>()
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (block.type === 'image' && block.offloaded !== true) {
+        occurrences.set(block, versions.get(block.attachment.attachmentId) as RequestImageAttachment)
+      }
+    }
+  }
+  return occurrences
+}
+
+/** Keep the current human's entire tool loop at full request-image quality. */
+function historicalImageBoundary(messages: readonly RequestMessage[]): number {
+  let boundary = -1
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index] as RequestMessage
+    if (message.role === 'assistant' && boundary >= 0) break
+    if (message.role === 'user' && 'source' in message && message.source.kind === 'user') boundary = index
+  }
+  if (boundary < 0) return -1
+  for (let index = boundary - 1; index >= 0; index--) {
+    const message = messages[index] as RequestMessage
+    if (message.role !== 'assistant' || message.source.replayState === undefined) continue
+    const replay = toPiAssistant(message)
+    if (replay.api !== 'dsh-foreign' && ['stop', 'toolUse', 'length'].includes(replay.stopReason)) return index
+  }
+  return -1
+}
+
+/**
+ * Prefer small, still-visible previews only for successfully consumed history
+ * whose original remains readable in this tool world. This is a soft transport
+ * target, not a compaction event or a reason to retry a provider request.
+ */
+async function prepareHistoricalPreviews(
+  messages: readonly RequestMessage[],
+  versions: Map<ImageBlock, RequestImageAttachment>,
+  images: PiImageRequestContext,
+  budget: PiImageRequestBudget,
+  signal?: AbortSignal,
+): Promise<void> {
+  const soft = images.historicalImageSoftBudgetBytes
+  if (soft === undefined) return
+  const base64Bytes = (bytes: number): number => Math.ceil(bytes / 3) * 4
+  let total = 0
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (block.type === 'image' && block.offloaded !== true) total += base64Bytes((versions.get(block) as RequestImageAttachment).bytes)
+    }
+  }
+  if (total <= soft) return
+  const boundary = historicalImageBoundary(messages)
+  if (boundary < 0) return
+  const previewBudget = { maxPixels: Math.min(budget.maxPixels, 1024 * 1024), maxBytes: Math.min(budget.maxBytes, 128 * 1024) }
+  const previews = new Map<AttachmentId, RequestImageAttachment>()
+  for (const message of messages.slice(0, boundary)) {
+    for (const block of message.content) {
+      if (total <= soft) return
+      if (block.type !== 'image' || block.offloaded === true) continue
+      const original = versions.get(block) as RequestImageAttachment
+      if (original.bytes <= previewBudget.maxBytes || !images.resolveImageAccess(block.attachment)?.readonlyPath) continue
+      let preview = previews.get(block.attachment.attachmentId)
+      if (preview === undefined) {
+        try {
+          preview = await images.attachments.readImageRequest(block.attachment, requestImageTarget(block.attachment, previewBudget), signal)
+        } catch (error) {
+          if (signal?.aborted) throw error
+          // A best-effort preview must not make an otherwise readable request fail.
+          preview = original
+        }
+        previews.set(block.attachment.attachmentId, preview)
+      }
+      if (preview.bytes >= original.bytes) continue
+      versions.set(block, preview)
+      total -= base64Bytes(original.bytes) - base64Bytes(preview.bytes)
+    }
+  }
 }
 
 /** Convert a projected declaration without its harness-owned activation marker. */
@@ -264,6 +340,8 @@ export interface PiImageRequestContext {
   resolveImageAccess: ImageAttachmentAccessResolver
   /** Request-level bound on the base64-encoded payload of retained images; omission leaves the bound unchecked. */
   maxRequestImageBytes?: number
+  /** Optional soft base64 budget; consumed, re-readable history may use smaller visual previews. */
+  historicalImageSoftBudgetBytes?: number
   /** Route pixel and raw encoded-byte budgets. */
   requestImagePolicy?: PiImageRequestBudget
 }
@@ -334,12 +412,18 @@ async function toPiContextWithImages(
   }
   assertSupportedHistory(options.messages)
   const split = splitSystemPrompt(options)
-  const requestImages = await prepareRequestImages(split.messages, attachments, requestImagePolicy, options.signal)
+  // Distinguish old/current occurrences even if their caller reused one block object.
+  const imageMessages = images.historicalImageSoftBudgetBytes === undefined ? split.messages : split.messages.map(message => ({
+    ...message,
+    content: message.content.map(block => block.type === 'image' ? { ...block } : block),
+  }))
+  const requestImages = await prepareRequestImages(imageMessages, attachments, requestImagePolicy, options.signal)
+  await prepareHistoricalPreviews(imageMessages, requestImages, images, requestImagePolicy, options.signal)
   if (maxRequestImageBytes !== undefined) {
     const offloadImages = requiredImageOffload(
-      split.messages,
+      imageMessages,
       { representation: 'base64', maxBytes: maxRequestImageBytes },
-      block => (requestImages.get(block.attachment.attachmentId) as RequestImageAttachment).bytes,
+      block => (requestImages.get(block) as RequestImageAttachment).bytes,
     )
     if (offloadImages > 0) {
       throw new LlmError(
@@ -350,7 +434,7 @@ async function toPiContextWithImages(
     }
   }
   const exactMessages = projectOffloadedImages(
-    split.messages,
+    imageMessages,
     ref => offloadedImageText(ref, resolveImageAccess(ref)),
   )
   const toolNames = new Map<ToolCallId, string>()

@@ -86,8 +86,11 @@ Each profile may set a `retryPolicy`; omission uses normal mode with five retrie
 | `defaultMaxTokens` | `32,768` | Output-cap fallback for undescribed models |
 | `requestImagePixelBudget` | `4,194,304` | Total-pixel budget for each deterministic request image |
 | `requestImageMaxBytes` | `1 MiB` | Encoded-byte target for each request image before base64 expansion |
+| `historicalImageSoftBudgetBytes` | Opt-in, 4 MiB in the product profile | Soft target for aggregate base64 image bytes. Older, re-readable images may use smaller previews |
 | `maxRequestImageBytes` | `20 MiB` | Aggregate base64 image-payload bound; a request whose retained images exceed it fails with `IMAGE_OFFLOAD_REQUIRED` |
 | `retryPolicy` | normal, 5 retries; Harness: 0 | Provider-owned retry policy executed by `dsh-llm-retry` |
+
+The product profile tries smaller previews for the oldest images first. It requires a prior successful assistant response and a read-only path to the original. Images from the current user turn and its tools keep their normal request quality. Preview selection leaves saved history and the original file intact. The image codec can exceed the soft target. The hard limit still applies, and a changed preview can invalidate a cached prefix.
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-llm-pi-ai) is the exhaustive source for every accepted field and its JSDoc.
 
@@ -142,6 +145,8 @@ Changing `displayName`, `apiKeyEnv`, or `baseURL` without resolving the provider
 The confined production Harness transport recognizes HTTP 403 with the exact gateway `new_api_error` / `insufficient_user_quota` pair before the SDK flattens error fields. It emits the existing string failure identity `INSUFFICIENT_BALANCE` with safe copy, allowing the product to offer its recharge panel. It does not classify vendor quota text, token limits, another provider’s response or a bare 403 as product account exhaustion, and it never repeats the paid request. Original gateway request receipts remain attached when present.
 
 Confined Harness HTTP 400 responses with the exact `model_price_error` / `invalid_request_error` pair become `MODEL_PRICE_UNAVAILABLE` with fixed safe copy and the original gateway receipt. This display identity does not imply an unsubmitted or uncharged operation and grants no retry, model refresh or recovery permission; zero usage remains unchanged. Other statuses, provider text and native Claude error types alone do not establish this identity.
+
+For version-authorized production chat, the Node transport compresses JSON larger than 64 KiB with gzip when that reduces its size. It rechecks authorization before sending. Decompression at the gateway restores the exact JSON. This changes upload bytes only and grants no extra retry.
 
 Confined Harness chat POSTs set `X-Yunshu-Text-Reselection: 1`, asking supporting servers to disable hidden retries and cross-model fallback within that HTTP attempt. Recovery permission is separate: only HTTP 400/503 with a complete `text_reselection` receipt bound to the exact request model and `X-Oneapi-Request-Id`, plus the prepared account scope, produces `MODEL_UNAVAILABLE_NOT_SUBMITTED`. The transport reads at most a 32 KiB error-body clone. Unknown body shapes still request single-attempt dispatch but grant no recovery permission; cancellation, output, nonzero usage, plain errors and other endpoints do not grant it. The adapter never changes the model or sends a second POST itself; the Host owns any separately validated reassembly.
 

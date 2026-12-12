@@ -86,8 +86,11 @@ kind: "package-reference"
 | `defaultMaxTokens` | `32,768` | 未描述模型的输出上限回退 |
 | `requestImagePixelBudget` | `4,194,304` | 每张确定性请求图片的总像素预算 |
 | `requestImageMaxBytes` | `1 MiB` | 每张请求图片在 base64 扩展前的编码字节目标 |
+| `historicalImageSoftBudgetBytes` | 可选，产品配置为 4 MiB | 所有图片的 base64 字节总量软目标。可回看的历史图片可以使用较小的预览 |
 | `maxRequestImageBytes` | `20 MiB` | base64 图片载荷总上限，保留图片超过时请求以 `IMAGE_OFFLOAD_REQUIRED` 失败 |
 | `retryPolicy` | normal，5 次重试；Harness：0 | 由 `dsh-llm-retry` 执行的提供方自有重试策略 |
+
+产品配置从最早的图片开始尝试缩小预览。只有图片之后已有成功的助手响应，并且工具能够通过只读路径回看原图，才会采用小预览。本轮用户上传的图片和工具读取的图片保持正常请求画质。预览选择保留已保存的历史和原文件。编码结果可能超过软目标，硬上限仍然有效。预览改变时可能影响前缀缓存。
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-llm-pi-ai)是每个受支持字段及其 JSDoc 的穷尽式真源。
 
@@ -142,6 +145,8 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 受限的生产 Harness 传输在 SDK 扁平化错误字段之前，识别实际 HTTP 403 及网关精确组合 `new_api_error` / `insufficient_user_quota`，返回现有字符串错误身份 `INSUFFICIENT_BALANCE` 和安全提示，使产品可引导用户到充值页。供应商额度文字、令牌额度、其他提供方响应和普通 403 均不被认作产品用户余额不足，且不会重复付费请求。存在的网关请求回执继续保留。
 
 受限 Harness HTTP 400 响应只有精确的 `model_price_error` / `invalid_request_error` 组合才产生 `MODEL_PRICE_UNAVAILABLE`，使用固定安全文案并保留原网关回执。此展示标识不说明操作未提交或未扣费，不授予重试、模型刷新或恢复权限；零用量保持不变。其他状态、提供方文字以及单独的原生 Claude 错误类型均不能建立此标识。
+
+已完成版本授权的生产聊天请求中，Node 传输层对超过 64 KiB 的 JSON 尝试 gzip 压缩，只有能减少字节时才采用，并在发送前重新检查授权。网关解压后可还原完全相同的 JSON。这里只改变上传字节数，不增加重试次数。
 
 受限 Harness 的聊天 POST 会设置 `X-Yunshu-Text-Reselection: 1`，要求支持该协议的服务器禁止单次 HTTP 尝试内部的隐藏重试与跨型号 fallback。恢复权限单独判定：仅 HTTP 400/503 携带完整 `text_reselection` 证明、与精确请求型号和 `X-Oneapi-Request-Id` 绑定，且存在准备时账号 scope，才产生 `MODEL_UNAVAILABLE_NOT_SUBMITTED`。传输最多读取 32 KiB 的错误正文克隆。未知正文形状仍请求单次派发，但不授予恢复权限；取消、已有输出、非零用量、普通错误及其他端点均不授予。适配器不会自行更改型号或发送第二次 POST；独立验证后的重新组装由 Host 负责。
 
