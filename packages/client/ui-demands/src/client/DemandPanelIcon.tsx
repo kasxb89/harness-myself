@@ -1,7 +1,7 @@
 /** Sidebar mark for private requests to human engineers. */
 import type { ReactNode } from 'react'
-import { IconChecklistOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { IconChecklistOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ForumFace } from './forum-types.ts'
 import css from './DemandPanelIcon.module.css'
 

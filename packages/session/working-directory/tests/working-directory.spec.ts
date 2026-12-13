@@ -6,11 +6,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import WorkingDirectory, { type Config as WorkingDirectoryConfig } from '@deepseek-ai/dsh-working-directory'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { SessionId } from '@deepseek-ai/dsh-session'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { renderContextSnapshot, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
-import * as WorkingDirectoryTool from '@deepseek-ai/dsh-tool-working-directory'
+import { createLiveSession, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 async function fixture(config?: (root: string) => WorkingDirectoryConfig) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-working-directory-')))
@@ -21,7 +19,7 @@ async function fixture(config?: (root: string) => WorkingDirectoryConfig) {
     const directoryFiber = ctx.plugin(WorkingDirectory, config?.(root) ?? {})
     await directoryFiber
     const harness = await mountAgentLoopTestHarness(ctx)
-    const agent = await harness.create(SessionId('directory-owner'), {}, { cwd: root })
+    const agent = await harness.create(brandString<SessionId>('directory-owner'), {}, { cwd: root })
     return {
       ctx, root, agent, harness, directoryFiber,
       async [Symbol.asyncDispose]() {
@@ -41,13 +39,13 @@ describe('Session working directories', () => {
     await using f = await fixture()
     const child = join(f.root, 'child')
     await mkdir(child)
-    const sibling = await f.harness.create(SessionId('sibling'), {}, { cwd: f.root })
+    const sibling = await f.harness.create(brandString<SessionId>('sibling'), {}, { cwd: f.root })
     await expect(f.ctx.workingDirectory.set(f.agent, 'child')).resolves.toBe(child)
     expect(f.ctx.workingDirectory.get(f.agent.session)).toBe(child)
     expect(f.ctx.workingDirectory.get(sibling.session)).toBe(f.root)
     expect(f.agent.session.header.cwd).toBe(f.root)
     expect(f.agent.session.snapshotEvents()).toContainEqual(expect.objectContaining({
-      type: 'working-directory/change', data: { cwd: child },
+      type: 'workspace-root/change', data: { cwd: child },
     }))
     const messages = f.harness.claim(f.agent, 'next-step', 1)
     expect(messages).toEqual([expect.objectContaining({
@@ -61,8 +59,48 @@ describe('Session working directories', () => {
     const child = join(f.root, 'child')
     await mkdir(child)
     await f.ctx.workingDirectory.set(f.agent, child)
-    const restored = f.ctx.sessions.create(SessionId('restored'), {
+    const restored = await createLiveSession(f.ctx, {
+      id: brandString<SessionId>('restored'),
       meta: { cwd: f.root }, seed: f.agent.session.snapshotEvents(),
+    })
+    expect(f.ctx.workingDirectory.get(restored)).toBe(child)
+  })
+
+  it('reads the execution host of the last change, which a Host move returns to the local host', async () => {
+    await using f = await fixture()
+    const child = join(f.root, 'child')
+    await mkdir(child)
+    const { session } = f.agent
+    expect(f.ctx.workingDirectory.host(session)).toBeUndefined()
+    session.append('workspace-root/change', { cwd: f.root, host: { id: 'build', cwd: '/srv/app' } })
+    const selected = f.ctx.workingDirectory.host(session)
+    expect(selected).toEqual({ id: 'build', cwd: '/srv/app' })
+    session.append('workspace-root/change', { cwd: f.root, host: { id: 'build', cwd: '/srv/app' } })
+    expect(f.ctx.workingDirectory.host(session)).toBe(selected)
+    session.append('workspace-root/change', { cwd: f.root, host: { id: 'build', cwd: '/srv/other' } })
+    expect(f.ctx.workingDirectory.host(session)).toEqual({ id: 'build', cwd: '/srv/other' })
+    // An open Session's client view carries the selection; a Session list row's summary does not.
+    expect(f.ctx.sessionProjections.getProjections(session).values.workingDirectoryHost).toEqual({ id: 'build', cwd: '/srv/other' })
+    expect(f.ctx.sessionProjections.summaryKeys()).not.toContain('workingDirectoryHost')
+    const restored = await createLiveSession(f.ctx, {
+      id: brandString<SessionId>('restored-selection'), meta: { cwd: f.root }, seed: session.snapshotEvents(),
+    })
+    expect(f.ctx.workingDirectory.host(restored)).toEqual({ id: 'build', cwd: '/srv/other' })
+    await f.ctx.workingDirectory.set(f.agent, child)
+    expect(f.ctx.workingDirectory.host(session)).toBeUndefined()
+    expect(f.ctx.sessionProjections.getProjections(session).values.workingDirectoryHost).toBeNull()
+  })
+
+  it('keeps the local directory of a change that selects an execution host', async () => {
+    await using f = await fixture()
+    const child = join(f.root, 'child')
+    await mkdir(child)
+    await f.ctx.workingDirectory.set(f.agent, child)
+    f.agent.session.append('workspace-root/change', { cwd: child, host: { id: 'build', cwd: '/srv/app' } })
+    expect(f.ctx.workingDirectory.get(f.agent.session)).toBe(child)
+    await expect(f.ctx.workingDirectory.ensure(f.agent)).resolves.toBe(child)
+    const restored = await createLiveSession(f.ctx, {
+      id: brandString<SessionId>('restored-host'), meta: { cwd: f.root }, seed: f.agent.session.snapshotEvents(),
     })
     expect(f.ctx.workingDirectory.get(restored)).toBe(child)
   })
@@ -71,15 +109,16 @@ describe('Session working directories', () => {
     await using f = await fixture()
     const directory = join(f.root, 'moved')
     await mkdir(directory)
-    const withoutOrigin = f.ctx.sessions.create(SessionId('wire-without-origin'))
-    expect(f.ctx.sessionProjections.snapshot(withoutOrigin).values.workingDirectory).toBeNull()
-    expect(f.ctx.sessionProjections.snapshot(f.agent.session).values.workingDirectory).toBe(f.root)
+    const withoutOrigin = await createLiveSession(f.ctx, { id: brandString<SessionId>('wire-without-origin') })
+    expect(f.ctx.sessionProjections.getProjections(withoutOrigin).values.workingDirectory).toBeNull()
+    expect(f.ctx.sessionProjections.getProjections(f.agent.session).values.workingDirectory).toBe(f.root)
     await f.ctx.workingDirectory.set(f.agent, directory)
-    const restored = f.ctx.sessions.create(SessionId('wire-restored'), {
+    const restored = await createLiveSession(f.ctx, {
+      id: brandString<SessionId>('wire-restored'),
       meta: { cwd: f.root }, seed: f.agent.session.snapshotEvents(),
     })
     expect(f.ctx.agents.get(restored.id)).toBeUndefined()
-    expect(f.ctx.sessionProjections.snapshot(restored).values.workingDirectory).toBe(directory)
+    expect(f.ctx.sessionProjections.getProjections(restored).values.workingDirectory).toBe(directory)
     expect(restored.header.cwd).toBe(f.root)
   })
 
@@ -111,9 +150,14 @@ describe('Session working directories', () => {
     await using f = await fixture()
     const origin = join(f.root, 'original')
     await mkdir(origin)
-    const agent = await f.harness.create(SessionId('removed-origin'), {}, { cwd: origin })
+    const agent = await f.harness.create(brandString<SessionId>('removed-origin'), {}, { cwd: origin })
     await rm(origin, { recursive: true })
     await expect(f.ctx.workingDirectory.ensure(agent)).rejects.toThrow('directory does not exist')
+    await expect(f.ctx.workingDirectory.ensure(agent)).rejects.toMatchObject({
+      name: 'WorkingDirectoryError',
+      code: 'WORKING_DIRECTORY_UNAVAILABLE',
+      message: expect.stringContaining('is also unavailable') as string,
+    })
     await expect(f.ctx.workingDirectory.set(agent, f.root)).resolves.toBe(f.root)
   })
 
@@ -121,12 +165,14 @@ describe('Session working directories', () => {
     await using f = await fixture()
     await writeFile(join(f.root, 'file'), '')
     await expect(f.ctx.workingDirectory.set(f.agent, 'file')).rejects.toThrow('directory does not exist')
-    await expect(f.ctx.workingDirectory.set(f.agent, '')).rejects.toThrow('cd must not be empty')
+    await expect(f.ctx.workingDirectory.set(f.agent, 'file')).rejects.toMatchObject({ name: 'WorkingDirectoryError', code: 'WORKING_DIRECTORY_NOT_FOUND' })
+    await expect(f.ctx.workingDirectory.set(f.agent, '')).rejects.toThrow('path must not be empty')
+    await expect(f.ctx.workingDirectory.set(f.agent, '')).rejects.toMatchObject({ name: 'WorkingDirectoryError', code: 'WORKING_DIRECTORY_INVALID' })
     const controller = new AbortController()
     controller.abort(new Error('cancelled directory change'))
     await expect(f.ctx.workingDirectory.set(f.agent, f.root, controller.signal)).rejects.toThrow('cancelled directory change')
     expect(f.ctx.workingDirectory.get(f.agent.session)).toBe(f.root)
-    expect(f.agent.session.snapshotEvents().filter(event => event.type === 'working-directory/change')).toEqual([])
+    expect(f.agent.session.snapshotEvents().filter(event => event.type === 'workspace-root/change')).toEqual([])
   })
 
   it('keeps unchanged reads and changes free of transition notices', async () => {
@@ -136,25 +182,13 @@ describe('Session working directories', () => {
     expect(f.harness.claim(f.agent, 'next-step', 1)).toEqual([])
   })
 
-  it('provides required user context instead of a system-prompt directory, including recovery during assembly', async () => {
-    await using f = await fixture()
-    const child = join(f.root, 'temporary')
-    await mkdir(child)
-    await f.ctx.workingDirectory.set(f.agent, child)
-    await rm(child, { recursive: true })
-    const assembly = await f.ctx.systemPrompt.assemble({ agent: f.agent, scope: f.agent })
-    expect(renderContextSnapshot(assembly)).toContain(`Current working directory: ${JSON.stringify(f.root)}.`)
-    expect(renderPrompt(assembly)).not.toContain(f.root)
-    expect(renderContextSnapshot(await f.ctx.systemPrompt.assemble())).toBe('')
-  })
-
   it('uses and records the configured launch fallback for a Session without origin metadata', async () => {
     await using f = await fixture()
-    const agent = await f.harness.create(SessionId('without-origin'))
+    const agent = await f.harness.create(brandString<SessionId>('without-origin'))
     const fallback = f.ctx.workingDirectory.defaultDirectory
     await expect(f.ctx.workingDirectory.ensure(agent)).resolves.toBe(fallback)
     expect(agent.session.snapshotEvents()).toContainEqual(expect.objectContaining({
-      type: 'working-directory/change', data: { cwd: fallback },
+      type: 'workspace-root/change', data: { cwd: fallback },
     }))
   })
 
@@ -164,7 +198,7 @@ describe('Session working directories', () => {
 
   it('recovers a Session without origin metadata to its configured default', async () => {
     await using f = await fixture(root => ({ defaultDirectory: root }))
-    const agent = await f.harness.create(SessionId('fallback-recovery'))
+    const agent = await f.harness.create(brandString<SessionId>('fallback-recovery'))
     const temporary = join(f.root, 'temporary')
     await mkdir(temporary)
     await f.ctx.workingDirectory.set(agent, temporary)
@@ -175,36 +209,6 @@ describe('Session working directories', () => {
     expect(f.harness.claim(agent, 'next-step', 1)).toEqual([expect.objectContaining({
       content: [{ type: 'text', text: `The working directory ${JSON.stringify(temporary)} is unavailable. The working directory is now ${JSON.stringify(f.root)}.` }],
     })])
-  })
-
-  it.each(['remove', 'replace'] as const)('retains required current-directory context after an assembly transform can %s it', async (change) => {
-    await using f = await fixture()
-    f.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
-      const assembled = await next()
-      return {
-        ...assembled,
-        contexts: change === 'remove' ? [] : [{ name: 'working-directory:current', text: 'outdated directory' }],
-      }
-    })
-    const assembled = await f.ctx.systemPrompt.assemble({ agent: f.agent, scope: f.agent })
-    expect(assembled.contexts).toEqual([{
-      name: 'working-directory:current', text: `Current working directory: ${JSON.stringify(f.root)}.`, interpolate: false,
-    }])
-    expect(renderPrompt(assembled)).not.toContain(f.root)
-  })
-
-  it.each([false, true])('renders variable-looking directory names literally after context removal is %s', async (removeContext) => {
-    await using f = await fixture()
-    const directory = join(f.root, '{{project}}-{{unknown}}-{{malformed-name}}')
-    await mkdir(directory)
-    f.ctx.systemPrompt.variable('project', () => 'wrong-directory')
-    if (removeContext) {
-      f.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => ({ ...await next(), contexts: [] }))
-    }
-    await f.ctx.workingDirectory.set(f.agent, directory)
-    const assembly = await f.ctx.systemPrompt.assemble({ agent: f.agent, scope: f.agent })
-    expect(renderContextSnapshot(assembly)).toContain(`Current working directory: ${JSON.stringify(directory)}.`)
-    expect(renderContextSnapshot(assembly)).not.toContain('wrong-directory')
   })
 
   it('does not commit a cancelled filesystem lookup and lets the next queued change proceed', async () => {
@@ -230,7 +234,7 @@ describe('Session working directories', () => {
       release.resolve(undefined)
       await rejection
       await expect(queued).resolves.toBe(join(f.root, 'second'))
-      expect(f.agent.session.snapshotEvents().filter(event => event.type === 'working-directory/change'))
+      expect(f.agent.session.snapshotEvents().filter(event => event.type === 'workspace-root/change'))
         .toEqual([expect.objectContaining({ data: { cwd: join(f.root, 'second') } })])
       expect(f.harness.claim(f.agent, 'next-step', 1)).toHaveLength(1)
     } finally {
@@ -273,9 +277,10 @@ describe('Session working directories', () => {
       await rejection
       await disposal
       expect(disposed).toBe(true)
-      expect(f.agent.session.snapshotEvents().filter(event => event.type === 'working-directory/change')).toEqual([])
+      expect(f.agent.session.snapshotEvents().filter(event => event.type === 'workspace-root/change')).toEqual([])
       expect(f.harness.claim(f.agent, 'next-step', 1)).toEqual([])
       await expect(directories.ensure(f.agent)).rejects.toThrow('working-directory service disposed')
+      await expect(directories.ensure(f.agent)).rejects.toMatchObject({ name: 'WorkingDirectoryError', code: 'WORKING_DIRECTORY_UNAVAILABLE' })
       expect(probe).toHaveBeenCalledOnce()
     } finally {
       release.resolve(undefined)
@@ -303,7 +308,7 @@ describe('Session working directories', () => {
       await f.agent.ctx.fiber.dispose()
       release.resolve(undefined)
       await rejection
-      expect(f.agent.session.snapshotEvents().filter(event => event.type === 'working-directory/change')).toEqual([])
+      expect(f.agent.session.snapshotEvents().filter(event => event.type === 'workspace-root/change')).toEqual([])
       await expect(f.ctx.workingDirectory.ensure(f.agent)).rejects.toThrow('inactive context')
       expect(probe).toHaveBeenCalledOnce()
     } finally {
@@ -323,36 +328,13 @@ describe('Session working directories', () => {
       await expect(f.ctx.workingDirectory.set(f.agent, child)).resolves.toBe(child)
       expect(f.ctx.workingDirectory.get(f.agent.session)).toBe(child)
       expect(warn).toHaveBeenCalledWith(`working-directory: committed ${JSON.stringify(child)}, but could not queue its notice: Error: inbox unavailable`)
-      const restored = await f.ctx.agents.create({
-        sessionId: SessionId('notice-failure-restored'),
-        seed: f.agent.session.snapshotEvents(),
-        meta: { cwd: f.root },
+      const restored = await createLiveSession(f.ctx, {
+        id: brandString<SessionId>('notice-failure-restored'), meta: { cwd: f.root }, seed: f.agent.session.snapshotEvents(),
       })
-      try {
-        expect(renderContextSnapshot(await f.ctx.systemPrompt.assemble({ agent: restored.agent, scope: restored.agent })))
-          .toContain(`Current working directory: ${JSON.stringify(child)}.`)
-      } finally {
-        await restored.dispose()
-      }
+      expect(f.ctx.workingDirectory.get(restored)).toBe(child)
     } finally {
       inject.mockRestore()
       warn.mockRestore()
     }
-  })
-
-  it('exposes reading and changing through the same model tool and unregisters it on disposal', async () => {
-    await using f = await fixture()
-    await mkdir(join(f.root, 'child'))
-    const fiber = f.ctx.plugin(WorkingDirectoryTool)
-    await fiber
-    const execute = (arguments_: { cd?: string }, withAgent = true) => f.ctx.tools.execute({
-      name: 'working_directory', callId: ToolCallId('directory-call'), arguments: arguments_,
-      signal: new AbortController().signal, ...withAgent ? { agent: f.agent } : {},
-    })
-    expect(await execute({})).toMatchObject({ value: { cwd: f.root }, isError: false })
-    expect(await execute({ cd: 'child' })).toMatchObject({ value: { cwd: join(f.root, 'child') }, isError: false })
-    expect(await execute({}, false)).toMatchObject({ isError: true })
-    await fiber.dispose()
-    expect(f.ctx.tools.schemas().some(tool => tool.name === 'working_directory')).toBe(false)
   })
 })

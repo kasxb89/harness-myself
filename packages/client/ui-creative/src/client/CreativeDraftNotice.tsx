@@ -1,6 +1,6 @@
 /** Draft insertion outcomes remain visible if the requesting tab closes. */
-import { Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from './locales.ts'
 
 /** Registration-owned transient outcome, independent of tab mounts. */

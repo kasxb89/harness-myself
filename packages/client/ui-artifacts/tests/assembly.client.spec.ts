@@ -25,7 +25,7 @@ function assemble() {
   const openSession = vi.fn()
   apply({
     uiSession: { adapter: { current } },
-    remote: { session: { canOpenWorkspacePath: canOpen, openWorkspacePath: open } },
+    remote: { desktopFiles: { canOpen, open } },
     layout: { beginNavigation: () => new AbortController().signal },
     sessions: { using },
     conversationViews: { open: openView },

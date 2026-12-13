@@ -1,4 +1,8 @@
 /** Real Loader, HTTP carrier and browser authentication for content-free account activity. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { mountOwner } from './fixtures/owner.ts'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -10,7 +14,6 @@ import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
-import type { CredentialRecord, CredentialProvider } from '@deepseek-ai/dsh-credentials'
 import Tools from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as Credits from '../src/index.ts'
@@ -67,24 +70,19 @@ it('authenticates native activity, isolates login epochs, retains /harness and s
     account: { id: '7', phone: '+8613800000000' }, upstream: { token: 'first-access',
       refresh: 'blocked-refresh', expiresAt: new Date(Date.now() + 90_000).toISOString() } }), { mode: 0o600 })
   const configPath = join(root, 'cordis.yml')
-  await writeFile(configPath, ["- name: 'fixture:credentials'", "- name: '@deepseek-ai/dsh-host-webserver'", '  config:', "    host: '127.0.0.1'", '    port: 0',
+  await writeFile(configPath, ["- name: '@deepseek-ai/dsh-host-webserver'", '  config:', "    host: '127.0.0.1'", '    port: 0',
     "- name: '@deepseek-ai/dsh-client-connection'", "- name: '@deepseek-ai/dsh-system-prompt'", "- name: '@deepseek-ai/dsh-tools'", "- name: '@deepseek-ai/dsh-credits-index'",
     '  config:', `    stateDir: '${stateDir}'`, `    newApiBaseUrl: 'http://127.0.0.1:${String(address.port)}/harness'`, '    timeoutMs: 1000', ''].join('\n'))
   context = new Context()
   context.baseUrl = pathToFileURL(root).href + '/'
+  await context.plugin(PersistedSessionDataService)
+  await context.plugin(SessionProjectionRegistry)
+  await context.plugin(NativeToolRegistry)
   await context.plugin(Loader)
   context.loader.builtins.include = Include
-  let record: CredentialRecord | undefined
   const modules = new Map<string, unknown>([
     ['@deepseek-ai/dsh-host-webserver', WebServer], ['@deepseek-ai/dsh-client-connection', Connection],
     ['@deepseek-ai/dsh-system-prompt', SystemPrompt], ['@deepseek-ai/dsh-tools', Tools], ['@deepseek-ai/dsh-credits-index', Credits],
-    ['fixture:credentials', { apply(ctx: Context) { ctx.provide('credentials', {
-      resolve: async () => undefined, set: async () => {}, unset: async () => {},
-      modifyRecord: async (...[_key, modify]: Parameters<CredentialProvider['modifyRecord']>) => {
-        record = await modify(record) ?? record
-        return record
-      },
-    }) } }],
   ])
   context.loader.internal = { version: 'v2', async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {
     if (!modules.has(specifier)) throw new Error(`unexpected module: ${specifier}`)
@@ -97,12 +95,7 @@ it('authenticates native activity, isolates login epochs, retains /harness and s
   const observedNow = Date.now()
   vi.spyOn(Date, 'now').mockReturnValue(observedNow + 60_000)
   const base = `http://127.0.0.1:${String(context.webServer.port)}`
-  const loginUrl = new URL(context.connection.authenticatedUrl(base))
-  const cookieHeaders: Record<string, string> = {}
-  context.connection.authorizeIndex({ method: 'GET', url: loginUrl.pathname + loginUrl.search, headers: { host: loginUrl.host } }, {
-    writeHead(_status, headers) { Object.assign(cookieHeaders, headers) }, end() {},
-  })
-  const cookie = cookieHeaders['set-cookie']?.split(';')[0]
+  const cookie = await mountOwner(context, root)
   expect(cookie).toBeDefined()
   const sample = { session_id: '01234567-89ab-4cde-8fab-0123456789ab', event: 'start', foreground: true, platform: 'win32', app_version: '1.2.3' }
   const post = (path: string, body: unknown, authenticated = true) => fetch(base + path, { method: 'POST',

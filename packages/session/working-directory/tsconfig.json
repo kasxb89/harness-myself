@@ -27,10 +27,10 @@
       "path": "../session-projection"
     },
     {
-      "path": "../../core/system-prompt"
+      "path": "../../../vendor/schemastery"
     },
     {
-      "path": "../../../vendor/schemastery"
+      "path": "../../util/error"
     }
   ]
 }

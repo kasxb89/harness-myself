@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-client-ui-credits",
   "description": "Product account balance, top-up and usage panels, with account-scoped workspace guidance",
-  "version": "0.2.1-alpha.2",
+  "version": "0.3.0-rc.1",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
@@ -53,14 +53,17 @@
     "@deepseek-ai/dsh-client-ui-sidebar": "workspace:*",
     "@deepseek-ai/dsh-client-ui-slots": "workspace:*",
     "@deepseek-ai/dsh-util-crypto": "workspace:*",
-    "@types/react": "~18.3.1",
-    "@types/react-dom": "~18.3.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0"
+    "@types/react": "~19.3.2",
+    "@types/react-dom": "~19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "files": [
     "lib/index.js",
     "lib/client.js",
-    "lib/types/**/*.d.ts"
+    "lib/types/**/*.d.ts",
+    "lib/types/**/*.d.ts.map",
+    "lib/**/*.js.map",
+    "src"
   ]
 }

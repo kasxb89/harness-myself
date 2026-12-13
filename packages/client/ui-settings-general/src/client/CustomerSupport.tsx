@@ -1,8 +1,8 @@
 /** Sidebar customer support access and a request-owned QR dialog. */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import clsx from 'clsx'
-import { Button, IconLoadingOutlineRegular, IconQueueOutlineRegular, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button, IconLoadingOutlineRegular, IconQueueOutlineRegular, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { CustomerSupportRead } from './customer-support-reader.ts'
 import actionCss from './DesktopUpdateCheck.module.css'
 import css from './CustomerSupport.module.css'
@@ -49,8 +49,8 @@ export function CustomerSupport({ wide, t, readCustomerSupport }: CustomerSuppor
     })
     return () => { controller.abort() }
   }, [open, readCustomerSupport, revision])
-  const close = (): void => { setOpen(false); setReading(null) }
-  const refresh = (): void => { setReading(null); setRevision(value => value + 1) }
+  const close = useCallback((): void => { setOpen(false); setReading(null) }, [])
+  const refresh = useCallback((): void => { setReading(null); setRevision(value => value + 1) }, [])
   const details = reading?.ok === true && reading.payload.enabled ? reading.payload : null
   const missing = reading?.ok === true && !reading.payload.enabled || reading?.ok === false && reading.reason === 'unsupported'
   const failure = reading?.ok === false && reading.reason !== 'unsupported' ? reading.reason : null

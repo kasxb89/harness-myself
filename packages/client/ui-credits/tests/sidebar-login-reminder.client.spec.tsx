@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 /** The real portaled reminder uses the root policy and existing account navigation. */
+import { allowAllAccess, responsiveHooks, themeHooks, contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import { useSyncExternalStore } from 'react'
 import { Context } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { SidebarLoginReminder } from '../src/client/SidebarLoginReminder.tsx'
@@ -17,7 +18,9 @@ const signedOut: CreditsSnapshot = { loaded: true, accountEpoch: 0, failure: nul
   session: { signedIn: false, creditsPerYuan: 1000 } }
 
 function unusedStandard(): never { throw new Error('Unexpected global hook in sidebar login leaf fixture') }
-const standard: GlobalStandardProps = { usePanelInfo: unusedStandard, useSessions: unusedStandard,
+const standard: GlobalStandardProps = {
+  ...allowAllAccess, ...responsiveHooks(), ...themeHooks(), useContextMenu: contextMenuHook(),
+  usePanelInfo: unusedStandard, useSessions: unusedStandard,
   useSessionStatus: unusedStandard, useSessionRetainInfo: unusedStandard, useWorkspaces: unusedStandard, useResource: unusedStandard }
 
 function fixture(locale: 'zh' | 'en' = 'zh', initial = signedOut) {

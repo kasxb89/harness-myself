@@ -16,4 +16,4 @@ export function resolveUnsignedDesktopUpdateConfig(
   environment: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   arch: string,
-): { authority: string, publicUrl: string }
+): { authority: string, channel: 'nightly', publicUrl: string }

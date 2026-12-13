@@ -1,3 +1,8 @@
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,7 +13,7 @@ import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { JobId } from '@deepseek-ai/dsh-jobs'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -52,14 +57,16 @@ it.each([
     try { await Promise.race([release.promise, aborted.promise]); return value }
     finally { options?.signal?.removeEventListener('abort', onAbort) }
   })
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
-  await ctx.plugin(SessionProjections)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(LocalJobRegistry)
   await ctx.plugin(ToolJobs)
-  const session = Session.create(SessionId(`image-poll-${randomUUID()}`))
-  const agent: Agent = { id: session.id, ctx, session, options: {}, status: 'running',
+  const session = mediaSession(SessionId(`image-poll-${randomUUID()}`))
+  const agent: Agent = { id: session.id, ctx, session, options: {}, model: unsupportedModel(), status: 'running',
     inbox: { nextTurn: [], nextStep: [], clear: vi.fn(), append: vi.fn(), prepend: vi.fn(),
       replace: () => false, remove: () => false, splice: () => [] },
     send: vi.fn(), steer: vi.fn(), followup: vi.fn(), inject: vi.fn(), cancel: vi.fn(), whenIdle: async () => {},
@@ -97,8 +104,8 @@ it.each([
       const path = join(directory, name); await writeFile(path, content); return { path }
     }, publish: async () => { throw new Error('Unused') } }) })
   await client.quote(account, request, new AbortController().signal)
-  await ctx.plugin((scope: Context) => {
-    registerVideoGenerationIntent(scope)
+  await ctx.plugin(async (scope: Context) => {
+    await registerVideoGenerationIntent(scope)
     scope.inject(['tools', 'jobs'], (owner) => {
       registerMediaV2Tools(owner, { client, pollIntervalMs: 6000,
         ...imageInterval === undefined ? {} : { imagePollIntervalMs: imageInterval }, taskTimeoutMs: 30_000,
@@ -110,7 +117,7 @@ it.each([
     content: [{ type: 'text', text: 'Generate the one requested work.' }] }), { surfaceOp: 'append' })
   const callId = ToolCallId('original-generation'), args = { client_operation_id: id }
   session.append('tool/call', { turn: 1, step: 1, callId, name: 'generate_media_operation', arguments: JSON.stringify(args) })
-  const returned = await ctx.tools.execute({ name: 'generate_media_operation', arguments: args, callId,
+  const returned = await executeToolFixture(ctx, { name: 'generate_media_operation', arguments: args, callId,
     agent, signal: new AbortController().signal })
   const result = mediaV2Object(JSON.parse(returned.content.filter(part => part.type === 'text').map(part => part.text).join('')))
   expect(result.status, JSON.stringify(result)).toBe('background')

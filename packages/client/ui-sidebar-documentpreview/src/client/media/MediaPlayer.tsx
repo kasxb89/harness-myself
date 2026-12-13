@@ -1,8 +1,8 @@
 /** Native media playback shared by the document slot and optional legacy viewers. */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import { Button, FileTypeIcon, VideoPlayer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, FileTypeIcon, VideoPlayer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { LoadingIndicator } from '../LoadingIndicator.tsx'
 import { resolveMediaSource } from './source.ts'
 import type {} from './locales.ts'
@@ -79,6 +79,16 @@ export function MediaPlayer(props: MediaPlayerProps): ReactNode {
     return () => { props.signal.removeEventListener('abort', close) }
   }, [props.signal])
 
+  const loaded = useCallback((): void => {
+    if (current === undefined || props.signal.aborted) return
+    setReadyKey(key)
+    props.loaded(current.version)
+  }, [current, key, props])
+  const failed = useCallback((): void => {
+    if (current === undefined || props.signal.aborted) return
+    setSource({ ...current, failure: 'failed' })
+    props.failed()
+  }, [current, props])
   if (props.signal.aborted) return null
   const video = /\.(?:mp4|webm|mov|m4v|ogv)$/i.test(props.name)
   if (current?.failure !== undefined) return <div className={common.empty}>
@@ -86,16 +96,6 @@ export function MediaPlayer(props: MediaPlayerProps): ReactNode {
     <p className={common.emptyLine} role="alert">{props.t(current.failure)}</p>
     <Button size="sm" onClick={props.reload}>{props.t('retry')}</Button>
   </div>
-  const loaded = (): void => {
-    if (current === undefined || props.signal.aborted) return
-    setReadyKey(key)
-    props.loaded(current.version)
-  }
-  const failed = (): void => {
-    if (current === undefined || props.signal.aborted) return
-    setSource({ ...current, failure: 'failed' })
-    props.failed()
-  }
   return <div className={css.frame}>
     {current?.url === undefined ? null : video
       ? <VideoPlayer key={key} className={css.video} src={current.url}

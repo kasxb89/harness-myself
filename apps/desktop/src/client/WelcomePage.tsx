@@ -1,7 +1,7 @@
 /** Native product welcome; phone verification happens in the product account panel. */
-import { useEffect, useRef, useState } from 'react'
-import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/src/Toast.tsx'
-import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives/src/StateDot.tsx'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/src/client/Toast.tsx'
+import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives/src/client/StateDot.tsx'
 import type { WelcomeApi } from '../welcome-api.ts'
 import type { WelcomeRecoveryState, WelcomeSessionIssue } from '../welcome-session.ts'
 
@@ -98,9 +98,10 @@ export function Welcome({ api }: { api: WelcomeApi }) {
       if (mounted.current) setBusy(false)
     }
   }
+  const dismissExpiry = useCallback((): void => { setExpiryNotice(false) }, [])
 
   return <>
-    {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={() => { setExpiryNotice(false) }} />}
+    {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={dismissExpiry} />}
     <div className="titlebar" aria-hidden="true" />
     <main className="welcome" aria-labelledby="welcome-heading">
       <div className="brand" aria-label={m.welcomeBrand}>{m.welcomeBrand}</div>

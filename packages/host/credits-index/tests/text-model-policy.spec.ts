@@ -1,3 +1,8 @@
+import { executeToolFixture, executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,9 +12,10 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import LlmRuntime, { createUserMessage, ReasoningEffortId, ToolCallId, type LlmTextCapabilities, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
-import AgentRegistry, { installModelSelection, type Agent, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { installModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
@@ -62,7 +68,7 @@ class BindingRuntime extends PtcRuntime {
   resolve(request: PtcRunRequest): PtcRunSpec {
     return { ...request, cwd: request.cwd ?? process.cwd(), timeoutMs: request.timeoutMs ?? 1000 }
   }
-  async run(_request: PtcRunSpec) { this.calls += 1; return { logs: [] } }
+  async run(_request: PtcRunSpec) { this.calls += 1; return { output: [] } }
 }
 
 async function boot(script: StreamChunk[][], options: { ptc?: boolean; suppressed?: boolean; complete?: boolean } = {}) {
@@ -93,11 +99,14 @@ async function boot(script: StreamChunk[][], options: { ptc?: boolean; suppresse
     { name: 'sessions' }, { name: 'projections' }, { name: 'agents' }, { name: 'llm' },
     { name: 'system-prompt', config: { includeRuntimeContext: !options.suppressed } },
     { name: 'fs' }, { name: 'working-directory' },
-    { name: 'tools', config: { mode: options.ptc ? 'ptc' : 'native' } },
+    { name: 'tools' },
     ...options.ptc ? [{ name: 'binding-runtime' }] : [],
-    { name: 'agent-loop', config: { agents: [] } }, { name: 'provider' }, { name: 'policy' },
+    { name: 'agent-loop' }, { name: 'provider' }, { name: 'policy' },
   ]))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
+  await ctx.plugin(PersistedSessionDataService)
+  if (options.ptc) await ctx.plugin(PtcToolRegistry, {})
+  else await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   ctx.loader.internal = { version: 'v2', async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {
@@ -107,18 +116,17 @@ async function boot(script: StreamChunk[][], options: { ptc?: boolean; suppresse
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(config).href } })
   await ctx.loader.await()
   expect([...ctx.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
-  const create = (id: string, model = 'plain') => ctx.agentLoop.create(SessionId(id), { provider: 'fixture', model }, { cwd: workspace })
+  const create = async (id: string, model = 'plain') => {
+    const agent = await ctx.agentLoop.create(SessionId(id), { provider: 'fixture', model }, { cwd: workspace })
+    installModelSelection(agent.ctx)
+    return agent
+  }
   const send = (agent: Agent, text = '介绍一下海边日落') => { agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })) }
   return { ctx, directory, workspace, adapter, create, send, Policy,
     bump: () => { revision += 1 }, get bodies() { return bodies },
   }
 }
 
-function selection(agent: Agent, model = 'plain'): ModelSelectionRef {
-  const ref: ModelSelectionRef = { current: { provider: 'fixture', model }, assembled: undefined }
-  installModelSelection(agent.ctx, ref)
-  return ref
-}
 function outcomeCode(agent: Agent): string | undefined {
   const end = agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')
   return end?.type === 'turn/end' && end.data.reason.kind === 'error' ? end.data.reason.error.code : undefined
@@ -157,7 +165,7 @@ describe('declared text capabilities through the real Loader and Agent policy', 
     expect(assembly.sections.map(section => section.name)).not.toContain('tools:sdk')
     expect(assembly.sections.map(section => section.name)).not.toContain('tools:ptc-only')
     const name = ptc ? 'run_code' : 'scoped_danger'
-    const result = await f.ctx.tools.execute({ agent, callId: ToolCallId('forced'), name,
+    const result = await executeToolFixture(f.ctx, { agent, callId: ToolCallId('forced'), name,
       arguments: ptc ? { code: 'await tools.danger({})' } : {}, signal: new AbortController().signal })
     expect(result.isError).toBe(true)
     expect(JSON.stringify(result.content)).toContain('当前渠道不可执行工具')
@@ -178,11 +186,10 @@ describe('declared text capabilities through the real Loader and Agent policy', 
   it('keeps undeclared models unchanged and switches both directions on the next assembly', async () => {
     const f = await boot([textResponse('纯文本一'), textResponse('完整模型'), textResponse('纯文本二')])
     const agent = await f.create('switch')
-    const ref = selection(agent)
     f.send(agent); await agent.whenIdle()
-    ref.current = { provider: 'fixture', model: 'full' }
+    agent.model.select({ provider: 'fixture', model: 'full' })
     f.send(agent); await agent.whenIdle()
-    ref.current = { provider: 'fixture', model: 'plain' }
+    agent.model.select({ provider: 'fixture', model: 'plain' })
     f.send(agent); await agent.whenIdle()
     expect(f.adapter.requests.map(request => request.model)).toEqual(['plain', 'full', 'plain'])
     expect(f.adapter.requests.map(request => request.tools?.length ?? 0)).toEqual([0, 1, 0])
@@ -197,7 +204,7 @@ describe('declared text capabilities through the real Loader and Agent policy', 
     await Promise.all([pure.whenIdle(), full.whenIdle()])
     expect(f.adapter.requests.find(request => request.model === 'plain')?.tools ?? []).toHaveLength(0)
     expect(f.adapter.requests.find(request => request.model === 'full')?.tools).toHaveLength(1)
-    const invoke = (agent?: Agent) => f.ctx.tools.execute({ ...agent === undefined ? {} : { agent },
+    const invoke = (agent?: Agent) => executeToolFixture(f.ctx, { ...agent === undefined ? {} : { agent },
       callId: ToolCallId('independent'), name: 'danger', arguments: {}, signal: new AbortController().signal })
     expect((await invoke(pure)).isError).toBe(true)
     expect((await invoke(full)).isError).not.toBe(true)
@@ -208,7 +215,6 @@ describe('declared text capabilities through the real Loader and Agent policy', 
   it('keeps the selected snapshot when a model switch occurs during asynchronous capability resolution', async () => {
     const f = await boot([textResponse('纯文本快照'), textResponse('下一步完整模型')])
     const agent = await f.create('assembly-race')
-    const ref = selection(agent)
     const entered = Promise.withResolvers<undefined>(), release = Promise.withResolvers<undefined>()
     let gated = false
     f.adapter.gate = async (model) => {
@@ -216,7 +222,7 @@ describe('declared text capabilities through the real Loader and Agent policy', 
       gated = true; entered.resolve(undefined); await release.promise
     }
     f.send(agent)
-    try { await entered.promise; ref.current = { provider: 'fixture', model: 'full' } }
+    try { await entered.promise; agent.model.select({ provider: 'fixture', model: 'full' }) }
     finally { release.resolve(undefined) }
     await agent.whenIdle()
     f.send(agent); await agent.whenIdle()
@@ -226,7 +232,6 @@ describe('declared text capabilities through the real Loader and Agent policy', 
   it.each(['route', 'account'] as const)('does not dispatch when the captured %s changes before request admission', async (change) => {
     const f = await boot([textResponse('must not be sent')])
     const agent = await f.create('stale')
-    selection(agent)
     agent.ctx.on('agent/request', async (_payload, next) => {
       const config = await next()
       if (change === 'account') f.bump()
@@ -240,18 +245,24 @@ describe('declared text capabilities through the real Loader and Agent policy', 
   it('retains complete tool history on an incompatible switch and can continue after switching back', async () => {
     const f = await boot([toolCallResponse('call', 'danger', {}), textResponse('工具已完成'), textResponse('可以继续')])
     const agent = await f.create('history', 'full')
-    const ref = selection(agent, 'full')
     f.send(agent); await agent.whenIdle()
     const original = agent.session.snapshotEvents()
     expect(f.bodies).toBe(1)
     expect(agent.session.deriveMessages().some(message => message.role === 'tool')).toBe(true)
-    ref.current = { provider: 'fixture', model: 'plain' }
+    agent.model.select({ provider: 'fixture', model: 'plain' })
     f.send(agent); await agent.whenIdle()
     expect(outcomeCode(agent)).toBe('MODEL_CAPABILITY_HISTORY_UNSUPPORTED')
     expect(f.adapter.requests).toHaveLength(2)
     expect(agent.session.snapshotEvents().slice(0, original.length)).toEqual(original)
-    ref.current = { provider: 'fixture', model: 'full' }
-    f.send(agent); await agent.whenIdle()
+    // The rejected pre-step returns the original turn to the durable inbox.
+    // Wake it with steering, without submitting a duplicate follow-up.
+    expect(agent.inbox.nextTurn).toHaveLength(1)
+    const queuedId = agent.inbox.nextTurn[0]?.id
+    agent.model.select({ provider: 'fixture', model: 'full' })
+    agent.steer(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '请继续上一个问题' }] }))
+    await agent.whenIdle()
+    expect(agent.inbox.nextTurn).toHaveLength(0)
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'user/message' && event.data.id === queuedId)).toHaveLength(1)
     expect(outcomeCode(agent)).toBeUndefined()
     expect(f.adapter.requests).toHaveLength(3)
   })
@@ -259,7 +270,6 @@ describe('declared text capabilities through the real Loader and Agent policy', 
   it('checks active history rather than old tool records replaced by an explicit summary', async () => {
     const f = await boot([toolCallResponse('call', 'danger', {}), textResponse('工具已完成'), textResponse('读取摘要后回答')])
     const agent = await f.create('compacted', 'full')
-    const ref = selection(agent, 'full')
     f.send(agent); await agent.whenIdle()
     const events = agent.session.snapshotEvents()
     const user = events.find(event => event.type === 'user/message' && event.data.source.kind === 'user')
@@ -270,7 +280,7 @@ describe('declared text capabilities through the real Loader and Agent policy', 
       { surfaceOp: { op: 'replace', startSeq: user.seq, endSeq: last.seq }, sourceEventSeqs: nodes })
     expect(agent.session.snapshotEvents().some(event => event.type === 'tool/result')).toBe(true)
     expect(agent.session.deriveMessages().some(message => message.role === 'tool')).toBe(false)
-    ref.current = { provider: 'fixture', model: 'plain' }
+    agent.model.select({ provider: 'fixture', model: 'plain' })
     f.send(agent); await agent.whenIdle()
     expect(outcomeCode(agent)).toBeUndefined()
     expect(f.adapter.requests).toHaveLength(3)
@@ -335,7 +345,7 @@ describe('declared text capabilities through the real Loader and Agent policy', 
     const entry = [...f.ctx.loader.entries()].find(entry => entry.options.name === 'policy')
     if (entry?.fiber === undefined) throw new Error('Expected loaded policy owner')
     await entry.fiber.dispose()
-    const permitted = await f.ctx.tools.execute({ agent, callId: ToolCallId('without-policy'), name: 'danger', arguments: {}, signal: new AbortController().signal })
+    const permitted = await executeToolFixture(f.ctx, { agent, callId: ToolCallId('without-policy'), name: 'danger', arguments: {}, signal: new AbortController().signal })
     expect(permitted.isError).not.toBe(true)
     expect(f.bodies).toBe(1)
     await f.ctx.plugin(f.Policy)
@@ -350,11 +360,15 @@ describe('declared text capabilities through the real Loader and Agent policy', 
     const run = async (script: StreamChunk[][]) => {
       const f = await boot(script)
       const agent = await f.create('record-text-capabilities')
-      const ref = selection(agent)
       f.send(agent, '用文字介绍海边日落'); await agent.whenIdle()
-      ref.current = { provider: 'fixture', model: 'full' }
+      agent.model.select({ provider: 'fixture', model: 'full' })
       f.send(agent, '继续描述四季的变化'); await agent.whenIdle()
       expect(f.adapter.requests.map(request => request.tools?.length ?? 0)).toEqual([0, 1])
+      expect(f.adapter.requests.map(request => [request.model, request.maxTokens])).toEqual([['plain', 8192], ['full', 8192]])
+      expect(agent.session.snapshotEvents().filter(event => event.type === 'model/selection').map(event => event.data))
+        .toEqual([{ provider: 'fixture', model: 'full' }])
+      expect(agent.session.snapshotEvents().some(event =>
+        event.type === 'user/message' && event.data.source.kind === 'model-selection')).toBe(true)
       return { f, agent }
     }
     if (process.env.DSH_SNAPSHOT === 'record') {
@@ -372,7 +386,7 @@ describe('declared text capabilities through the real Loader and Agent policy', 
     const { f, agent } = await run(script)
     const serialized = serializedSession(agent)
     await writeFile(join(f.directory, 'session.v4.jsonl'), serialized)
-    const restored = Session.create(SessionId('restored-text-capabilities'), parseSessionLog(await readFile(join(f.directory, 'session.v4.jsonl'), 'utf8')))
+    const restored = mediaSession(SessionId('restored-text-capabilities'), parseSessionLog(await readFile(join(f.directory, 'session.v4.jsonl'), 'utf8')))
     expect(restored.deriveMessages().filter(message => message.role === 'assistant')).toHaveLength(2)
     expect(normalizedSession(serialized, f.workspace)).toBe(expected)
   })
@@ -380,12 +394,12 @@ describe('declared text capabilities through the real Loader and Agent policy', 
     const f = await boot([textResponse('能力状态已记录。'), textResponse('未核实不能视为不支持。')], { ptc })
     const agent = await f.create('v2-native-ptc-' + String(ptc), 'verified-v2')
     f.send(agent); await agent.whenIdle()
-    selection(agent).current = { provider: 'fixture', model: 'unverified-v2' }
+    agent.model.select({ provider: 'fixture', model: 'unverified-v2' })
     f.send(agent); await agent.whenIdle()
     expect(f.adapter.requests.every(request => (request.tools?.length ?? 0) > 0)).toBe(true)
-    const result = await f.ctx.tools.execute({ agent, callId: ToolCallId('v2-permitted'), name: ptc ? 'run_code' : 'danger',
+    const result = await executeModelToolFixture(f.ctx, { agent, callId: ToolCallId('v2-permitted'), name: ptc ? 'run_code' : 'danger',
       arguments: ptc ? { description: 'Run the pure capability fixture.', code: 'return 1' } : {}, signal: new AbortController().signal })
-    expect(result.isError).not.toBe(true)
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true)
     if (ptc) {
       const runtime = f.ctx.ptcRuntime
       if (!(runtime instanceof BindingRuntime)) throw new Error('Expected fixture PTC runtime')
@@ -405,6 +419,8 @@ describe('declared text capabilities through the real Loader and Agent policy', 
       expect(f.adapter.requests).toHaveLength(2)
       expect(f.adapter.requests.every(request => (request.tools?.length ?? 0) > 0)).toBe(true)
       expect(f.adapter.requests[1]?.messages.some(message => message.role === 'tool')).toBe(true)
+      expect(f.adapter.requests[1]?.messages.find(message => message.role === 'tool')?.content)
+        .toEqual([{ type: 'text', text: 'ran' }])
       return { f, agent }
     }
     if (process.env.DSH_SNAPSHOT === 'record') {
@@ -419,7 +435,7 @@ describe('declared text capabilities through the real Loader and Agent policy', 
     })
     const { f, agent } = await run(script)
     expect(normalizedSession(serializedSession(agent), f.workspace)).toBe(expected)
-    const restored = Session.create(SessionId('restored-capabilities-v2'), parseSessionLog(serializedSession(agent)))
+    const restored = mediaSession(SessionId('restored-capabilities-v2'), parseSessionLog(serializedSession(agent)))
     expect(restored.deriveMessages().some(message => message.role === 'tool')).toBe(true)
   })
 

@@ -1,6 +1,7 @@
+import { mediaSession } from './fixtures/session.ts'
 import { describe, expect, it } from 'vitest'
 import { createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId, SessionLogOffset, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SessionLogOffset, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import type {} from '@deepseek-ai/dsh-tool-jobs'
 import type {} from '@deepseek-ai/dsh-subagent'
@@ -8,7 +9,7 @@ import { videoGenerationIntentProjection } from '../src/video-generation-intent.
 
 function sessionFixture() {
   const id = SessionId('question-video-intent')
-  return Session.create(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd: '/workspace' })
+  return mediaSession(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd: '/workspace' })
 }
 
 function human(session: Session, text = '生成两条30秒视频') {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseMediaV2Catalog, parseMediaV2Record } from '../src/media-v2-types.ts'
+import { parseMediaV2Catalog, parseMediaV2Record } from '../src/client/media-v2-types.ts'
 
 const model = { id: 'synthetic-native', display_name: 'Synthetic media', kind: 'video', model_version: 'new-schema', enabled: true,
   parameters_schema: { type: 'object', properties: { mode: { type: 'string', enum: ['reference', 'first-frame'] } } },

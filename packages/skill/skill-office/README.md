@@ -1,5 +1,5 @@
 ---
-description: "Bundled Word, PowerPoint, and Excel instructions for deployments providing Office file authoring and structural checks."
+description: "One progressively loaded Office skill with concise inline authoring and tool guidance that directs rendering, conversion, and recalculation to dedicated tools."
 kind: "package-reference"
 ---
 
@@ -9,11 +9,12 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Agents can load Word, PowerPoint, and Excel workflows that use the bundled Python environment by default and respect explicit user or AGENTS.md environment choices. The skills cover creation, focused edits, structural checks, and file delivery. When supplied by the environment, the LibreOffice Kit CLI directly renders selected pages or worksheet ranges, converts requested PDFs, and recalculates workbooks into new files. Visual QA requires image input support, reuses unchanged-source previews, and ends when applicable checks pass; ordinary delivery does not require installing a renderer.
+The catalog lists one `office` skill. Its instructions load on demand, cover Word, PowerPoint, and Excel pitfalls alongside [`document_render`, `document_convert`, and `document_recalculate`](../../document/tool-document/README.md), and end with the configured Python environment. The Web application and SDK profiles mount the provider; only Desktop, or an SDK with a primary runtime, also mounts the bundled dependency query.
 
 ## Table of Contents
 
 - [Use this package](#use-this-package)
+  - [Progressive loading](#progressive-loading)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
@@ -25,44 +26,51 @@ Agents can load Word, PowerPoint, and Excel workflows that use the bundled Pytho
 <a id="use-this-package"></a>
 ## Use this package
 
-Mount this provider beside the skill registry and `dsh-tool-skill` to expose `office-docx`, `office-pptx`, and `office-xlsx` in the session catalog. The provider supplies instructions and scripts; the deployment supplies its interpreters, authoring libraries, execution tools, and file delivery tool.
-
-### Minimal configuration
+Mount the skill provider beside the skill registry and `dsh-tool-skill`. The provider supplies the `office` instructions and appends a Python environment section. The instructions direct operations to `document_render`, `document_convert`, and `document_recalculate`, so compose [`tool-document`](../../document/tool-document/README.md) beside this provider.
 
 ```yaml
 - name: '@deepseek-ai/dsh-skill-office'
+
 ```
 
 | Field | Default | Meaning |
 |---|---|---|
-| `assetRoot` | Packaged `assets/` | Absolute resource directory containing the three skill folders and shared `scripts/`; deployments can place it outside an application archive. |
-| `node` | Current standalone Node process | Absolute Node executable; Electron and SDK executables must supply a standalone Node. |
-| `cli` | Installed kit’s `lib/cli.js` | Absolute CLI entry; `false` explicitly disables the CLI. |
-| `renderApi` | Packaged `lib/render-cache.js` | Absolute standalone module outside application archives; Desktop and SDK copy it next to the fixed scripts. |
+| `assetRoot` | Packaged `assets/` | Absolute directory containing the `office` skill folder with `SKILL.md`. |
+| `pythonEnvironment` | `'workspace-dependencies'` | Python that the `office` skill directs the model to; see below. |
 
-Relative paths, missing resources, and skill files without a YAML frontmatter description reject activation. Disposing the plugin removes its candidates. Project and user skill precedence remains owned by the skill registry.
+`pythonEnvironment` selects one fixed section appended to the `office` skill. Both values first defer to an explicit user or applicable AGENTS.md environment requirement. `'workspace-dependencies'` directs the model to call `load_workspace_dependencies` and use the bundled Python and libraries it returns; mount it only with `dsh-tool-workspace-dependencies`. A custom composition that mounts this package without `dsh-tool-workspace-dependencies` must configure `pythonEnvironment: user`. `'user'` directs the model to the project's or user's existing Python on PATH, to check that the required libraries import, and to name missing packages instead of installing them globally without the user's agreement.
 
-Loaded skills append an `Installed LibreOffice Kit` section with absolute `libreofficeKit.node` and `libreofficeKit.cli` paths. Agents use the bundled binaries unless the user explicitly opts out, passing the CLI as Node’s first argument without relying on the working directory or searching PATH. A bundled CLI failure is reported rather than replaced with a system executable. Activation checks both paths are files. npm deployments use their installed kit by default; Desktop supplies standalone Node and the complete unpacked Office dependencies; the Python SDK supplies standalone Node and its adjacent Office directory. Packaged Electron/SEA deployments also supply an explicit standalone `renderApi` outside application archives. Custom Python-only deployments must set `cli: false` or supply the standalone runtime paths.
+A relative `assetRoot` rejects registration. Catalog discovery and loading read `office/SKILL.md`. A missing or invalid skill file omits the skill from the catalog with a warning that names the path, and a file that disappears after discovery fails the load and removes the skill from the catalog. Other read errors, such as a locked file, leave discovery incomplete so the registry retries it. Loading instructions resolves no executable and prepares no engine; the Office tools report an unavailable LibreOffice Kit when called. Bash or PowerShell owns the approvals, sandboxing, and cancellation of copying converted files into the workspace.
 
-The installed runtime also supplies `libreofficeKit.renderWrapper` and `libreofficeKit.renderApi`. Invoke that fixed Node script with `--api <absolute-render-api>` and `--cli <absolute-kit-cli>`, `--input`, a new `--output-dir`, and the whole `--pages` selection or worksheet `--sheet`/`--range`; it calls the public Kit `renderImages` once for the batch and disposes the engine. Optional `--cache-dir`, `--cache-ttl-ms`, `--cache-max-bytes`, and `--font-inventory` configure bounded disk reuse. Reuse keys include saved-file SHA256, selected pages/range and rendering options, engine version/content identity, and a freshly verified complete font inventory. The trusted inventory declares `schemaVersion: 1`, the current `platform`, `complete: true`, absolute `roots`, and `files: [{path, sha256}]`; directory membership and every font digest must match. Missing or unverifiable inventory still renders normally without reuse. Cache corruption or storage unavailability does not certify a preview or change the source. Output files are exclusive, manifests publish only complete batches, and cancellation joins engine cleanup. `--invalidate-cache --cache-dir <private-directory>` advances the cache generation without changing source documents or delivered outputs. No engine remains running between calls.
+<a id="progressive-loading"></a>
+### Progressive loading
 
-### Structured creation
+The model chooses skills from the task; the host does not inject complete instructions based on file extensions. With complete resources, the `office` skill is listed and loadable through `skill` or explicit user invocation as `/office`. Loading `office` delivers concise inline guidance for Word, PowerPoint, and Excel pitfalls, names `pypdf` in the bundled Python for existing PDFs, and makes the three Office tools available from the next step; when they are not in the tool list, such as after a PTC resume or fork, the instructions direct the model to load `office` again. Legacy `.doc`, `.xls`, and `.ppt` files, which python-docx, openpyxl, and python-pptx cannot open, are converted with `document_convert` first.
 
-Desktop supplies `creation: { source, root, enabled: true }` to expose `word_create`, `slides_create`, `workbook_create`, `office_inspect`, and `office_patch`. They use the ordinary session working directory, permission policy, and shell execution seam with bundled Python; no model-written code or package installation is needed. Routine creation uses one structured call without a separate runtime query or duplicate structural check; the programmable workflow queries dependencies once and reuses them. Visual checks render directly, with PDF conversion only for requested PDF output. Package checks read each ZIP member once, and data-only workbook creation avoids rescanning cells from earlier rows. New files use a semantic title and complete UUID, publish only after structural checks, and never overwrite existing files. Creation supports native editable Word blocks, PowerPoint text/tables/charts/notes, and Excel typed data/styles/formulas. Complex layouts, templates, advanced edits, charts in new workbooks, and large local datasets retain the programmable skill workflow.
+```mermaid
+flowchart TD
+    A["Initial catalog: one Office summary"]
+    A -->|Non-Office task| N["Continue without loading Office instructions"]
+    A -->|Office task| B["skill(office): inline guidance and tool activation"]
 
-`creation.enabled` defaults to true when the section exists; no section leaves tools disabled. `source` is required and `root` optional. Configurable defaults are `timeoutMs: 120000`, `maxInputBytes: 2097152`, `maxItems: 1000000`, `maxCells: 1000000`, and `maxOutputBytes: 131072`; the existing shell deadline cap still applies. Excel formula entries use the bundled CLI for genuine whole-workbook recalculation and check formula preservation and available/error-free cached results. Formula-free data strings beginning with `=` remain text. A failed recalculation does not claim calculated results.
+    B -->|Create or edit| D["Author and validate content, structure and data"]
+    D -->|No additional operation needed| F["Deliver"]
 
-A successful result contains the absolute path, format, structural summary, recalculation flag, visual-check requirement, and local authoring duration. Word and PowerPoint still require applicable visual layout checks through the skill; structural creation does not certify appearance. Complete the requested content or related edit batch before its necessary review, fix concrete defects together, and recheck only changed content and affected dependencies such as reflow, shared styles or formula results. Successful unchanged previews and checks are reused; an already compliant deliverable does not start an unrequested outline approval or another design review. Use `present` once the relevant checks pass. Runtime and child failures remain local execution errors, not server errors. Fixed Python entrypoints read JSON input and write results/errors as UTF-8 independently of the system locale or inherited Python pipe encoding, including Chinese and emoji in content and paths. Formula recalculation captures the engine's unused output as bytes so an ANSI subprocess locale cannot misdecode UTF-8 result paths.
+    B -->|Render or inspect| R["document_render: images in the tool result"]
+    D -->|Changed slides or visual inspection| R
+    R --> V["Inspect rendered images"]
+    V --> F
 
-`office_inspect` returns the exact source SHA256, bounded text/object/cell summaries, and compatibility warnings. `office_patch` requires that SHA before and after editing, replaces one matching Word paragraph/run or PowerPoint shape/notes text while retaining run properties, and changes explicit Excel cells or number formats. Batched edits apply in order while reusing parsed parts, worksheet row/cell indexes, and slide shape indexes; inserting cells preserves row/column order without repeatedly sorting the worksheet. Each changed part is serialized at its next package write. It rewrites only affected XML parts; unrelated chart, image, embedding, and style parts retain their original bytes. Formula-affecting workbook edits genuinely recalculate, merge only calculated caches into the preserved package, and report existing formula errors. Array and shared-formula caches include every result cell while preserving original formulas and template objects. Traditional CSE array ranges remain fixed. Explicit XLDAPR dynamic-array metadata enables real-engine ROWS/COLUMNS size checks before and after calculation; resizing cannot overwrite existing user cells, and shrinking clears only the former derived range. Unconfirmed sizes or unstable dynamic dependencies stop publication and require Excel recalculation of the unchanged source. These checks share the command deadline and cell budget; ordinary and fixed-array edits need no size probes. Newly entered formulas are checked against an explicit expected value when provided. A stale calculation chain is removed when values/formulas change. Macro-enabled, external, active, or unsupported advanced content requires the programmable preservation workflow; passive custom XML is preserved and does not itself block an edit. Original files are never changed, and a stale SHA requires inspection again.
+    B -->|Formula recalculation| X["document_recalculate, shell copy"]
+    D -->|Formula recalculation| X
+    X --> F
 
-Inspection/edit defaults are `maxFileBytes: 52428800`, `maxArchiveEntries: 10000`, `maxUncompressedBytes: 262144000`, `maxInspectItems: 200`, and `maxPreviewChars: 1000`, all in the same creation Config. Metadata truncation is explicit; archive, source, and complete tool-output budgets remain enforced. These focused edits do not provide arbitrary OOXML feature manipulation or claim native Microsoft Office rendering fidelity.
+    B -->|Format conversion or PDF export| P["document_convert, shell copy"]
+    D -->|Format conversion or PDF export| P
+    P --> F
+```
 
-### Structural checks
-
-The shared Python checker reads DOCX, PPTX, or XLSX without modifying the source. It recognizes Transitional and Strict OOXML namespaces, validates ZIP/XML and internal package relationships, reports document structure, and optionally checks required text or slide/sheet count. DOCX text assertions cover the main body, section-referenced headers and footers, and body-referenced footnotes and endnotes; comments, glossary text, and unreferenced parts or notes do not satisfy them. It uses only the Python standard library. Invalid packages, corrupt or encrypted ZIP members, and report-file write failures produce a JSON failure report on stdout. A passing report does not establish appearance, feature preservation, or calculated formula results.
-
-Excel data and formula tasks skip visual inspection; formatting, layout, chart appearance, printing, or known display problems require checking relevant regions. Basic styling does not itself trigger inspection, and formula recalculation and requested exports remain independent operations. Blank or transparent previews do not pass visual inspection. A failed preview ends visual checking without diagnostic workbooks, PDF conversion, or unrequested print-setting changes; the usable workbook is delivered with the inspection limitation.
+The inline instructions state the silent data-loss pitfalls across formats: Word text edits change text inside runs because assigning `paragraph.text` drops run formatting, and CJK text needs a `w:eastAsia` font alongside `run.font.name`; PowerPoint edits render changed slides because python-pptx cannot measure whether text fits its box; Excel edits use `document_recalculate` when formula results must show because openpyxl writes formulas without calculated values, and avoid writing a pandas DataFrame over an existing workbook because that drops other sheets, formulas, and formatting; and the original file is kept unless the user asks to replace it. Preview images arrive in the `document_render` result, and converted and recalculated files arrive as temporary paths that the model copies into the workspace with `cp` or `Copy-Item`. Loaded instructions remain in session history after an operation finishes. The diagram describes ordinary presets across supported clients; it does not change the shell-only definition of minimal or sdk-minimal.
 
 -----
 
@@ -72,12 +80,15 @@ Excel data and formula tasks skip visual inspection; formatting, layout, chart a
 <details>
 <summary>Implementation internals — click to expand</summary>
 
-The provider registers three bundled candidates and reads their descriptions from the shipped YAML frontmatter at activation. Loaded instruction bodies exclude that metadata. Each loaded skill exposes its own filesystem directory, so the execution tool can resolve the shared checker without relying on the task working directory. Configurable external resources support carriers whose application archive is not readable by Python.
+The provider reads the description during catalog discovery and the body on demand. Registry precedence, scope, and invocation permissions apply to the skill, so a higher-precedence skill named `office` replaces the bundled instructions. The loaded skill includes its resource directory for relative references. Disposal unregisters the candidate.
+
+The provider registers no tools or activation projection. Loaded skill results remain logged through the generic skill loader. In PTC programs, print or return the full `tools.skill(...)` result so its instructions reach the model. Resume and fork use existing session history and tool declaration reconciliation. Loading a skill resolves no executable.
 
 | File | Responsibility |
 |---|---|
-| [`src/index.ts`](src/index.ts) | Provider registration and configured resource paths. |
-| [`assets/`](assets/) | Three workflows and the read-only OOXML checker. |
+| [`src/index.ts`](src/index.ts) | Provider registration, `SKILL.md` reads, and the appended Python environment section. |
+
+| [`assets/office/`](assets/office/) | `SKILL.md` inline Office guidance and tool activation instructions. |
 
 </details>
 
@@ -87,27 +98,30 @@ The provider registers three bundled candidates and reads their descriptions fro
 ## Further Exploration
 
 - [Skill registry](../skill/README.md) — discovery and precedence.
-- [Skill tool](../tool-skill/README.md) — model-visible catalogs and bodies.
+- [Skill tool](../tool-skill/README.md) — model catalogs and loaded bodies.
 - [File delivery](../../deliverables/tool-present/README.md) — current source-path delivery.
+- [Office tools](../../document/tool-document/README.md) — rendering, conversion, and recalculation.
 
 -----
 
 <a id="model-experience"></a>
 ## Model Experience
 
-Indirectly, through `dsh-tool-skill`, which renders the catalog entries and selected instruction body.
+Indirectly, through `dsh-tool-skill`, which renders the one-line `office` summary in the catalog and returns the complete instructions from `skill(office)`. The instructions end with a Python environment section that names either `load_workspace_dependencies` or the user's existing Python, according to `pythonEnvironment`.
 
 #### KV Cache effect
 
-Mounting the provider adds three catalog entries; loading a skill adds its body at the existing skill-tool insertion point. The provider does not add separate prompt sections. Enabling structured authoring adds five stable named JSON tool schemas and compact results; ordinary creation avoids model-generated authoring scripts and intermediate shell calls.
+Skill results append to history, and loaded text or images remain after an operation finishes. With `tool-document` mounted, the first successful `office` load enables the three tool declarations on the next step. A skill omitted or removed for an unreadable skill file changes the catalog, which a later step publishes as a catalog update. Character estimates use `ceil(characters / 4)`: the summary is at most 50 tokens, the body without the Python environment section is 235 tokens, and the complete `office` body with the Python environment section is at most 350 tokens (346 for `'workspace-dependencies'` and 348 for `'user'`). The appended Python environment section stays fixed while the configuration stays unchanged, and counts toward the `office` body. Skill wrappers, the generic catalog, shell and Office tool declarations, and `load_workspace_dependencies` are separate costs, and these estimates are not server usage.
 
 ## Known Limitations and Deferred Work
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- The provider depends on LibreOffice Kit but does not install Python or authoring libraries. The checker requires Python 3.9 or later.
-- Structural checks do not judge pagination, clipping, fonts, chart appearance, or Excel recalculation.
-- The checker accepts DOCX, PPTX, and XLSX only; legacy, encrypted, and macro-enabled formats require an appropriate separate workflow.
+- The provider does not install authoring libraries.
+- LibreOffice output can differ from native Office applications.
+- Legacy, encrypted, and macro-enabled files need an appropriate separate workflow.
+- An omitted skill is reported only through `ctx.logger`; no product UI tells the user that installed resources are missing (tracking issue #7677).
+- A skill whose `SKILL.md` is missing or whose metadata is invalid counts as a persistent failure, so the skill catalog is cached without it; restoring the file does not list the skill until the application restarts or the plugin reloads.
 
 <a id="dev-note"></a>
 ### Dev Note

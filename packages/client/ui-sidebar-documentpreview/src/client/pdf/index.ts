@@ -7,12 +7,12 @@ import type { PdfBodyInjected } from './pdf.tsx'
 import { LazyPdfBody } from './LazyPdfBody.tsx'
 import { LazyArtifactPdfBody } from './LazyArtifactPdfBody.tsx'
 import type {} from '@deepseek-ai/dsh-client-ui-artifacts/client'
-import type { Config } from '../../config.ts'
+import { PDF_DEFAULTS } from '../../defaults.ts'
 import type { BoundActions } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { createPdfStore, type PdfStore } from './store.ts'
 import { ZoomViewport, zoomSurfaceClass } from '../zoom/ZoomViewport.tsx'
-import { en, zh } from './locales.ts'
+import { en, ja, es, fr, de, ru, pt, zh } from './locales.ts'
 
 /** PDF metadata and keyed body share this package-local implementation identity. */
 export const PDF_BODY_ID = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/pdf'
@@ -30,8 +30,8 @@ export function pdfBodyDefinition(title: () => string): DocumentPreviewDefinitio
 }
 
 /** @param ctx - context carrying the locale, document registry, and slot registry. @param config - PDF source limits. */
-export function apply(ctx: Context, config: Config['pdf']): void {
-  ctx.effect(() => ctx.locale.register('sidebarPdf', { zh, en }))
+export function apply(ctx: Context, config: typeof PDF_DEFAULTS = PDF_DEFAULTS): void {
+  ctx.effect(() => ctx.locale.register('sidebarPdf', { zh, en, ja, es, fr, de, ru, pt }))
   const t = ctx.locale.bind('sidebarPdf')
   ctx.effect(() => ctx.documentPreviews.register(pdfBodyDefinition(() => t('title'))))
   const presentation = pdfBodyRegistration(ctx)

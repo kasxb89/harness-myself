@@ -1,19 +1,20 @@
 /** Automatic model selection is confined to one not-yet-admitted human request. */
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { AgentModel, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
-import { unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import LlmRuntime, { LlmAdapter, LlmError, ReasoningEffortId, ToolCallId, createAssistantMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, LlmTextCapabilities, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { SessionPromptRequest, SessionRequestId } from '../src/types.ts'
 import { recoverPromptModel } from '../src/prompt-model.ts'
 import { buildModelCatalog } from '../src/catalog.ts'
 import { ApiSessionAgentController } from '../src/agent.ts'
-import { createSessionTestRemote } from './test-remote.ts'
+import { createSessionTestRemote, installSessionReadTestServices } from './test-remote.ts'
 
 const unknown: LlmTextCapabilities = {
   schemaVersion: 2, revision: 'fixture', tools: false, vision: false, reasoning: false,
@@ -27,6 +28,7 @@ async function harness(ctx = new Context()) {
   await ctx.plugin(SessionStore)
   await ctx.plugin(SystemPrompt, { personaPrefix: '' })
   await ctx.plugin(LlmRuntime)
+  await installSessionReadTestServices(ctx)
   await ctx.plugin(AgentRegistry)
   const models = new Map<string, LlmResolvedModelInfo>([
     ['alternate', { provider: 'product', id: 'alternate', name: 'Alternate' }],
@@ -45,14 +47,19 @@ async function harness(ctx = new Context()) {
     override resolveModel(provider: string, model: string) { return resolve(provider, model) }
     override async *stream(_options: GenerateOptions): AsyncIterable<StreamChunk> { stream() }
   }())
-  const session = ctx.sessions.create()
+  const session = await createLiveSession(ctx, { id: SessionId('recovery') })
+  const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
   session.append('request/header', { header: { config: {
     provider: 'product', model: 'removed', reasoningEffort: ReasoningEffortId('high'),
   } }, reason: 'initial' })
   const admitted: UserMessage[] = []
-  const followup = vi.fn((message: UserMessage) => { admitted.push(message) })
+  const followup = vi.fn((message: UserMessage) => {
+    session.append('agent/inbox/spliced', { target: 'next-turn', start: admitted.length, inserted: [message] })
+    admitted.push(message)
+  })
   const agent: Agent = {
     id: session.id, session, ctx, options: {}, status: 'idle',
+    model: new AgentModel(() => projection.stateOf(session), session, {}),
     inbox: { ...unsupportedInbox(), nextTurn: admitted, nextStep: [] },
     followup, steer: followup, send: () => {}, inject: () => {}, cancel: () => {},
     whenIdle: () => Promise.resolve(), runMaintenance: task => task(new AbortController().signal),
@@ -60,7 +67,7 @@ async function harness(ctx = new Context()) {
   await ctx.agents.register(agent)
   let preferred: ModelSelection = { provider: 'product', model: 'preferred' }
   const save = vi.fn()
-  const remote = createSessionTestRemote(ctx, {
+  const remote = await createSessionTestRemote(ctx, {
     defaultModelSelection: () => preferred, saveDefaultModelSelection: save, cwd: '/tmp',
   })
   const request = (id = 'one', mode: 'queue' | 'steer' = 'queue'): SessionPromptRequest => ({

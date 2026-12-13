@@ -1,17 +1,19 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { LocaleSnapshot } from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, responsiveHooks, themeHooks, contextMenuHook, bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { Announcements, type AnnouncementsProps } from '../src/client/Announcements.tsx'
 import { readAnnouncements, type AnnouncementRead } from '../src/client/announcement-reader.ts'
 import { en, zh } from '../src/client/locales.ts'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 const unused = (() => { throw new Error('unused standard hook') }) as never
-const kit = { useSessions: unused, useSessionStatus: unused, usePanelInfo: unused, useSessionRetainInfo: unused,
+const kit = {
+  ...allowAllAccess, ...responsiveHooks(), ...themeHooks(), useContextMenu: contextMenuHook(),
+  useSessions: unused, useSessionStatus: unused, usePanelInfo: unused, useSessionRetainInfo: unused,
   useResource: unused as GlobalStandardProps['useResource'], useWorkspaces: unused }
 const item = { content: '<b>Maintenance</b><script>window.fixture=1</script>', extra: '<img src=x onerror=fixture()>',
   publishDate: '2026-10-23T09:00:00+08:00' }

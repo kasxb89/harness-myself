@@ -1,3 +1,5 @@
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,7 +9,8 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import LlmRuntime, { createUserMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -133,9 +136,9 @@ async function boot(transport: 'direct' | 'queue' | 'queue-dispatched') {
   options.creative = new CreativeStore({ directory: join(directory, 'creative'), current: async () => provider.identity,
     video: (id, owner) => readVideoProject(options, id, owner.sessionId, owner.workspaceRoot, owner) })
   options.videoWorks = new VideoWorkStore({ directory: join(directory, 'works'), current: async () => provider.identity })
-  const Fixture = { name: 'recharge-original-work-fixture', inject: ['llm', 'tools', 'sessionProjections'], apply(inner: Context) {
+  const Fixture = { name: 'recharge-original-work-fixture', inject: ['llm', 'tools', 'sessionProjections'], async apply(inner: Context) {
     inner.effect(() => inner.llm.registerAdapter(['fixture'], adapter))
-    registerVideoGenerationIntent(inner)
+    await registerVideoGenerationIntent(inner)
     registerVideoProjectTools(inner, options)
   } }
   const modules = new Map<string, unknown>([
@@ -146,9 +149,11 @@ async function boot(transport: 'direct' | 'queue' | 'queue-dispatched') {
   const config = join(directory, 'cordis.yml')
   await writeFile(config, ['- name: sessions', '- name: projections', '- name: agents', '- name: llm', '- name: system-prompt',
     '- name: fs', '- name: working-directory', '- name: tools', '- name: jobs', '- name: job-tools',
-    '- name: agent-loop', '  config:', '    agents: []', '- name: fixture', '',
+    '- name: agent-loop', '- name: fixture', '',
   ].join('\n'))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   ctx.loader.internal = { version: 'v2', async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {
@@ -175,7 +180,7 @@ it.each(['direct', 'queue', 'queue-dispatched'] as const)('continues the origina
   const event = f.agent.session.snapshotEvents().find(entry => entry.type === 'tool/result')
   const content = event?.type === 'tool/result' ? event.data.message.content[0] : undefined
   if (content?.type !== 'text') throw new Error('Missing actual tool result')
-  const started = JSON.parse(content.text) as { project_id: string; work_id: string; operation_id: string }
+  const started = JSON.parse(content.text) as { job_id: string; project_id: string; work_id: string; operation_id: string }
   const original = await readVideoProject(f.options, started.project_id, f.agent.session.id, f.workspace, f.provider.identity)
   expect(original.segments[0]).toMatchObject({ status: 'failed' })
   if (transport === 'direct') expect(original.segments[0]?.taskId).toBe('unfunded-original')
@@ -184,7 +189,8 @@ it.each(['direct', 'queue', 'queue-dispatched'] as const)('continues the origina
   // Payment itself must neither wake the Agent nor submit paid work.
   await f.agent.whenIdle()
   expect(f.attempts).toHaveLength(1)
-  f.script.push(toolCallResponse('old-status', 'job_output', { job_id: 'video-project-1' }),
+  expect(started.job_id).toBe(f.ctx.jobs.list(f.agent.id)[0]?.id)
+  f.script.push(toolCallResponse('old-status', 'job_output', { job_id: started.job_id }),
     toolCallResponse('continue-original', 'resume_video_project', { project_id: started.project_id }), textResponse('已继续原作品'))
   f.send('已经充值，继续刚才这一个作品，不要另做一个')
   await f.agent.whenIdle()

@@ -2,7 +2,7 @@
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import { CreativeError } from './creative-store.ts'
 import { videoGenerationIntentOf } from './video-generation-intent.ts'
-import type {} from './media-request-selection.ts'
+import { mediaSelectionState } from './media-request-selection.ts'
 import type { ImageParams, ModelCapability } from './media.ts'
 import { imageSpecifications } from './media-request-specification.ts'
 
@@ -41,7 +41,7 @@ function humanEditingChoice(text: string): boolean | undefined {
 function humanRequestsImageEditing(exec: ToolExecution | undefined): boolean {
   if (exec === undefined) return false
   const intent = videoGenerationIntentOf(exec)
-  const state = exec.agent?.ctx.get('sessionProjections')?.stateOf(exec.agent.session, 'mediaRequestSelections')
+  const state = exec.agent === undefined ? undefined : mediaSelectionState(exec.agent.ctx, exec.agent.session)
   if (intent === undefined || state === undefined) return false
   const human = state.humans.find(value => value.seq === intent.grant.sourceSeq)
   const revision = intent.humanRevision === undefined ? undefined : state.humans.find(value => value.seq === intent.humanRevision?.seq)

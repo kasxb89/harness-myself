@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
-import * as primitives from '../src/index.ts'
-import * as legacy from '../src/icons/legacy.tsx'
+import * as primitives from '../src/client/index.ts'
+import * as legacy from '../src/client/icons/legacy.tsx'
 
 afterEach(cleanup)
 

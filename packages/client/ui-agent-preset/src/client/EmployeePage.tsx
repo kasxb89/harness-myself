@@ -1,6 +1,6 @@
 /** Industry employees from the native preset roster, opening ordinary chat drafts. */
-import { useEffect, useRef, useState } from 'react'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import {
   Button, IconAgentPresetOutlineRegular, IconArchiveOutlineRegular, IconChecklistOutlineRegular,
   IconChevronRightOutlineRegular, IconCodeOutlineRegular, IconDataOutlineRegular, IconDatabaseOutlineRegular,
@@ -8,7 +8,7 @@ import {
   IconPaperPlaneOutlineRegular, IconPersonalizationOutlineRegular, IconPlanOutlineRegular,
   IconPlayOutlineRegular, IconSearchOutlineRegular, IconShieldOutlineRegular, IconSkillOutlineRegular,
   IconUsersOutlineRegular, IconWorkspaceTreeOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ObservableSnapshot, SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { AgentPresetSettingsState } from './settings-store.ts'
 import { isBuiltInPreset } from './locales.ts'
@@ -58,6 +58,16 @@ export interface EmployeePageInjected {
 /** Main-panel context, native roster actions, and locale-owned page copy. */
 export type EmployeePageProps = PropsRuntime<'main'> & PropsLocale<'settings.agentPreset'> & InjectFace<EmployeePageInjected>
 
+function StartEmployee({ id, name, startEmployeeDraft, t }: Pick<EmployeePageProps, 'startEmployeeDraft' | 't'> & {
+  id: string
+  name: string
+}) {
+  const start = useCallback(() => { startEmployeeDraft(id) }, [id, startEmployeeDraft])
+  return <Button className={css.start} size="sm" variant="outline" aria-label={t('employeesStartNamed', { name })} onClick={start}>
+    {t('employeesStart')}<span aria-hidden="true"><IconChevronRightOutlineRegular size={14} /></span>
+  </Button>
+}
+
 /**
  * Browse and search employee presets while keeping their execution in the existing chat flow.
  * @param props - Bound roster snapshot, loading action, new-draft action and translations.
@@ -71,6 +81,11 @@ export function EmployeePage({
   const [query, setQuery] = useState('')
   const searchInput = useRef<HTMLInputElement>(null)
   useEffect(() => { void load() }, [load])
+  const clearSearch = useCallback(() => {
+    setQuery('')
+    searchInput.current?.focus()
+  }, [])
+  const retry = useCallback(() => { void load() }, [load])
   const employees = state.options.filter(preset => !isBuiltInPreset(preset)).map(preset => ({
     ...preset,
     name: preset.name?.trim() || preset.id,
@@ -100,17 +115,14 @@ export function EmployeePage({
           <span aria-hidden="true"><IconSearchOutlineRegular size={16} /></span>
           <input ref={searchInput} type="search" value={query} aria-label={t('employeesSearch')}
             placeholder={t('employeesSearch')} onChange={(event) => { setQuery(event.target.value) }} />
-          {query.length === 0 ? null : <Button size="sm" className={css.clearSearch} onClick={() => {
-            setQuery('')
-            searchInput.current?.focus()
-          }}>{t('employeesClearSearch')}</Button>}
+          {query.length === 0 ? null : <Button size="sm" className={css.clearSearch} onClick={clearSearch}>{t('employeesClearSearch')}</Button>}
         </div>
         {(loading || failed) && employees.length === 0 ? null
           : <p className={css.resultCount} aria-live="polite">{t(search ? 'employeesResultCount' : 'employeesCount', { count: visible.length })}</p>}
       </div>
       {failed ? <div className={css.notice} role="alert">
         <span>{t('employeesLoadFailed')}</span>
-        <Button variant="ghost" onClick={() => { void load() }}>{t('employeesRetry')}</Button>
+        <Button variant="ghost" onClick={retry}>{t('employeesRetry')}</Button>
       </div> : null}
       {loading && employees.length === 0 ? <div role="status" aria-label={t('employeesLoading')}>
         <div className={css.cards} aria-hidden="true">
@@ -132,8 +144,7 @@ export function EmployeePage({
                   <h3 title={name}>{name}</h3>
                 </div>
                 <p className={css.description} title={description}>{description}</p>
-                <Button className={css.start} size="sm" variant="outline" aria-label={t('employeesStartNamed', { name })}
-                  onClick={() => { startEmployeeDraft(employee.id) }}>{t('employeesStart')}<span aria-hidden="true"><IconChevronRightOutlineRegular size={14} /></span></Button>
+                <StartEmployee id={employee.id} name={name} startEmployeeDraft={startEmployeeDraft} t={t} />
               </li>
             })}
           </ul>

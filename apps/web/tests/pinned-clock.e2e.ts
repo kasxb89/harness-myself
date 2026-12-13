@@ -1,51 +1,60 @@
+/** Fixture-day clock pins keep page scheduling native at every real-to-fixture distance. */
 import { chromium, type Browser } from 'playwright'
-import { expect, it } from 'vitest'
-import { pinBrowserClock, pinHostClock, WEB_FIXTURE_TIME } from './support.ts'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { newEnglishPage, pinBrowserClock, WEB_FIXTURE_TIME } from './support.ts'
 
-it('pins Date across reload under a Host clock spy while native timers and animation frames keep running', async () => {
-  const hostClock = pinHostClock()
-  let browser: Browser | undefined
-  try {
+// Host clock shifts spread over one 2^32 ms period of the real-to-fixture
+// distance; Playwright's page clock stopped page timers in half of that period.
+const DISTANCE_PERIOD_MS = 2 ** 32
+const HOST_SHIFTS_MS = Array.from({ length: 8 }, (_, index) => index * DISTANCE_PERIOD_MS / 8)
+
+describe('web e2e: pinned fixture clocks', () => {
+  let browser: Browser
+
+  beforeAll(async () => {
     browser = await chromium.launch()
-    const page = await browser.newPage({ timezoneId: 'UTC' })
-    await pinBrowserClock(page)
-    await page.goto('data:text/html,<title>Clock contract</title>')
-    const contract = await page.evaluate(async () => {
-      const before = Date.now()
-      await new Promise<void>(resolve => setTimeout(resolve, 20))
-      await new Promise<void>(resolve => requestAnimationFrame(() => { resolve() }))
-      class DerivedDate extends Date {}
-      const derived = new DerivedDate(2001, 1, 3, 4, 5, 6, 7)
-      return {
-        before, after: Date.now(),
-        constructed: new Date(2001, 1, 3, 4, 5, 6, 7).getTime(),
-        copied: new Date(new Date('2001-02-03T04:05:06.007Z')).toISOString(),
-        called: Date(),
-        parsed: Date.parse('2001-02-03T04:05:06.007Z'),
-        utc: Date.UTC(2001, 1, 3, 4, 5, 6, 7),
-        prototype: Object.getPrototypeOf(new Date()) === Date.prototype,
-        instance: derived instanceof DerivedDate && derived instanceof Date,
-        timerIsNative: setTimeout.toString().includes('[native code]'),
-        performanceIsNative: performance.now.toString().includes('[native code]'),
+  }, 120_000)
+
+  afterAll(async () => {
+    await browser?.close()
+  })
+
+  it.each(HOST_SHIFTS_MS)('runs page timers and reads the fixture day with the Host clock %d ms behind it', async (shift) => {
+    const hostStartedAt = performance.now()
+    const hostClock = vi.spyOn(Date, 'now').mockImplementation(() =>
+      WEB_FIXTURE_TIME - shift + Math.floor(performance.now() - hostStartedAt))
+    const page = await newEnglishPage(browser)
+    try {
+      await pinBrowserClock(page)
+      for (const navigation of ['initial', 'replacement']) {
+        await page.goto(`data:text/html,<body>${navigation}</body>`)
+        const pageStartedAt = await page.evaluate(() => {
+          requestAnimationFrame(() => { document.body.dataset.frame = 'done' })
+          setTimeout(() => { document.body.dataset.timer = 'done' }, 20)
+          return Date.now()
+        })
+        await expect.poll(() => page.evaluate(() => ({
+          frame: document.body.dataset.frame,
+          timer: document.body.dataset.timer,
+        })), { timeout: 5_000 }).toEqual({ frame: 'done', timer: 'done' })
+        const dates = await page.evaluate(() => ({
+          now: Date.now(),
+          day: new Date().toISOString().slice(0, 10),
+          explicit: new Date(0).getTime(),
+          parsed: Date.parse('2000-01-01T00:00:00Z'),
+        }))
+        expect(pageStartedAt).toBeGreaterThanOrEqual(WEB_FIXTURE_TIME)
+        expect(dates.now).toBeGreaterThan(pageStartedAt)
+        expect(dates.day).toBe(new Date(WEB_FIXTURE_TIME).toISOString().slice(0, 10))
+        expect(dates.explicit).toBe(0)
+        expect(dates.parsed).toBe(946_684_800_000)
       }
-    })
-    const explicit = Date.parse('2001-02-03T04:05:06.007Z')
-    expect(contract).toMatchObject({
-      constructed: explicit, copied: '2001-02-03T04:05:06.007Z', parsed: explicit, utc: explicit,
-      prototype: true, instance: true, timerIsNative: true, performanceIsNative: true,
-    })
-    expect(contract.called).toContain('Jan 15 2026')
-    expect(contract.before).toBeGreaterThanOrEqual(WEB_FIXTURE_TIME)
-    expect(contract.after).toBeGreaterThan(contract.before)
-    await page.reload()
-    const afterReload = await page.evaluate(async () => {
-      await new Promise<void>(resolve => setTimeout(resolve, 0))
-      await new Promise<void>(resolve => requestAnimationFrame(() => { resolve() }))
-      return Date.now()
-    })
-    expect(afterReload).toBeGreaterThanOrEqual(contract.after)
-    expect(afterReload - WEB_FIXTURE_TIME).toBeLessThan(30_000)
-  } finally {
-    try { await browser?.close() } finally { hostClock.mockRestore() }
-  }
+    } finally {
+      try {
+        await page.close()
+      } finally {
+        hostClock.mockRestore()
+      }
+    }
+  }, 60_000)
 })

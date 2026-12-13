@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { chromium, type Browser } from 'playwright'
 import { expect, it, onTestFinished } from 'vitest'
 import { compareOrRefreshGolden, launchWebScaffold, seedSession, selectedSessionFixture, watchConsole, webSnapshotMode, type WebScaffold } from './scaffold.ts'
+import { experimentalBundleDescription } from './support.ts'
 
 const bundle = fileURLToPath(new URL('../../../packages/experimental/inspector-profile', import.meta.url))
 const fixture = fileURLToPath(new URL('../../../snapshots/web/fresh-round-trip/session.v4.jsonl', import.meta.url))
@@ -37,12 +38,47 @@ it('toggles bottom DevTools from the page and iframe without a selected Session'
       const panelHeight = (await panel.boundingBox())!.height
       expect((await main.boundingBox())!.height).toBe(fullHeight - panelHeight)
       const original = await iframe.evaluateHandle(node => (node as HTMLIFrameElement).contentDocument)
-      const titleSize = await panel.locator('header > span').evaluate(node => getComputedStyle(node).fontSize)
-      expect(titleSize).toBe('12px')
+      const tablist = panel.getByRole('tablist', { name: 'Developer tools views', exact: true })
+      const nodeTab = tablist.getByRole('tab', { name: 'NodeJS inspector', exact: true })
+      const titleSize = await nodeTab.evaluate(node => getComputedStyle(node).fontSize)
+      expect(titleSize).toBe('13px')
+      expect(await nodeTab.getAttribute('aria-selected')).toBe('true')
+      expect(await panel.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(await nodeTab.getAttribute('id'))
+      expect(await nodeTab.getAttribute('aria-controls')).toBe(await panel.getByRole('tabpanel').getAttribute('id'))
       const close = panel.getByRole('button', { name: 'Collapse', exact: true })
       expect(await close.textContent()).toBe('')
       expect(await close.locator('svg').count()).toBe(1)
-      const divider = panel.getByRole('separator', { name: 'Resize NodeJS Inspector panel' })
+      const slotsTab = tablist.getByRole('tab', { name: 'Slots', exact: true })
+      await slotsTab.click()
+      await expect.poll(() => slotsTab.getAttribute('aria-selected')).toBe('true')
+      expect(await nodeTab.getAttribute('aria-selected')).toBe('false')
+      await expect.poll(() => iframe.isVisible()).toBe(false)
+      await panel.getByRole('tree', { name: 'Slot tree', exact: true }).waitFor()
+      const sidebarRow = panel.locator('[data-slot-tree-key="slot:sidebar"]')
+      await sidebarRow.hover()
+      await expect.poll(() => page.locator('[data-slot-inspector-hover="sidebar"]').count()).toBeGreaterThan(0)
+      await sidebarRow.click()
+      await expect.poll(() => page.locator('[data-slot-inspector-flash]').count()).toBeGreaterThan(0)
+      await expect.poll(() => page.locator('[data-slot-inspector-selected="sidebar"]').count()).toBeGreaterThan(0)
+      const properties = panel.getByRole('complementary', { name: 'Properties', exact: true })
+      await properties.getByText('Declaration', { exact: true }).waitFor()
+      expect(await properties.getByText('[data-slot="sidebar"]', { exact: true }).count()).toBe(1)
+      const pick = panel.getByRole('button', { name: 'Select a slot in the page', exact: true })
+      await pick.click()
+      await expect.poll(() => pick.getAttribute('aria-pressed')).toBe('true')
+      const panelBox = (await panel.boundingBox())!
+      await page.mouse.click(80, panelBox.y - 20)
+      await expect.poll(() => pick.getAttribute('aria-pressed')).toBe('false')
+      await expect.poll(() => panel.locator('[role="treeitem"][aria-selected="true"]').count()).toBe(1)
+      const bounds = panel.getByRole('button', { name: 'Show all slot bounds', exact: true })
+      await bounds.click()
+      await expect.poll(() => page.locator('[data-slot-inspector-box]').count()).toBeGreaterThan(1)
+      await bounds.click()
+      await nodeTab.click()
+      await expect.poll(() => nodeTab.getAttribute('aria-selected')).toBe('true')
+      await expect.poll(() => panel.locator('[role="tree"]').count()).toBe(0)
+      await expect.poll(() => iframe.isVisible()).toBe(true)
+      const divider = panel.getByRole('separator', { name: 'Resize NodeJS inspector panel' })
       const drag = async (deltaY: number): Promise<void> => {
         const box = (await divider.boundingBox())!
         const x = box.x + box.width / 2
@@ -74,7 +110,7 @@ it('toggles bottom DevTools from the page and iframe without a selected Session'
       expect(tripwire.pageErrors).toEqual([])
       await compareOrRefreshGolden(fileURLToPath(new URL('./expected/shared-inspector/bottom.expected.md', import.meta.url)), [
         '- shortcut: Ctrl/Cmd+Shift+.',
-        `- header: ${titleSize}, X collapse button`,
+        `- header: ${titleSize}, tablist [NodeJS inspector selected, Slots], X collapse button`,
         `- opened: main ${fullHeight - panelHeight}px, bottom ${panelHeight}px`,
         `- resized up/down: main ${fullHeight - resizedHeight}px, bottom ${resizedHeight}px`,
         `- collapsed: main ${fullHeight}px, iframe retained`,
@@ -87,16 +123,16 @@ it('toggles bottom DevTools from the page and iframe without a selected Session'
 it.each([
   {
     locale: 'zh-CN', file: 'zh', chat: '聊天', plugins: '插件', open: '查看 开发者工具', bundle: '开发者工具',
-    description: '查看调试会话原始数据、聊天消息分组数据，以及调试 NodeJS 后端',
+    description: experimentalBundleDescription('inspector-profile', 'zh'),
     inspector: 'NodeJS 诊断', inspectorDescription: '按 Ctrl/Cmd+Shift+. 在底部面板打开 Chrome DevTools 进行开发调试',
     session: '会话数据诊断', sessionDescription: '在会话侧边栏启用当前会话的原始数据和聊天分组数据分析功能',
     openSidebar: '打开右侧边栏', sidebarDescription: '在侧边栏分析当前会话原始日志和聊天分组数据',
   },
   {
-    locale: 'en-US', file: 'en', chat: 'Chat', plugins: 'Plugins', open: 'View Developer Tools', bundle: 'Developer Tools',
-    description: 'Inspect and debug raw session data, grouped chat messages, and the NodeJS backend.',
-    inspector: 'NodeJS Inspector', inspectorDescription: 'Press Ctrl/Cmd+Shift+. to open Chrome DevTools in the bottom panel for development and debugging.',
-    session: 'Session Log', sessionDescription: "Enable analysis of the current session's raw data and grouped chat messages in the session sidebar.",
+    locale: 'en-US', file: 'en', chat: 'Chat', plugins: 'Plugins', open: 'View Developer tools', bundle: 'Developer tools',
+    description: experimentalBundleDescription('inspector-profile', 'en'),
+    inspector: 'NodeJS inspector', inspectorDescription: 'Press Ctrl/Cmd+Shift+. to open Chrome DevTools in the bottom panel for development and debugging.',
+    session: 'Session log', sessionDescription: "Enable analysis of the current session's raw data and grouped chat messages in the session sidebar.",
     openSidebar: 'Open right sidebar', sidebarDescription: 'Analyze raw logs and grouped chat messages for the current session in the sidebar.',
   },
 ])('shows the Inspector bundle and component copy in $locale', async (copy) => {
@@ -145,13 +181,14 @@ it.each([
   const nodeGuide = page.locator('[data-sidebar-right-guide-entry="nodejs-inspector"]')
   expect(await nodeGuide.count()).toBe(0)
   await page.keyboard.press('ControlOrMeta+Shift+Period')
-  const bottomTitle = page.locator('[data-inspector-panel] > header > span')
-  await bottomTitle.getByText(copy.inspector, { exact: true }).waitFor()
+  const bottomTitle = page.locator('[data-inspector-panel]')
+    .getByRole('tab', { name: copy.inspector, exact: true })
+  await bottomTitle.waitFor()
   snapshot.push(`- session sidebar: ${await sessionGuide.getByText(copy.session, { exact: true }).innerText()}`,
     `  description: ${await sessionGuide.getByText(copy.sidebarDescription, { exact: true }).innerText()}`,
     `- NodeJS bottom: ${await bottomTitle.innerText()}`)
   await sessionGuide.click()
-  await page.getByRole('table', { name: copy.locale === 'zh-CN' ? '原始数据' : 'Raw Log', exact: true }).waitFor()
+  await page.getByRole('table', { name: copy.locale === 'zh-CN' ? '原始数据' : 'Raw log', exact: true }).waitFor()
   await compareOrRefreshGolden(fileURLToPath(new URL(`./expected/shared-inspector/metadata-${copy.file}.expected.md`, import.meta.url)),
     snapshot.join('\n'), webSnapshotMode())
 })

@@ -97,6 +97,7 @@ export async function openJointClient(options: {
     }
     const overlay = join(home, 'joint.patch.yml')
     await writeFile(overlay, [
+      '- id: tool-registry-native', '  disabled: false', '- id: tool-registry-ptc', '  disabled: true',
       '- id: credits-index', '  config:', `    newApiBaseUrl: ${JSON.stringify(JOINT_MANAGED_BASE)}`,
       `    stateDir: ${JSON.stringify(stateDir)}`, '    baseUrl: ""', '    bridgeBaseUrl: ""',
       '- id: llm-pi-ai', '  config:', '    providers:', `      ${JOINT_PROVIDER}:`,
@@ -155,7 +156,7 @@ export async function openJointClient(options: {
       throw new Error('Joint client rejected an unowned network origin')
     })
     restoreNetwork = () => { network.mockRestore() }
-    world = await launchWebScaffold({ harnessHome: home, extraOverlayPath: overlay, toolsMode: 'native',
+    world = await launchWebScaffold({ harnessHome: home, extraOverlayPath: overlay,
       onHostOrigin: (origin) => { ownedHostOrigins.add(origin) } })
     ownedHostOrigins.add(new URL(world.baseUrl).origin)
     const live = world, ctx = live.ctx

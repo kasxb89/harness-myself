@@ -1,23 +1,28 @@
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, ToolCallId  } from '@deepseek-ai/dsh-llm'
-import SessionStore, {
+import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { createUserMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
+import {
   SESSION_FORMAT_VERSION,
-  SessionId,
+  type SessionId,
   SessionSeq,
   type Session,
 } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import { turnBoundaryProjectionDefinition } from '@deepseek-ai/dsh-agent-loop'
-import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SqliteSessionQueryEngine from '@deepseek-ai/dsh-session-query-sqlite'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as ToolSessionQuery from '@deepseek-ai/dsh-tool-session-query'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 const temporaryDirectories: string[] = []
 const contexts: Context[] = []
@@ -33,8 +38,8 @@ function fakeAgent(session: Session): Agent {
   return { id: session.id, session } as unknown as Agent
 }
 
-function registerTurnBoundary(ctx: Context): void {
-  ctx.sessionProjections.register(turnBoundaryProjectionDefinition)
+async function registerTurnBoundary(ctx: Context): Promise<void> {
+  await ctx.plugin(AgentRegistry)
 }
 
 describe('tool-session-query with the real SQLite provider', () => {
@@ -44,15 +49,17 @@ describe('tool-session-query with the real SQLite provider', () => {
     const ctx = new Context()
     contexts.push(ctx)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
-    registerTurnBoundary(ctx)
+    await registerTurnBoundary(ctx)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none' })
     await ctx.plugin(SqliteSessionQueryEngine, { path: join(root, 'session-query.db') })
     await ctx.plugin(ToolSessionQuery)
 
-    const persisted = SessionId('persisted')
+    const persisted = brandString<SessionId>('persisted')
     const writer = await ctx.sessionPersistence.create({
       version: SESSION_FORMAT_VERSION,
       id: persisted,
@@ -72,7 +79,8 @@ describe('tool-session-query with the real SQLite provider', () => {
     }])
     await writer.close()
 
-    const caller = ctx.sessions.create(SessionId('caller'), {
+    const caller = await createLiveSession(ctx, {
+      id: brandString<SessionId>('caller'),
       meta: { createdAt: 10, cwd: '/work' },
     })
     caller.append('turn/start', { turn: 1 })
@@ -86,10 +94,10 @@ describe('tool-session-query with the real SQLite provider', () => {
     caller.append('step/start', { turn: 1, step: 1 })
 
     let call = 0
-    const execute = (name: string, args: unknown) => ctx.tools.execute({
+    const execute = (name: string, args: unknown) => executeToolFixture(ctx, {
       name,
       arguments: args,
-      callId: ToolCallId(`integration-${++call}`),
+      callId: brandString<ToolCallId>(`integration-${++call}`),
       signal: new AbortController().signal,
       agent: fakeAgent(caller),
     })
@@ -117,16 +125,18 @@ describe('tool-session-query with the real SQLite provider', () => {
     const ctx = new Context()
     contexts.push(ctx)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
-    registerTurnBoundary(ctx)
+    await registerTurnBoundary(ctx)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none' })
     await ctx.plugin(SqliteSessionQueryEngine, { path: join(root, 'session-query.db') })
     await ctx.plugin(ToolSessionQuery)
 
     const base = Date.parse('2026-07-24T00:00:00.000Z')
-    const persisted = SessionId('fractional-persisted')
+    const persisted = brandString<SessionId>('fractional-persisted')
     const writer = await ctx.sessionPersistence.create({
       version: SESSION_FORMAT_VERSION,
       id: persisted,
@@ -178,14 +188,15 @@ describe('tool-session-query with the real SQLite provider', () => {
     ])
     await writer.close()
 
-    const caller = ctx.sessions.create(SessionId('fractional-caller'), {
+    const caller = await createLiveSession(ctx, {
+      id: brandString<SessionId>('fractional-caller'),
       meta: { createdAt: base + 1_000, cwd: '/work' },
     })
     let call = 0
-    const execute = (args: unknown) => ctx.tools.execute({
+    const execute = (args: unknown) => executeToolFixture(ctx, {
       name: 'session_event_search',
       arguments: args,
-      callId: ToolCallId(`fractional-integration-${++call}`),
+      callId: brandString<ToolCallId>(`fractional-integration-${++call}`),
       signal: new AbortController().signal,
       agent: fakeAgent(caller),
     })

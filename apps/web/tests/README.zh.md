@@ -14,17 +14,13 @@ pnpm --filter @deepseek-ai/dsh-web-frontend exec playwright install --with-deps 
 
 普通场景以没有已登记 Workspace 或 Session、但持久化标记记录默认 Workspace 已被删除的状态启动，使显式文件夹选择场景自行决定 cwd。`launchWebScaffold({ firstUse: true })` 保留初始化资格，供启动场景使用。
 
-快照的技能目录由 fixture 持有。scaffold 将文件系统根目录限制在临时环境，通过 Univer 的公开 `skills` 设置关闭其内置技能，并为 Credits 条目设置 Loader `isolate.skills` 边界，隔离其可选编导技能注册。Host API、工具和项目技能发现仍然可用。需要验证产品技能目录的场景可显式传入 `launchWebScaffold({ bundledSkills: true })`。产品默认值与持久化 Session 的比较规则保持不变。
+当天消息的 golden 使用共享的 `WEB_FIXTURE_TIME`：预置会话将它传为 `createdAt`，并通过 `pinBrowserClock` 固定浏览器日期；提交实时消息的场景还使用 `pinHostClock`，在清理后恢复。固定后的时钟随真实耗时前进，保留原生定时器，因此跨午夜不会改变场景的日期标签。
 
-可移植场景通过 Loader overlay 关闭原生计算机操作 provider，因为其工具目录来自当前宿主专用的 SDK 二进制。其他产品工具仍然可用。显式原生场景可传入 `launchWebScaffold({ nativeComputerUse: true })`，保留产品的 provider 配置。provider 的[所属测试](../../../packages/experimental/computer-use-cua-driver-native/tests/provider.spec.ts)通过外部 SDK fixture 覆盖目录与生命周期，不访问桌面。
+在为 ARIA 快照渲染 Forge 评审评论前，使用固定的 fixture 日期，并调用 `await page.clock.setFixedTime(fixedTime)` 固定浏览器时钟。将同一个毫秒级 Unix 时间戳以 `{ fixedTime }` 传给 `captureStableAria`。如果捕获区域内有可见的评审评论，但没有按上述方式固定时钟，该 helper 会拒绝捕获快照，确保回放和刷新时的相对时间标签保持一致。
 
-[手机号登录恢复](phone-login-fixture.e2e.ts)仅在 `DSH_PHONE_FIXTURE_RECEIPT` 指向全新隔离 controller fixture 回执时运行。测试要求本机 `/harness` 入口、出站 HTTP 阻断、合成大陆号码场景以及无生产访问。各用例使用临时 harness home 和真实 Host 转发；浏览器覆盖短信明确未发送、发送结果未知、成功响应丢失后跨 Host 重启恢复，以及声明支持的 MFA 备用码表单。fixture 提供虚拟发送次数和会话数量，不发送真实短信或付费请求。生产 HTTPS Cookie 策略需单独验证。
+每个场景都要求整个客户端组合全部激活。产品启动只对必需名单外的未激活 entry 告警，但 `watchConsole` 绊线、[真实 Host 冒烟](smoke-real.e2e.ts)与[组装 jsdom 启动](assembled-boot.ts)把 `web boot: warning` 视为失败。没有任何场景选项放宽这一点：产品组合中出现未激活插件就是需要修复的缺陷。
 
-[真人工程师需求](demands.e2e.ts)始终使用无密钥的 Host 回执 fixture 验证已构建的界面和控制器，覆盖私有需求与官方服务卡片标签页、独立草稿卡片、左右分区需求卡片、独立栅格滚动、会话导航、带输入法保护的快捷键发送、草稿恢复、原提交准确重试、图片视频分片续传、媒体控件、服务目录分页及交付验收。`DSH_DEMAND_FIXTURE` 选择直接工程师的真实 Go → Host → 浏览器流程；平台分配流程同时使用 `DSH_DEMAND_DIRECTORY_FIXTURE` 和相匹配的最终 `DSH_DEMAND_DIRECTORY_READY`，验证预设服务目录、未分配访问、实际指派及媒体交付。两者均要求明确标记的本机合成身份和有效凭证，保留外部测试服务，不使用生产账号或模型生成。服务目录用例仅读取已有档案，不重新导入或编辑。
-
-[社区需求](community-demands.e2e.ts)通过 `DSH_COMMUNITY_DEMAND_FIXTURE` 及相匹配的 `DSH_COMMUNITY_DEMAND_READY` 使用明确验收的隔离 Go 服务；两项均未设置时不会启动流程。发布人、接单人各用独立 Host，验证公开同意、旧私密隔离、普通用户接单、双向图片视频聊天、原操作恢复和管理员查看。另一个明确标记为已有旧工程师档案的 User 提供竞争接单与旁观者拒绝验证，不替代没有该档案的主接单人，也不因此获得社区域的工程师权限。测试保留外部服务，不使用生产凭证、短信、模型生成或支付。
-
-[社区布局边界](community-demands-layout.e2e.ts)还要求 `DSH_COMMUNITY_LAYOUT_FIXTURE`、`DSH_COMMUNITY_LAYOUT_READY` 和原始 `DSH_COMMUNITY_LAYOUT_CORE_RECEIPT`。它打开核心流程已有的订单，上传八张新的微小合成图片但不发送消息，验证短窗口下的聊天控件、附件访问、长发布预览和两种主题的键盘焦点。测试保留原订单和消息身份，不重放核心流程。
+[组装 jsdom 启动](assembled-boot.ts) 用本进程的 React 运行构建好的客户端 bundle：其模拟的外壳预置只登记产品外壳预置的模块（Cordis、Zod、`client-store`），helper 会在 `ui-react` row 的位置挂载客户端测试运行时的测试提供者 row（[`react-test-provider.ts`](../../../packages/test-support/client-runtime/src/assembly/react-test-provider.ts)），因此 `@testing-library/react` 与应用共用同一个 React。浏览器场景不加改动地启动产品组合，因而运行在 `ui-react` 提供的 React 上。
 
 ## 完成状态观察
 
@@ -32,20 +28,28 @@ pnpm --filter @deepseek-ai/dsh-web-frontend exec playwright install --with-deps 
 
 [空闲提交交接](idle-submission-handoff.e2e.ts)对 Host 帧和浏览器中的消息归位的等待使用 scaffold 的 30 秒 Turn 完成预算。Vitest 负责 scaffold 清理，使 replay 消耗检查错误不会覆盖场景中失败的断言。
 
-插件管理器的开关为 Host 的 profile 写入与 store 随后的 inventory 读取预留 `PLUGIN_TOGGLE_SETTLE_MS`（10 秒），这两步完成后才会重新发布 `aria-checked`；链路的实测值记录在该常量的 JSDoc 中。
+插件管理器和 HMR 生命周期场景中的开关为 Host 的 profile 写入与 store 随后的 inventory 读取预留 `PLUGIN_TOGGLE_SETTLE_MS`（10 秒），这两步完成后才会重新发布 `aria-checked`；链路的实测值记录在该常量的 JSDoc 中。
 
 显式滚动使用 `support.ts` 的 `scrollIntoView`：旧元素脱离 DOM 时重新解析 locator，并在同一个浏览器任务中检查连接状态、执行原生滚动。各场景保留滚动后的可见性与几何断言。
+
+问答输入框的缩放断言等待 CSS 滚动时间线更新，使溢出、裁剪遮罩与展开按钮的可见性一致。
+
+[侧栏窗格关闭后的快照](shortcuts-panels.e2e.ts)在捕获前将指针移出控件，并等待悬停提示关闭。键盘焦点保持在窗格上。
+
+[同源窗口终端用例](sidebar-terminal.e2e.ts)等待 UI 触发的 Host 关闭操作完成后，再检查进程终止。它还检查第一个窗口的进程、保存的绑定以及重载后的布局。
 
 ## 这些是 Host 面的测试
 
 它们在根 `tsconfig.host.json` 中做类型检查，而不在 Client aggregate 中，因为它们直接读取 Host 服务：`ctx.connection`、Host 侧 `SessionStore` 与 `ctx.sessionProjectionCache`。运行时驱动浏览器并不使一个文件成为 Client 程序的一部分——两个 face 在相同的键上以不同服务合并 Cordis `Context`，因此单个程序无法同时看见两者。把这些文件挪进 Client aggregate 会让每一处 Host 服务访问都无法编译。
 
+新增场景要在同一次改动里登记到两份工程清单：根 `tsconfig.host.json` 的 include，以及 Client aggregate `apps/web/tsconfig.json` 的 exclude。该工程包含整个 `tests` 目录，漏登记 exclude 的文件会按 Client 代码编译，`pnpm run typecheck` 的 Client compiler 关卡会一直以 Host 服务错误失败，直到它被列入。
+
 ## 不要在此 import `@deepseek-ai/dsh-client-*`
 
-import 一个 Client 包——无论值还是类型——都会把它整个 TypeScript 工程、以及它引用的每个工程拉进 **Host 构建图**。这已经坑过本 lane 一次：四个 Client 消费方包引用了 `api/remotes` 的 Client face，而该 face 必须等 Host tsdown 生成 `@deepseek-ai/dsh-goal/remote` 之后才能编译，于是 Host 构建阶段变成在等一个由它自己产出的产物。
+import 一个 Client 包——无论值还是类型——都会把它的 TypeScript 工程及其引用的工程拉进 Host 构建图。生成的 Remote 声明在包编译之前就绪，但这并不使 Host 与 Client 的 Cordis `Context` 声明兼容。保留这些测试的 Host face 归属，只使用下文明确的 built-client harness 例外。
 
 当某个场景需要 Client 持有的常量或纯函数时，改为在此处镜像一份，并紧挨着一条注释掉的 import 点明源模块。这样漂移会表现为选择器未命中或镜像值陈旧——是响亮的失败，绝不会是静默通过。`scaffold.ts` 为 profile 兼容性场景保留旧的欢迎确认值；启动流程不再使用这些值。
 
-built-client harness 是例外。`assembled-boot.ts` import `AppWebEntry`、boot manifest（元数据清单）类型与 `RemoteMock`；`assembled-remote.ts` import Client test runtime 的默认响应与 `RemoteMock`。这些包是显式的工程引用，用于通过测试持有的 carrier 启动真实 shell。chat 场景仍在 `support.ts` 中镜像 `conversationContextKey`，而不 import 其 Client owner。
+built-client harness 是例外。`assembled-boot.ts` import `AppWebEntry`、boot manifest（元数据清单）类型、`RemoteMock` 与 Client test runtime 的测试版 React 提供者；`assembled-remote.ts` import Client test runtime 的默认响应与 `RemoteMock`。这些包是显式的工程引用，用于通过测试持有的 carrier 启动真实 shell。chat 场景仍在 `support.ts` 中镜像 `conversationContextKey`，而不 import 其 Client owner。
 
 没有任何机制强制这条规则；靠 review 守住它。

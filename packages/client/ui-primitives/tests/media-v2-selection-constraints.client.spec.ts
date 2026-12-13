@@ -1,8 +1,8 @@
 /** Generic R02 finite selections, independent from actual Go fixtures or supplier qualification. */
 import { expect, it } from 'vitest'
-import { mediaV2Choices, mediaV2Fields, mediaV2FormIssues, type MediaV2SelectedAsset } from '../src/media-v2-form.ts'
-import { parseMediaV2Catalog, type MediaV2Model } from '../src/media-v2-types.ts'
-import { mediaV2SelectionIssues } from '../src/media-v2-selection-constraints.ts'
+import { mediaV2Choices, mediaV2Fields, mediaV2FormIssues, type MediaV2SelectedAsset } from '../src/client/media-v2-form.ts'
+import { parseMediaV2Catalog, type MediaV2Model } from '../src/client/media-v2-types.ts'
+import { mediaV2SelectionIssues } from '../src/client/media-v2-selection-constraints.ts'
 const combination = (duration: number, resolution: string) => ({ parameters: {
   duration: { allowed_values: [duration] }, resolution: { allowed_values: [resolution] },
 }, required_parameters: ['duration', 'resolution'] })

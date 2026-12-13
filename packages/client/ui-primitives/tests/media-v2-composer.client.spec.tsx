@@ -2,10 +2,10 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MediaV2Composer } from '../src/MediaV2Composer.tsx'
-import { mediaV2FormIssues } from '../src/media-v2-form.ts'
-import { mediaV2Data, mediaV2Object, parseMediaV2Catalog } from '../src/media-v2-types.ts'
-import type { MediaV2Asset, MediaV2Intent, MediaV2Model, MediaV2Record, MediaV2Request, MediaV2Transport, MediaV2Value } from '../src/media-v2-types.ts'
+import { MediaV2Composer } from '../src/client/MediaV2Composer.tsx'
+import { mediaV2FormIssues } from '../src/client/media-v2-form.ts'
+import { mediaV2Data, mediaV2Object, parseMediaV2Catalog } from '../src/client/media-v2-types.ts'
+import type { MediaV2Asset, MediaV2Intent, MediaV2Model, MediaV2Record, MediaV2Request, MediaV2Transport, MediaV2Value } from '../src/client/media-v2-types.ts'
 
 const prefix = '/credits/api/media-v2'
 const envelope = (data: unknown): unknown => ({ success: true, data })

@@ -1,16 +1,17 @@
 /** Private human conversation, scoped draft, uploads and delivery acceptance. */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import {
   Button, Input, IconChevronLeftOutlineRegular, IconNewChatOutlineRegular,
   IconPaperclipOutlineRegular, IconPaperPlaneOutlineRegular, IconCheckCircleOutlineRegular,
   IconInfoOutlineRegular, IconListPenOutlineRegular, Tooltip, observeComposition,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { DemandConversation, DemandDraft, DemandPageFace, DemandUploadRules } from './types.ts'
 import {
   DemandSkeleton, DemandStatusTag, EngineerAvatar, EngineerPresence, demandBytes, demandTime,
   engineerName, ServiceProfileAvatar, type DemandTranslate,
 } from './DemandUI.tsx'
 import { DemandAttachments, DemandUploads } from './DemandAttachments.tsx'
+import { DemandRowButton } from './DemandUI.tsx'
 import css from './DemandPage.module.css'
 
 type ChatActions = Pick<DemandPageFace, 'refresh' | 'updateDraft' | 'send' | 'addAttachments' | 'removeAttachment'
@@ -119,6 +120,20 @@ export function DemandChat(props: {
   const uploadHint = rules.maxImageBytes !== undefined && rules.maxVideoBytes !== undefined
     ? t('uploadMediaLimits', { count: rules.maxFiles, imageSize: demandBytes(rules.maxImageBytes, t), videoSize: demandBytes(rules.maxVideoBytes, t) })
     : t('uploadLimits', { count: rules.maxFiles, size: demandBytes(rules.maxFileBytes, t) })
+  const loadEarlier = useCallback(() => { pinned.current = false; actions.loadEarlierMessages() }, [actions.loadEarlierMessages])
+  const cancelDelivery = useCallback(() => { setConfirmDelivery(null) }, [])
+  const changeTitle = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    actions.updateDraft({ title: event.target.value })
+  }, [actions.updateDraft])
+  const changeBudget = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    actions.updateDraft({ budget: event.target.value })
+  }, [actions.updateDraft])
+  const changeDate = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    actions.updateDraft({ expectedDate: event.target.value })
+  }, [actions.updateDraft])
+  const chooseFile = useCallback(() => { fileInput.current?.click() }, [])
+  const toggleRules = useCallback(() => { setShowRules(value => !value) }, [])
+  const toggleDetails = useCallback(() => { setShowDetails(value => !value) }, [])
   return <section className={css.chat} aria-label={t('chatWith', { name })}>
     <header className={css.chatHeader}>
       <Button className={css.backButton} size="sm" aria-label={t('backToRequests')} onClick={back}
@@ -143,7 +158,7 @@ export function DemandChat(props: {
         pinned.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 64
       }}>
       {!conversation.hasEarlier ? null : <div className={css.historyAction}>
-        <Button size="sm" disabled={conversation.loadingEarlier} onClick={() => { pinned.current = false; actions.loadEarlierMessages() }}>
+        <Button size="sm" disabled={conversation.loadingEarlier} onClick={loadEarlier}>
           {t(conversation.loadingEarlier ? 'loadingEarlier' : 'loadEarlier')}
         </Button>
       </div>}
@@ -168,9 +183,9 @@ export function DemandChat(props: {
             {message.author !== 'user' ? null : <span data-failed={message.state === 'failed'}>
               {t(message.state === 'sending' ? 'sending' : message.state === 'failed' ? 'sendFailed' : message.read ? 'read' : 'sent')}
             </span>}
-            {message.state !== 'failed' || !message.retryable ? null : <Button size="sm" onClick={() => { actions.retryMessage(message.id) }}>
+            {message.state !== 'failed' || !message.retryable ? null : <DemandRowButton size="sm" item={message.id} onChoose={actions.retryMessage}>
               {t('retryMessage')}
-            </Button>}
+            </DemandRowButton>}
           </div>
           {message.state !== 'failed' || !message.error ? null : <p className={css.messageError}>{message.error}</p>}
         </article>)}
@@ -185,11 +200,11 @@ export function DemandChat(props: {
         <DemandAttachments attachments={delivery.attachments} download={actions.downloadAttachment} t={t} />
         {delivery.status === 'accepted' ? null : confirmDelivery === delivery.id ? <div className={css.acceptance}>
           <p>{t('acceptConfirmHint')}</p><div>
-            <Button variant="primary" size="sm" disabled={conversation.acceptingDelivery}
-              onClick={() => { actions.acceptDelivery(delivery.id) }}>{t(conversation.acceptingDelivery ? 'accepting' : 'acceptConfirm')}</Button>
-            <Button size="sm" disabled={conversation.acceptingDelivery} onClick={() => { setConfirmDelivery(null) }}>{t('cancel')}</Button>
+            <DemandRowButton variant="primary" size="sm" disabled={conversation.acceptingDelivery}
+              item={delivery.id} onChoose={actions.acceptDelivery}>{t(conversation.acceptingDelivery ? 'accepting' : 'acceptConfirm')}</DemandRowButton>
+            <Button size="sm" disabled={conversation.acceptingDelivery} onClick={cancelDelivery}>{t('cancel')}</Button>
           </div>
-        </div> : <Button size="sm" variant="outline" onClick={() => { setConfirmDelivery(delivery.id) }}>{t('acceptDelivery')}</Button>}
+        </div> : <DemandRowButton size="sm" variant="outline" item={delivery.id} onChoose={setConfirmDelivery}>{t('acceptDelivery')}</DemandRowButton>}
       </section>}
     </div>
     {conversation.error === null && currentDraft?.error == null ? null : <div className={css.composerError} role="alert">
@@ -217,13 +232,13 @@ export function DemandChat(props: {
               : <div className={css.optionalFields} id={`details-${conversation.scopeKey}`}>
                 <label>{t('titleLabel')}<Input value={currentDraft?.title ?? ''} placeholder={t('titlePlaceholder')}
                   disabled={editingLocked}
-                  onChange={(event) => { actions.updateDraft({ title: event.target.value }) }} /></label>
+                  onChange={changeTitle} /></label>
                 <label>{t('budgetLabel')}<Input value={currentDraft?.budget ?? ''} placeholder={t('budgetPlaceholder')}
                   disabled={editingLocked}
-                  onChange={(event) => { actions.updateDraft({ budget: event.target.value }) }} /></label>
+                  onChange={changeBudget} /></label>
                 <label>{t('expectedDateLabel')}<Input type="date" value={currentDraft?.expectedDate ?? ''}
                   disabled={editingLocked}
-                  onChange={(event) => { actions.updateDraft({ expectedDate: event.target.value }) }} /></label>
+                  onChange={changeDate} /></label>
               </div>}
           </div>
           <footer className={css.composerToolbar}>
@@ -236,15 +251,15 @@ export function DemandChat(props: {
               }} />
             <Tooltip label={t('addAttachments')} side="top" portal>
               <Button size="sm" disabled={editingLocked || rules.maxFiles < 1} aria-label={t('addAttachments')}
-                onClick={() => { fileInput.current?.click() }} icon={<IconPaperclipOutlineRegular size={18} />} />
+                onClick={chooseFile} icon={<IconPaperclipOutlineRegular size={18} />} />
             </Tooltip>
             <Tooltip label={t('attachmentRules')} side="top" portal>
               <Button size="sm" aria-label={t('attachmentRules')} aria-expanded={showRules} aria-controls={`rules-${conversation.scopeKey}`}
-                onClick={() => { setShowRules(value => !value) }} icon={<IconInfoOutlineRegular size={17} />} />
+                onClick={toggleRules} icon={<IconInfoOutlineRegular size={17} />} />
             </Tooltip>
             {conversation.requestId !== null ? null : <Button size="sm" aria-expanded={showDetails}
               aria-controls={`details-${conversation.scopeKey}`} disabled={editingLocked}
-              onClick={() => { setShowDetails(value => !value) }} icon={<IconListPenOutlineRegular size={16} />}>{t('optionalDetails')}</Button>}
+              onClick={toggleDetails} icon={<IconListPenOutlineRegular size={16} />}>{t('optionalDetails')}</Button>}
             <Button className={css.sendButton} type="submit" variant="primary" disabled={!canSend}
               icon={<IconPaperPlaneOutlineRegular size={16} />}>
               {t(currentDraft?.sending ? 'sending' : pendingPublish ? 'confirmPublication' : 'send')}

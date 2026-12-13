@@ -15,8 +15,7 @@ import {
   officialClientBuildEnvironment,
   readClientBuildRecord,
 } from '../client-build-environment.ts'
-import { validateTarballPayload } from '../publication-payload.ts'
-import { ON_DEMAND_BUNDLES } from '../../packages/boot/app-boot/src/official-bundle-packages.ts'
+import { ON_DEMAND_BUNDLES } from '../../packages/util/official-bundles/src/bundles.ts'
 
 /**
  * Dependency sections a consumer must publish after, because npm resolves them
@@ -342,6 +341,12 @@ export abstract class ReleaseFamily {
    * `undefined` for a family that publishes no executable.
    */
   abstract readonly installedEntry: InstalledEntry | undefined
+
+  /**
+   * Whether the family's installed package publishes `docs/`, a tree only a complete build
+   * stages into `apps/cli/docs`; packing the package without one is refused.
+   */
+  readonly requiresStagedDshDocs: boolean = false
 }
 
 /** Release packages and apps: one shared version across the whole family. */
@@ -387,12 +392,24 @@ class DshFamily extends ReleaseFamily {
   }
 
   /**
-   * Reject source and declaration-map members, the repository's publication policy.
+   * Require the installed package to carry the documentation and source its
+   * manifest promises. `docs` exists only because a complete build stages it
+   * into the ignored `apps/cli/docs`; `release:pack` refuses to run without a
+   * staged tree, and this check refuses a tarball that lost part of it.
    * @param member - the packed member.
    * @param files - every path inside its tarball.
    */
   validatePayload(member: ReleaseMember, files: readonly string[]): void {
-    validateTarballPayload(files, member.name)
+    if (member.name !== this.installedEntry.packageName) return
+    if (!files.some(file => file.startsWith('package/docs/') && file.endsWith('.md'))) {
+      throw new Error(`${member.name} packed no documentation`)
+    }
+    if (!files.includes('package/docs/upgrade-guide/README.md')) {
+      throw new Error(`${member.name} packed no upgrade guide index`)
+    }
+    if (!files.some(file => file.startsWith('package/src/') && file.endsWith('.ts'))) {
+      throw new Error(`${member.name} packed no source`)
+    }
   }
 
   /** Publish every advertised on-demand package before the installation that offers it. */
@@ -416,12 +433,14 @@ class DshFamily extends ReleaseFamily {
   }
 
   readonly installedEntry = { packageName: '@deepseek-ai/dsh', binPath: 'lib/bin.js' }
+
+  override readonly requiresStagedDshDocs: boolean = true
 }
 
-/** `vendor/*`: every package keeps its own version line, so every package has its own tag. */
+/** `vendor/*` and `vendor/im/*`: every package keeps its own version line, so every package has its own tag. */
 class VendorFamily extends ReleaseFamily {
   readonly id = 'vendor'
-  readonly patterns = ['vendor/*/package.json'] as const
+  readonly patterns = ['vendor/*/package.json', 'vendor/im/*/package.json'] as const
   readonly tagPrefix = 'vendor-'
 
   /**
@@ -446,14 +465,12 @@ class VendorFamily extends ReleaseFamily {
   }
 
   /**
-   * Require the payload the vendored manifest declares, including upstream's
-   * `src` tree and declaration maps.
+   * Accept upstream's payload.
    *
-   * The harness policy that rejects both does not apply here: these manifests
-   * export `./src/*` for source navigation, so dropping `src` would publish a
-   * package whose export map points at absent files. What must hold instead is
-   * that every path the manifest selects is present, which `files` already
-   * decides and `pnpm pack` already enforces.
+   * Upstream's manifest owns that payload, so this family enforces no shape of
+   * its own beyond a nonempty tarball. What must hold is that every path the
+   * manifest selects is present, which `files` already decides and `pnpm pack`
+   * already enforces.
    * @param member - the packed member.
    * @param files - every path inside its tarball.
    */

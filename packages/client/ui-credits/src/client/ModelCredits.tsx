@@ -1,8 +1,8 @@
 /** Session and turn model-credit readings use verified Host receipts and bounded refresh. */
-import { useEffect, useRef, useState } from 'react'
-import { Button, IconDatabaseOutlineRegular, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Button, IconDatabaseOutlineRegular, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import { readChatUsage, type ChatUsage, type ChatUsageReadResult } from './chat-usage.ts'
 import type { CreditsSnapshot } from './session-store.ts'
@@ -96,6 +96,9 @@ function ModelCredits({ sessionId, turn, running, revision, useCreditsSession, o
     return () => { disposed = true; clearTimeout(poll); clearTimeout(deadline); controller.abort() }
   }, [accountId, key, readTimeoutMs, sessionId, turn])
 
+  const closeDetails = useCallback(() => { setDetails(null) }, [])
+  const refreshUsage = useCallback(() => { setRefresh(value => value + 1) }, [])
+  const showBalance = useCallback(() => { setDetails(null); openBalance() }, [openBalance])
   if (accountId === null) return null
   const currentReading = reading?.key === key ? reading : undefined
   const usage = currentReading?.usage
@@ -121,13 +124,13 @@ function ModelCredits({ sessionId, turn, running, revision, useCreditsSession, o
         </button>
       </Tooltip>
       <button type="button" className={css.refresh} aria-label={t('chatUsage.refreshInline')}
-        disabled={currentReading === undefined} onClick={() => { setRefresh(value => value + 1) }}>{t('chatUsage.refresh')}</button>
+        disabled={currentReading === undefined} onClick={refreshUsage}>{t('chatUsage.refresh')}</button>
       {failureText !== undefined && <span className={css.failure} role="status">{failureText}</span>}
     </span>
-    <Modal open={open} title={label} closeLabel={t('chatUsage.close')} onClose={() => { setDetails(null) }}
+    <Modal open={open} title={label} closeLabel={t('chatUsage.close')} onClose={closeDetails}
       className={cx(css.dialog)} footer={<>
-        <Button size="sm" disabled={currentReading === undefined} onClick={() => { setRefresh(value => value + 1) }}>{t('chatUsage.refresh')}</Button>
-        {status === 'settled' && <Button size="sm" variant="primary" onClick={() => { setDetails(null); openBalance() }}>{t('chatUsage.allUsage')}</Button>}
+        <Button size="sm" disabled={currentReading === undefined} onClick={refreshUsage}>{t('chatUsage.refresh')}</Button>
+        {status === 'settled' && <Button size="sm" variant="primary" onClick={showBalance}>{t('chatUsage.allUsage')}</Button>}
       </>}>
       <p className={css.amount}>{value}</p>
       {consumptionOnly && <p className={css.note}>{t('chatUsage.consumptionOnly')}</p>}

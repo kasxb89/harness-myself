@@ -13,4 +13,8 @@ done
 resources=$(CDPATH= cd -- "$(dirname -- "$launcher")/../../.." && pwd -P)
 application="$resources/app.asar"
 if [ ! -e "$application" ]; then application="$resources/app"; fi
-ELECTRON_RUN_AS_NODE=1 exec "$resources/../MacOS/云枢" --expose-internals "$application/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" "$@"
+case "$(uname -s)" in
+  Linux) executable="$resources/../yunshu" ;;
+  *) executable="$resources/../MacOS/云枢" ;;
+esac
+ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$application/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" "$@"

@@ -10,7 +10,7 @@ import {
   SessionAlreadyOwnedError, SessionDeletionCwdConflictError, SessionHandleClosedError,
   SessionPersistenceNotFoundError,
 } from '@deepseek-ai/dsh-session-persistence'
-import JsonlSessionPersistence from '../src/index.ts'
+import * as JsonlSessionPersistence from '../src/index.ts'
 import { generationLogPath, logPath, sessionDir } from '../src/format.ts'
 import { SessionWriteLease } from '../src/lease.ts'
 

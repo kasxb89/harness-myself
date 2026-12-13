@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import Loader, { Group, type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include, { applyEntryPatches } from '@deepseek-ai/cordis-plugin-include'
-import { loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
+import { createRuntimeResolution, initProfile, loadOverlayPatches, loadProfileDirectory, PluginPackages } from '@deepseek-ai/dsh-app-boot'
 import { assembleContextFor, type Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -28,17 +28,16 @@ async function boot(directory: string): Promise<Context> {
     ...loadOverlayPatches('product-im-identity', join(packageRoot, 'cordis.patch.yml')),
     ...loadOverlayPatches('product-im-identity', join(packageRoot, 'presets/standard.patch.yml')),
     ...loadOverlayPatches('product-im-identity', join(packageRoot, 'presets/ptc.patch.yml')),
-  ], (message) => { throw new Error(message) })
+  ], (message) => { throw new Error(message) }).data
   const systemPrompt = rows.find(row => row.id === 'system-prompt')
   if (systemPrompt === undefined) throw new Error('The product system-prompt row is missing')
   const hosts = [
-    'llm', 'session', 'session-projection', 'tools', 'agent', 'agent-loop',
-    'token-meter', 'commands', 'goal', 'skill', 'working-directory', 'fs-local',
+    'llm', 'session-store', 'session-data-persisted', 'session-projection', 'tools', 'tool-registry-native', 'agent', 'agent-loop',
+    'token-meter', 'commands', 'goal', 'skill', 'working-directory', 'working-directory-context', 'fs-local',
     process.platform === 'win32' ? 'pwsh-sandbox' : 'bash-sandbox', 'shell-env',
-    'jobs-local', 'subagent', 'ptc-runtime-node', 'sandbox-local', 'sandbox-policy',
-    'subprocess-local', 'web', 'user-questions',
+    'jobs-local', 'subagent', 'subagent-spawn-in-process', 'subagent-fork-in-process', 'ptc-runtime-node', 'sandbox-local', 'sandbox-policy',
+    'subprocess-local', 'web', 'user-questions', 'cordis-host-runner',
   ].map(name => ({ name: `@deepseek-ai/dsh-${name}`,
-    ...name === 'agent-loop' ? { config: { agents: [] } } : {},
     ...name === 'fs-local' ? { config: { cwd: directory } } : {},
   }))
   const configPath = join(directory, 'cordis.yml')
@@ -64,6 +63,10 @@ async function boot(directory: string): Promise<Context> {
   provideSessionRelayFixture(ctx)
   ctx.baseUrl = pathToFileURL(directory).href + '/'
   await ctx.plugin(Loader)
+  const installAnchor = join(repositoryRoot, 'apps/cli/package.json')
+  initProfile(directory, [])
+  const profile = loadProfileDirectory('identity-test', directory, installAnchor)
+  await ctx.plugin(PluginPackages, { resolution: await createRuntimeResolution({ installAnchor, profile, home: directory }) })
   ctx.loader.builtins.include = Include
   ctx.loader.builtins.group = Group
   ctx.loader.internal = {

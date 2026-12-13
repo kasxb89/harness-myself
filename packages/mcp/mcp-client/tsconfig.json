@@ -9,6 +9,15 @@
   ],
   "references": [
     {
+      "path": "../../credentials/authorization"
+    },
+    {
+      "path": "../../host/webserver"
+    },
+    {
+      "path": "../../util/brand"
+    },
+    {
       "path": "../../../vendor/cosmokit"
     },
     {
@@ -19,6 +28,9 @@
     },
     {
       "path": "../../llm/llm"
+    },
+    {
+      "path": "../../util/error"
     },
     {
       "path": "../../core/tools"
@@ -43,6 +55,15 @@
     },
     {
       "path": "../../credentials/credentials"
+    },
+    {
+      "path": "../../util/values"
+    },
+    {
+      "path": "../../core/agent"
+    },
+    {
+      "path": "../../util/output-retention"
     }
   ]
 }

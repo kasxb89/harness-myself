@@ -13,12 +13,15 @@ import * as Connection from '@deepseek-ai/dsh-client-connection'
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
-import SessionStore from '@deepseek-ai/dsh-session'
-import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { installTokenAuth, browserCookie } from '../../../host/authentication-token/tests/entry-cookie.ts'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as JsonStorage from '@deepseek-ai/dsh-storage-json'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
-import type { OfficeToPdfRequest, OfficeToPdfResult } from '@deepseek-ai/dsh-office-to-pdf'
+import type { OfficeKitRequest, OfficeKitResult } from '@deepseek-ai/dsh-office-kit'
 import * as Artifacts from '../src/index.ts'
 import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
@@ -58,7 +61,7 @@ async function boot(existing?: string, options: {
     { name: 'credentials', config: { path: join(directory, '.credentials.yaml'), dshHome: directory, watch: false } },
     ...options.connection === false ? [] : [{ name: 'connection' }],
     ...options.workspaces !== true ? [] : [
-      { name: 'sessions' }, { name: 'persistence', config: { root: join(directory, 'sessions'), compression: 'none' } },
+      { name: 'sessions' }, { name: 'session-data' }, { name: 'persistence', config: { root: join(directory, 'sessions'), compression: 'none' } },
       { name: 'storage' }, { name: 'json', config: { root: join(directory, 'domains') } },
       { name: 'domain', config: { backend: 'json' } }, { name: 'workspaces' }, { name: 'fs', config: { cwd: directory } },
     ],
@@ -71,7 +74,7 @@ async function boot(existing?: string, options: {
   ]))
   const modules = new Map<string, unknown>([
     ['web', WebServer], ['credentials', LocalCredentialProvider], ['connection', Connection], ['artifacts', Artifacts],
-    ['sessions', SessionStore], ['persistence', JsonlSessionPersistence], ['storage', Storage], ['json', JsonStorage],
+    ['sessions', SessionStore], ['session-data', PersistedSessionDataService], ['persistence', JsonlSessionPersistence], ['storage', Storage], ['json', JsonStorage],
     ['domain', StorageDomain], ['workspaces', WorkspaceRegistry], ['fs', LocalFileSystem],
   ])
   ctx.baseUrl = pathToFileURL(directory).href + '/'
@@ -85,15 +88,14 @@ async function boot(existing?: string, options: {
   } as NonNullable<typeof ctx.loader.internal>
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(config).href } })
   await ctx.loader.await()
-  expect([...ctx.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
+  expect([...ctx.loader.entries()]
+    .filter(entry => entry.fiber === undefined && !entry.disabled)
+    .map(entry => entry.options.name)).toEqual([])
   const base = `http://127.0.0.1:${String(ctx.webServer.port)}`
   let cookie: string | undefined
   if (options.connection !== false) {
-    const target = new URL(ctx.connection.authenticatedUrl(base))
-    ctx.connection.authorizeIndex({ method: 'GET', url: target.pathname + target.search, headers: { host: target.host } }, {
-      writeHead(_status, headers) { cookie = headers?.['set-cookie']?.split(';', 1)[0] }, end() {},
-    })
-    if (cookie === undefined) throw new Error('Missing fixture browser authentication')
+    await installTokenAuth(ctx)
+    cookie = await browserCookie(ctx, base)
   }
   const request = async (path: string, body?: object, options: {
     origin?: string
@@ -130,13 +132,13 @@ async function boot(existing?: string, options: {
 const signal = () => new AbortController().signal
 
 const pdf = Buffer.from('%PDF-1.4\nconverted fixture\n%%EOF')
-const converted = (): OfficeToPdfResult => ({
+const converted = (): OfficeKitResult => ({
   pdf, missingFonts: ['Private font name'],
-  cacheKey: 'fixture-cache' as OfficeToPdfResult['cacheKey'], generation: 'fixture-generation' as OfficeToPdfResult['generation'],
+  cacheKey: 'fixture-cache' as OfficeKitResult['cacheKey'], generation: 'fixture-generation' as OfficeKitResult['generation'],
 })
-function provideConverter(ctx: Context, convert: (request: OfficeToPdfRequest, signal: AbortSignal) => Promise<OfficeToPdfResult>) {
-  const call = vi.fn((request: OfficeToPdfRequest, upstream?: AbortSignal) => convert(request, upstream ?? signal()))
-  const dispose = ctx.reflect.provide('officeToPdf', { convert: call })
+function provideConverter(ctx: Context, convert: (request: OfficeKitRequest, signal: AbortSignal) => Promise<OfficeKitResult>) {
+  const call = vi.fn((request: OfficeKitRequest, upstream?: AbortSignal) => convert(request, upstream ?? signal()))
+  const dispose = ctx.reflect.provide('officeKit', { convert: call })
   ctx.effect(() => dispose)
   return call
 }
@@ -234,11 +236,11 @@ describe('artifact storage through the real Loader and HTTP routes', () => {
     const oldDocument = join(f.custom, 'history.txt')
     const outside = join(f.directory, 'outside.txt')
     for (const path of [document, oldDocument, outside]) await writeFile(path, 'document')
-    const session = f.ctx.sessions.create(SessionId('present-source'), { meta: { cwd: f.custom } })
+    const session = await createLiveSession(f.ctx, { id: SessionId('present-source'), meta: { cwd: f.custom } })
     const { seq } = session.append('deliverables/presented', { turn: 1, callId: ToolCallId('present-one'), files: [{ path: 'document.txt' }] })
     const origin = { sessionId: session.id, turn: 1, eventSeq: seq, toolCallId: 'present-one' }
     await vi.waitFor(async () => { expect(await f.json(await query(document, String(workspace.id)))).toEqual({ origin }) })
-    f.ctx.sessions.create(SessionId('old-history'), { meta: { cwd: f.custom }, seed: [{ type: 'deliverables/presented',
+    await createLiveSession(f.ctx, { id: SessionId('old-history'), meta: { cwd: f.custom }, seed: [{ type: 'deliverables/presented',
       seq: SessionSeq(0), time: 0, data: { turn: 1, callId: ToolCallId('old-present'), files: [{ path: oldDocument }] } }] })
     expect(await f.json(await query(oldDocument, String(workspace.id)))).toEqual({ origin: null })
     const destination = await f.ctx.artifactStorage.capture(signal())
@@ -246,7 +248,7 @@ describe('artifact storage through the real Loader and HTTP routes', () => {
     const generated = await f.ctx.artifactStorage.write({ destination, filename: 'generated.txt', bytes: Uint8Array.of(1), origin: generatingOrigin, signal: signal() })
     const marker = join(f.custom, 'marker.txt')
     await writeFile(marker, 'marker')
-    const other = f.ctx.sessions.create(SessionId('other-chat'), { meta: { cwd: f.custom } })
+    const other = await createLiveSession(f.ctx, { id: SessionId('other-chat'), meta: { cwd: f.custom } })
     const warning = vi.spyOn(f.ctx.logger, 'warn')
     other.append('deliverables/presented', { turn: 2, callId: ToolCallId('present-two'), files: [
       { path: document }, { path: generated.path }, { path: outside }, { path: marker },
@@ -340,8 +342,9 @@ describe('artifact storage through the real Loader and HTTP routes', () => {
     const missingConnection = await boot(undefined, { connection: false })
     for (const route of ['storage', 'list', 'raw?path=' + encodeURIComponent(join(missingConnection.output, 'private.txt'))]) {
       const response = await missingConnection.request(route)
-      expect(response.status).toBe(403)
-      expect(await response.json()).toEqual({ code: 'ARTIFACT_AUTH_REQUIRED' })
+      // The 0.3 web server denies the route before dispatch when the admission service is absent.
+      expect(response.status).toBe(503)
+      expect(await response.text()).toBe('authentication unavailable')
     }
   })
 
@@ -501,7 +504,7 @@ describe('artifact storage through the real Loader and HTTP routes', () => {
     expect(await f.requestHost(route, 'attacker.invalid')).toBe(403)
     expect((await f.request(route, undefined, { origin: 'https://attacker.invalid' })).status).toBe(403)
     const noConnection = await boot(undefined, { connection: false, rootsOnly: true })
-    expect((await noConnection.request('directory?' + new URLSearchParams({ root: noConnection.output }).toString())).status).toBe(403)
+    expect((await noConnection.request('directory?' + new URLSearchParams({ root: noConnection.output }).toString())).status).toBe(503)
     for (const root of [f.directory, f.custom, f.state, 'C:relative', '\\rooted']) {
       expect(await f.json('directory?' + new URLSearchParams({ root }).toString())).toEqual({ code: 'ARTIFACT_PATH_FORBIDDEN' })
     }
@@ -891,8 +894,10 @@ describe('registered Workspace files through the real Loader', () => {
     const noConnection = await boot(undefined, { workspaces: true, rootsOnly: true, connection: false })
     await writeFile(join(noConnection.custom, 'private.txt'), 'do not expose')
     await noConnection.ctx.workspaceRegistry.create(noConnection.custom)
-    expect(await noConnection.json('list')).toEqual({ code: 'ARTIFACT_AUTH_REQUIRED' })
-    expect((await noConnection.request('list', undefined, { noOrigin: true })).status).toBe(403)
+    const unavailable = await noConnection.request('list')
+    expect(unavailable.status).toBe(503)
+    expect(await unavailable.text()).toBe('authentication unavailable')
+    expect((await noConnection.request('list', undefined, { noOrigin: true })).status).toBe(503)
     const authenticated = await boot(undefined, { workspaces: true, rootsOnly: true })
     await writeFile(join(authenticated.custom, 'generated.txt'), 'authenticated output')
     const workspace = await authenticated.ctx.workspaceRegistry.create(authenticated.custom)

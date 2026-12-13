@@ -24,12 +24,13 @@ function fixture(initial: Partial<CreativeSnapshot> = {}, english = false) {
   const reportDraft = vi.fn()
   const inputActions = {
     captureInsertion: vi.fn(() => ({ start: 0, end: 0, draftRev: 0 })),
+    insertQuote: vi.fn(),
     insertText: vi.fn<CreativeBodyProps['inputActions']['insertText']>(() => true),
     setDraft: vi.fn(), persistDraft: vi.fn(), addAttachments: vi.fn(() => true), removeAttachment: vi.fn(),
     pruneAttachments: vi.fn(), submit: vi.fn(),
   } satisfies CreativeBodyProps['inputActions']
   const useTabInfo: CreativeBodyProps['useTabInfo'] = () => ({
-    sidebar: { expanded: true, fullscreen: false }, panel: { id: 'pane-1' as PaneId },
+    sidebar: { expanded: true, fullscreen: false }, panel: { id: 'pane-1' as PaneId, isFloating: false },
     tab: { id: 'tab-1' as TabId, kind: 'creative', title: '创作', contentId: 'sidebar://creative',
       visible: true, signal: abort.signal, navigation: { address: 'sidebar://creative', params: undefined, revision: 1 },
       actions: { bindCommands: () => () => {}, openResource: vi.fn(), openTab: vi.fn(), close: vi.fn() } },

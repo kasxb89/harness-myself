@@ -1,3 +1,4 @@
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 // Web e2e scenario: fresh round trip. A real chromium types a prompt into the
 // real composer; the wire, Remote gateway, agent loop, and the REAL bash tool (echo
 // in the temp workspace) all run; the model adapter is dsh-llm-replay (keyless)
@@ -18,8 +19,8 @@ import { fileURLToPath } from 'node:url'
 import type { Browser, Page, Route, WebSocketRoute } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
-import { ToolCallId, expandAssistantStream } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import { type ToolCallId, expandAssistantStream } from '@deepseek-ai/dsh-llm'
+import type { SessionId, Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionListValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import {
@@ -30,6 +31,7 @@ import {
 import {
   connectFreshWorkspace, expandTurnProcesses, newEnglishPage, REPO_ROOT, saveFailureShot,
 } from './support.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('../../../snapshots/web/fresh-round-trip', import.meta.url))
 const FIXTURE = fileURLToPath(new URL('../../../snapshots/web/fresh-round-trip/session.v3.jsonl', import.meta.url))
@@ -54,7 +56,7 @@ type SessionListResponse = { result: RemoteResult<SessionListValue> }
 /** Rendered text of the system prompt surface node, or undefined when the surface carries none. */
 function systemPromptText(session: Session): string | undefined {
   const message = session.deriveMessages().find(candidate => candidate.role === 'system')
-  return message?.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
+  return message?.content.flatMap(block => block.type === 'text' ? [block.text.trim()] : []).filter(Boolean).join('\n\n')
 }
 
 describe('web e2e: fresh round trip through the real assembly', () => {
@@ -76,6 +78,26 @@ describe('web e2e: fresh round trip through the real assembly', () => {
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
     await page.clock.setFixedTime(browserNow)
+    // The Yunshu workspace picker requires a product account even when the model uses a recorded session.
+    if (MODE !== 'record') {
+      const account = { id: 'workspace-replay', phone: 'offline-test' }, accountOwner = 'a'.repeat(64)
+      const origin = new URL(scaffold.baseUrl).origin
+      await page.route('**/*', async (route) => {
+        const request = route.request()
+        const url = new URL(request.url())
+        if (url.origin !== origin) return route.abort('blockedbyclient')
+        const { pathname } = url
+        if (!pathname.startsWith('/credits/api/')) return route.continue()
+        if (request.method() !== 'GET') return route.abort('blockedbyclient')
+        let payload: unknown
+        if (pathname === '/credits/api/session') payload = { signedIn: true, creditsPerYuan: 1000, account, accountOwner }
+        else if (pathname === '/credits/api/summary') payload = { balance_points: 1000, as_of: '2026-11-20T00:00:00Z' }
+        else if (pathname === '/credits/api/media/preferences') {
+          payload = { schema_version: 1, revision: 'e'.repeat(64), scope: 'd'.repeat(64), image: null, video: null }
+        } else return route.fulfill({ status: 404, json: { ok: false, code: 'LOCAL_FIXTURE_UNUSED_READ' } })
+        await route.fulfill({ json: { ok: true, payload, account, accountOwner } })
+      })
+    }
     await page.routeWebSocket('**/api/remote.mux', (route) => {
       remoteSocket = route
       route.connectToServer()
@@ -84,7 +106,12 @@ describe('web e2e: fresh round trip through the real assembly', () => {
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     // Fresh world: connect a Workspace so the composer scenarios start live.
-    await connectFreshWorkspace(page, scaffold.workspaceCwd)
+    try {
+      await connectFreshWorkspace(page, scaffold.workspaceCwd)
+    } catch (error) {
+      await saveFailureShot(page, 'replay-workspace-connect')
+      throw error
+    }
   }, 120_000)
 
   afterAll(async () => {
@@ -124,14 +151,24 @@ describe('web e2e: fresh round trip through the real assembly', () => {
     let accepted = false
     try {
       await input.fill(PROMPT)
+      // Hold the prompt POST at the browser boundary so the Host cannot accept
+      // the message before the pre-accept snapshot is read.
+      const promptSent = Promise.withResolvers<undefined>()
+      const releasePrompt = Promise.withResolvers<undefined>()
+      const holdPrompt = async (route: Route): Promise<void> => {
+        promptSent.resolve(undefined)
+        await releasePrompt.promise
+        await route.continue()
+      }
+      await page.route('**/api/session/prompt', holdPrompt, { times: 1 })
       const admitted = page.waitForResponse('**/api/session/prompt')
-      const [echoSnapshot, response] = await Promise.all([
-        input.evaluate(async (element, prompt) => {
+      try {
+        const echoCapture = input.evaluate(async (element, prompt) => {
           element.dispatchEvent(new KeyboardEvent('keydown', {
             key: 'Enter', code: 'Enter', bubbles: true, cancelable: true,
           }))
-          // sendSession registered its paint yield first. This frame observes the
-          // committed echo while admission remains queued on the following task.
+          // sendSession registered its paint yield first; this frame observes the
+          // composer holding the message while the POST is still held.
           await new Promise<void>((resolve) => { requestAnimationFrame(() => { resolve() }) })
           const echo = document.querySelector<HTMLElement>('[data-submission-echo]')
           return [
@@ -139,12 +176,19 @@ describe('web e2e: fresh round trip through the real assembly', () => {
             `composer: ${JSON.stringify(element.textContent ?? '')}`,
             `contenteditable: ${element.getAttribute('contenteditable')}`,
           ].join('\n')
-        }, PROMPT),
-        admitted,
-      ])
+        }, PROMPT)
+        await promptSent.promise
+        await compareOrRefreshGolden(ECHO_EXPECTED, await echoCapture, MODE)
+      } finally {
+        releasePrompt.resolve(undefined)
+      }
+      const response = await admitted
       expect(await response.json()).toMatchObject({ result: { ok: true, value: { accepted: true } } })
       accepted = true
-      await compareOrRefreshGolden(ECHO_EXPECTED, echoSnapshot, MODE)
+      // Acceptance publishes the echo and clears the composer; maintenance keeps the Turn from starting.
+      await page.locator('[data-submission-echo]', { hasText: PROMPT }).waitFor()
+      await expect.poll(() => input.textContent()).toBe('')
+      expect(await input.getAttribute('contenteditable')).toBe('true')
       const row = page.getByRole('tree', { name: 'Sessions', exact: true })
         .locator('[role="treeitem"][aria-selected="true"]')
       await expect.poll(() => row.getAttribute('draggable'), { timeout: 5_000 }).toBe('true')
@@ -214,51 +258,69 @@ describe('web e2e: fresh round trip through the real assembly', () => {
     }
   }, 200_000)
 
-  it('keeps source checkout and Web context in the system prompt and cwd in user context', async () => {
+  it('keeps value-free Web guidance in the system prompt and process values in runtime context', async () => {
     if (settledSessionId === undefined) throw new Error('the drive turn did not publish a session id')
     const agent = scaffold.ctx.agents.get(settledSessionId)
     if (agent === undefined) throw new Error(`the settled Web agent ${settledSessionId} is no longer live`)
     const system = systemPromptText(agent.session)
     if (system === undefined) throw new Error('the settled Web request has no system prompt')
     const paragraphs = system.split('\n\n')
-    expect(paragraphs.slice(0, 2)).toEqual([
-      'You are an AI agent powered by DeepSeek Harness.',
-      'You are a coding agent powered by the deepseek-v4-flash model.',
-    ])
+    expect(paragraphs[0]).toBe('You are the Yunshu assistant (云枢助手), powered by the deepseek-v4-flash model.')
+    expect(system).not.toContain('You are an AI agent powered by DeepSeek Harness.')
     const cwd = agent.session.header.cwd
     if (cwd === undefined) throw new Error('the Web session has no working directory')
     expect(system).not.toContain(cwd)
     const userText = agent.session.deriveMessages().filter(message => message.role === 'user')
       .flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : []))
     expect(userText.some(text => text.includes(`Current working directory: ${JSON.stringify(cwd)}.`))).toBe(true)
-    const contextParagraphs = paragraphs.filter(paragraph =>
-      paragraph.startsWith('The DeepSeek Harness implementation checkout is at ')
-      || paragraph.startsWith('You are interacting with the user through the DeepSeek Harness Web GUI at '))
-    expect(contextParagraphs).toHaveLength(2)
-    const webContext = contextParagraphs.join('\n\n')
-      .split(REPO_ROOT).join('{{sourceRoot}}')
-      .split(join(scaffold.workspaceCwd, 'workspace')).join('{{cwd}}')
-      .split(scaffold.baseUrl).join('{{webUrl}}')
+    expect(system).not.toContain(scaffold.baseUrl)
+    expect(userText.some(text => text.includes(`Current DeepSeek Harness Web GUI URL: ${JSON.stringify(scaffold.baseUrl)}.`))).toBe(true)
+    expect(system).not.toContain(REPO_ROOT)
+    expect(userText.some(text => text.includes(`Current DeepSeek Harness implementation checkout: ${JSON.stringify(REPO_ROOT)}.`))).toBe(true)
+    // The Web section contains the product's clarification, Office and generation guidance as separate paragraphs.
+    const sourceIndex = paragraphs.findIndex(text => text.startsWith('The runtime context names the DeepSeek Harness implementation checkout.'))
+    expect(sourceIndex).toBeGreaterThan(0)
+    const context = paragraphs.slice(sourceIndex, sourceIndex + 5)
+    expect(context).toEqual([
+      expect.stringContaining('The runtime context names the DeepSeek Harness implementation checkout.'),
+      expect.stringContaining('You are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names.'),
+      expect.stringContaining('use ask_user_question to show the structured question card'),
+      expect.stringContaining('use word_create, slides_create or workbook_create directly'),
+      expect.stringContaining('Use update_creation_plan for explicit planning requests'),
+    ])
+    const webContext = context.join('\n\n')
     await compareOrRefreshGolden(WEB_CONTEXT_EXPECTED, webContext, MODE)
   })
 
   it('exposes the assembled Web URL to the real bash tool', async () => {
-    if (settledSessionId === undefined) throw new Error('the drive turn did not publish a session id')
-    const agent = scaffold.ctx.agents.get(settledSessionId)
-    if (agent === undefined) throw new Error(`the settled Web agent ${settledSessionId} is no longer live`)
-    const result = await scaffold.ctx.tools.execute({
-      signal: AbortSignal.timeout(5_000),
-      callId: ToolCallId('web-url-probe'),
-      name: 'bash',
-      arguments: {
-        command: 'printf \'%s\\n\' "$DSH_WEB_URL"',
-        description: 'Print current Web runtime',
-      },
-      agent,
-    })
-    expect(result.isError).toBe(false)
-    expect(result.content.filter(block => block.type === 'text').map(block => block.text).join(''))
-      .toBe(`${scaffold.baseUrl}\n`)
+    // This host probe records job events too; keep it out of the shared
+    // conversation fixture that other browser scenarios replay.
+    const probe = await launchWebScaffold()
+    try {
+      const handle = await probe.ctx.agents.create({
+        sessionId: brandString<SessionId>('web-url-probe'),
+        setup: agentCtx => probe.ctx.agentPresets.mount(agentCtx).then(() => undefined),
+      })
+      try {
+        const result = await executeToolFixture(probe.ctx, {
+          signal: AbortSignal.timeout(5_000),
+          callId: brandString<ToolCallId>('web-url-probe'),
+          name: 'bash',
+          arguments: {
+            command: 'printf \'%s\\n\' "$DSH_WEB_URL"',
+            description: 'Print current Web runtime',
+          },
+          agent: handle.agent,
+        })
+        expect(result.isError).toBe(false)
+        expect(result.content.filter(block => block.type === 'text').map(block => block.text).join(''))
+          .toBe(`${probe.baseUrl}\n`)
+      } finally {
+        await handle.dispose()
+      }
+    } finally {
+      await probe.close()
+    }
   })
 
   it.skipIf(MODE === 'record')('rendered the settled turn: markdown, tool row, composer restore', async () => {

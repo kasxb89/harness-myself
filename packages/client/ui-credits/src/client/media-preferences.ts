@@ -1,5 +1,5 @@
 /** Account-owned chat media settings read from the Host, without credentials or reference files. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { publicPointsDecimal } from './price-comparisons.ts'
 
 /** The two independently saved media selections. */

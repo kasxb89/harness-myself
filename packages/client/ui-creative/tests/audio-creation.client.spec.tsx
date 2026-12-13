@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { AudioCreation } from '../src/client/AudioCreation.tsx'
 import { zh } from '../src/client/locales.ts'
 import { generateAudio, quoteAudio, readAudioModels, readAudioSubmissions, recoverAudio,

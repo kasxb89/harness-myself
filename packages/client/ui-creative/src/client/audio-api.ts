@@ -1,5 +1,5 @@
 /** Public, same-origin speech APIs; provider credentials and procurement data never reach the browser. @module */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { AudioParams } from '@deepseek-ai/dsh-credits-index/src/media.ts'
 import type { AudioQuote, AudioRequest } from '@deepseek-ai/dsh-credits-index/src/audio-generation.ts'
 

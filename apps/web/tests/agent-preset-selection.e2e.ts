@@ -1,32 +1,36 @@
 // Web e2e scenario: agent-preset selection. Every lane mounts the plugin's
 // own shipped presets; this is the lane that puts them in front of a browser.
 //
-// Two surfaces, one host rule: a session's composition is fixed when the
-// session starts. Before that, the new-session chip stages the choice beside
-// the workspace picker — the only screen where it still works. After it, the
-// session header names what the session runs and offers no control at all,
-// because the host answers `agent-preset-locked` to anything else.
+// Three surfaces, one host rule: a session's composition is fixed when a turn
+// starts under its recorded preset. Before that, the new-session chip stages
+// the choice beside the workspace picker. After it, the session header names
+// what the session runs and offers no control at all, because the host
+// answers `agent-preset/locked` to anything else. A session that already has
+// turns and records no preset still has the choice, in its composer.
 //
-// Zero model calls: no replay fixture mounts, so a stray stream fails loud.
+// Zero model calls, except the first-prompt scenario and its one scripted reply: no replay fixture mounts
+// elsewhere, so a stray stream fails loud.
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Browser, Page } from 'playwright'
+import type { Browser, Locator, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
 import {
-  SESSION_FORMAT_VERSION, SessionId as sessionId, type SessionEvent, type SessionHeader, type SessionId,
+  SESSION_FORMAT_VERSION, type SessionId as sessionId, type SessionEvent, type SessionHeader, type SessionId,
 } from '@deepseek-ai/dsh-session'
 import { SUBAGENT_DESCRIPTOR_VERSION } from '@deepseek-ai/dsh-subagent'
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { ReplayOverrideDoc } from '@deepseek-ai/dsh-llm-replay'
 import {
   captureStableAria, compareOrRefreshGolden, launchWebScaffold, seedSession, watchConsole,
   webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
 import { openSettings,
-  connectFreshWorkspace, newEnglishPage, saveFailureShot, writeComposerDraft,
+  COMPOSER_PRESET_NOTICE_DISMISSED_KEY, connectFreshWorkspace, newEnglishPage, saveFailureShot, writeComposerDraft,
 } from './support.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('./expected/agent-preset-selection', import.meta.url))
 const HERO_EXPECTED = join(SNAPSHOT_DIR, 'hero.expected.md')
@@ -35,7 +39,7 @@ const HEADER_EXPECTED = join(SNAPSHOT_DIR, 'header.expected.md')
 const MODE = webSnapshotMode()
 const SEED_ID = 'agent-preset-selection-web-e2e'
 const SEED_TIME = 1784974100000
-const SEEDED_CHILD_ID = sessionId('agent-preset-selection-child')
+const SEEDED_CHILD_ID = brandString<sessionId>('agent-preset-selection-child')
 const SEEDED_CHILD_CREATED_AT = 1784974100100
 /** A project skill only a preset that mounts `skill-filesystem` can discover. */
 const SKILL_NAME = 'preset-catalog-demo'
@@ -80,9 +84,10 @@ async function seedWorkspaceSkill(workspaceCwd: string): Promise<void> {
  * around a conversation, not a conversation, and a recorded turn would tie
  * the golden to a provider's wording for no gain. Its empty system head
  * belongs to the first step, before the user message.
+ * @param subagent - whether the turn catalogs the seeded child, which only the lane that also seeds it can show.
  * @returns a tokenized session log ending on a closed turn.
  */
-function seedLog(): string {
+function seedLog(subagent = true): string {
   const at = (index: number, event: Record<string, unknown>): string =>
     JSON.stringify({ ...event, seq: index, time: SEED_TIME + index })
   return [
@@ -109,17 +114,19 @@ function seedLog(): string {
     }),
     at(4, { type: 'session/title', data: { title: 'Seeded turn', messageSeqs: [3], source: { kind: 'fallback' } } }),
     at(5, { type: 'step/end', data: { turn: 1, step: 1 } }),
-    at(6, {
-      type: 'subagent/catalog',
-      data: {
-        version: 0,
-        childId: SEEDED_CHILD_ID,
-        childCreatedAt: SEEDED_CHILD_CREATED_AT,
-        mode: 'one-shot',
-        label: 'header order probe',
-      },
-    }),
-    at(7, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }),
+    ...subagent
+      ? [at(6, {
+        type: 'subagent/catalog',
+        data: {
+          version: 0,
+          childId: SEEDED_CHILD_ID,
+          childCreatedAt: SEEDED_CHILD_CREATED_AT,
+          mode: 'one-shot',
+          label: 'header order probe',
+        },
+      })]
+      : [],
+    at(subagent ? 7 : 6, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }),
   ].join('\n')
 }
 
@@ -323,7 +330,7 @@ describe('web e2e: agent-preset selection', () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-slash-catalog'))
     const composer = page.locator('[data-composer-input][contenteditable="true"]').last()
 
-    // `minimal` mounts neither the compaction group nor plan mode nor local
+    // `minimal` mounts compaction, but neither plan mode nor local
     // skill discovery, so the catalog the composer warmed under the
     // deployment default must not survive the switch.
     await writeComposerDraft(page, composer, '/')
@@ -331,7 +338,7 @@ describe('web e2e: agent-preset selection', () => {
       .not.toEqual(expect.arrayContaining([expect.stringContaining(SKILL_NAME)]))
     // Rows read as `Title Description`; the title is the capitalized command name.
     const onMinimal = (await menuOptions(page)).map(option => option.toLowerCase())
-    expect(onMinimal.some(option => option.startsWith('compact'))).toBe(false)
+    expect(onMinimal.some(option => option.startsWith('compact'))).toBe(true)
     expect(onMinimal.some(option => option.startsWith('plan'))).toBe(false)
     // Preset-scoped commands follow the switch; the client's own model command
     // remains outside every preset.
@@ -357,7 +364,7 @@ describe('web e2e: agent-preset selection', () => {
     await writeComposerDraft(page, composer, '')
   }, 90_000)
 
-  it('preserves the current mode while New Session uses the reset Standard default', async () => {
+  it('preserves the current mode until New Session reuses its blank under the reset Standard default', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-disabled'))
     await expect.poll(() => livePreset(scaffold), { timeout: 15_000 }).toBe('standard')
 
@@ -381,17 +388,23 @@ describe('web e2e: agent-preset selection', () => {
     await page.keyboard.press('Escape')
     await expect.poll(async () => (await scaffold.ctx.agentPresets.remoteExportList()).presets.find(preset => preset.isDefault)?.id).toBe('standard')
 
+    // The current Session is still the Workspace's only blank, so New Session names it for
+    // reuse and the Host runs it under the reset default instead of its kept Minimal mode.
+    const currentSessionId = await page.evaluate(() =>
+      (JSON.parse(localStorage.getItem('dsh.sessions.current') ?? '{}') as { sessionId?: string }).sessionId)
+    expect(currentSessionId).toBeDefined()
     const creation = page.waitForResponse('**/api/session/create')
     await page.getByRole('button', { name: 'New session', exact: true }).last().click()
     const created = await creation
-    expect(created.request().postDataJSON()).not.toHaveProperty('payload.args.request.sessionId')
+    expect(created.request().postDataJSON()).toHaveProperty('payload.args.request.sessionId', currentSessionId)
+    expect(created.request().postDataJSON()).not.toHaveProperty('payload.args.request.agentPreset')
     const createdBody = await created.json() as { result: { value: { sessionId: SessionId; agentPreset: string } } }
-    expect(createdBody).toMatchObject({ result: { ok: true, value: { agentPreset: 'standard' } } })
-    const freshSessionId = createdBody.result.value.sessionId
-    const freshConversation = page.locator(`[data-conversation-session="${freshSessionId}"]`)
-    await freshConversation.waitFor()
+    expect(createdBody).toMatchObject({ result: { ok: true, value: { sessionId: currentSessionId, agentPreset: 'standard' } } })
+    const newSessionId = createdBody.result.value.sessionId
+    const newConversation = page.locator(`[data-conversation-session="${newSessionId}"]`)
+    await newConversation.waitFor()
     await page.reload()
-    await freshConversation.waitFor()
+    await newConversation.waitFor()
     await page.getByRole('button', { name: 'Standard mode', exact: true }).waitFor()
 
     await openSettings(page, 'en')
@@ -405,7 +418,7 @@ describe('web e2e: agent-preset selection', () => {
     await reopened.getByRole('button', { name: 'New task default: Standard mode' }).waitFor({ timeout: 10_000 })
     await reopened.getByRole('button', { name: 'Set as new task default: Minimal mode' }).waitFor({ timeout: 10_000 })
     await reopened.getByRole('button', { name: 'Close' }).last().click()
-    await expect.poll(() => livePreset(scaffold, freshSessionId), { timeout: 15_000 }).toBe('standard')
+    await expect.poll(() => livePreset(scaffold, newSessionId), { timeout: 15_000 }).toBe('standard')
     await page.getByRole('button', { name: 'Standard mode' }).waitFor({ timeout: 10_000 })
   })
 
@@ -421,9 +434,10 @@ describe('web e2e: agent-preset selection', () => {
 
     await compareOrRefreshGolden(HEADER_EXPECTED, snapshot, MODE)
     expect(snapshot).toContain('Minimal mode')
-    expect(snapshot).toContain('button "1 subagent"')
-    expect(snapshot.indexOf('button "1 subagent"')).toBeLessThan(snapshot.indexOf('Minimal mode'))
-    expect(snapshot.indexOf('button "1 subagent"')).toBeLessThan(snapshot.indexOf('button "More actions"'))
+    // The Session's subagents live in the Session panel, whose toggle follows the preset label.
+    expect(snapshot).not.toContain('button "1 subagent"')
+    expect(snapshot.indexOf('Minimal mode')).toBeLessThan(snapshot.indexOf('button "Session panel"'))
+    expect(snapshot.indexOf('button "Session panel"')).toBeLessThan(snapshot.indexOf('button "More actions"'))
     // Static chrome, not a control: the header can only report a composition
     // the host would refuse to change.
     expect(snapshot).not.toContain('button "Minimal mode"')
@@ -435,6 +449,216 @@ describe('web e2e: agent-preset selection', () => {
   })
 })
 
+const COMPOSER_NOTICE_TITLE = 'You can switch modes before starting the conversation'
+
+it('shows the composer preset notice in each Session that can still choose, until it is closed once', async () => {
+  const scaffold = await launchWebScaffold({ agentPresets: { default: 'standard' } })
+  let browser: Browser | undefined
+  try {
+    await seedSession(scaffold, seedLog(false), 'agent-preset-notice-first-web-e2e')
+    await seedSession(scaffold, seedLog(false).replaceAll('Seeded turn', 'Other seeded turn'), 'agent-preset-notice-other-web-e2e')
+    browser = await chromium.launch()
+    const page = await newEnglishPage(browser, undefined, { composerPresetNotice: 'pending' })
+    const tripwire = watchConsole(page)
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-composer-notice'))
+    await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+    await page.getByRole('treeitem', { name: /^Ungrouped/ }).click({ timeout: 30_000 })
+    // Seeded rows carry no title until their Session opens, so the two rows are told apart by position and message.
+    const rows = page.locator('[role="treeitem"]')
+    const chip = page.getByRole('button', { name: 'Agent preset: Standard mode', exact: true })
+    const notice = page.getByRole('note', { name: COMPOSER_NOTICE_TITLE })
+    const editor = page.locator('[data-composer-input][contenteditable="true"]').first()
+    const stored = () => page.evaluate(key => localStorage.getItem(key), COMPOSER_PRESET_NOTICE_DISMISSED_KEY)
+    const open = async (row: Locator, text: string): Promise<void> => {
+      await row.click()
+      await page.getByText(text, { exact: true }).waitFor({ timeout: 15_000 })
+      await chip.waitFor({ timeout: 15_000 })
+    }
+
+    await rows.last().click()
+    await chip.waitFor({ timeout: 15_000 })
+    const first = await page.getByText('Other seeded turn.', { exact: true }).count() > 0 ? 'Other seeded turn.' : 'Seeded turn.'
+    const other = first === 'Seeded turn.' ? 'Other seeded turn.' : 'Seeded turn.'
+    await notice.waitFor({ timeout: 15_000 })
+
+    // The notice covers part of the editor, so typing there hides it in this Session without dismissing it.
+    await editor.fill('A draft under the notice')
+    await notice.waitFor({ state: 'detached', timeout: 15_000 })
+    await open(rows.nth(-2), other)
+    await notice.waitFor({ timeout: 15_000 })
+    await open(rows.last(), first)
+    expect(await notice.count()).toBe(0)
+
+    // A click on the notice lands where the editor is, and goes to it.
+    await open(rows.nth(-2), other)
+    await notice.click()
+    await notice.waitFor({ state: 'detached', timeout: 15_000 })
+    expect(await editor.evaluate(element => element === document.activeElement)).toBe(true)
+    expect(await stored()).toBeNull()
+
+    // Neither was a dismissal: a reload shows the notice again, and its close button ends it for every Session.
+    await page.reload({ waitUntil: 'load' })
+    await chip.waitFor({ timeout: 30_000 })
+    await notice.waitFor({ timeout: 15_000 })
+    await notice.getByRole('button', { name: 'Close', exact: true }).click()
+    await notice.waitFor({ state: 'detached', timeout: 15_000 })
+    expect(await stored()).toBe('true')
+    await page.reload({ waitUntil: 'load' })
+    // The chip renders with or without its notice, so the chip alone shows the notice stayed away.
+    await chip.waitFor({ timeout: 30_000 })
+    expect(await notice.count()).toBe(0)
+    expect(tripwire.pageErrors).toEqual([])
+    expect(tripwire.warnings).toEqual([])
+  } finally {
+    try {
+      await browser?.close()
+    } finally {
+      await scaffold.close()
+    }
+  }
+}, 120_000)
+
+it('offers a started Session that records no preset its choice in the composer until a turn starts under one', async () => {
+  const scaffold = await launchWebScaffold({ agentPresets: { default: 'standard' } })
+  let browser: Browser | undefined
+  try {
+    // Turns written without a roster, as an importer or an SDK profile stores them.
+    const sessionId = await seedSession(scaffold, seedLog(false), 'agent-preset-unrecorded-web-e2e')
+    browser = await chromium.launch()
+    const page = await newEnglishPage(browser, undefined, { composerPresetNotice: 'pending' })
+    const tripwire = watchConsole(page)
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-composer'))
+    await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+    await page.getByRole('treeitem', { name: /^Ungrouped/ }).click({ timeout: 30_000 })
+    await page.locator('[role="treeitem"]').last().click()
+    await page.getByText('Seeded turn.').waitFor({ timeout: 15_000 })
+
+    const chip = (name: string) => page.getByRole('button', { name: `Agent preset: ${name}`, exact: true })
+    const titleRow = page.locator('[class*="titleRow"]')
+    await chip('Standard mode').waitFor({ timeout: 15_000 })
+    // Nothing else says the preset can still change, so a notice above the chip says it.
+    const notice = page.getByRole('note', { name: COMPOSER_NOTICE_TITLE })
+    await notice.waitFor({ timeout: 15_000 })
+    const agent = scaffold.ctx.agents.get(sessionId)
+    if (agent === undefined) throw new Error('Opening the seeded Session did not resume its Agent')
+    const presets = scaffold.ctx.agentPresets
+    // Opening composes the default without recording it, so the header has nothing to name yet.
+    expect(presets.presetForSession(agent.session)).toBeNull()
+    expect(presets.composedPreset(agent.ctx)).toBe('standard')
+    expect(await titleRow.getByText('Standard mode', { exact: true }).count()).toBe(0)
+
+    await chip('Standard mode').click()
+    // The menu opens where the notice was.
+    await page.getByRole('menu').waitFor({ timeout: 15_000 })
+    expect(await notice.count()).toBe(0)
+    await page.getByRole('menuitem', { name: /^Minimal mode/ }).click()
+    await chip('Minimal mode').waitFor({ timeout: 15_000 })
+    // A pick from the chip dismisses the notice for good.
+    expect(await notice.count()).toBe(0)
+    expect(await page.evaluate(key => localStorage.getItem(key), COMPOSER_PRESET_NOTICE_DISMISSED_KEY)).toBe('true')
+    expect(presets.presetForSession(agent.session)).toBe('minimal')
+    expect(presets.composedPreset(agent.ctx)).toBe('minimal')
+    // The pick can still change, and the composer stays the one place that names it.
+    expect(await titleRow.getByText('Minimal mode', { exact: true }).count()).toBe(0)
+    await chip('Minimal mode').click()
+    await page.getByRole('menuitem', { name: /^Standard mode/ }).click()
+    await chip('Standard mode').waitFor({ timeout: 15_000 })
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'agent-preset/selected').map(event => event.data.agentPreset))
+      .toEqual(['minimal', 'standard'])
+
+    // Close a fixture turn under the recorded preset without requesting a model.
+    agent.session.append('turn/start', { turn: 2 })
+    agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'Continued without a model call.' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    agent.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    await scaffold.ctx.sessions.flush(agent.session)
+    await page.getByText('Continued without a model call.', { exact: true }).waitFor({ timeout: 15_000 })
+
+    await titleRow.getByText('Standard mode', { exact: true }).waitFor({ timeout: 15_000 })
+    expect(await page.getByRole('button', { name: /^Agent preset: / }).count()).toBe(0)
+    await expect(presets.select(agent, 'minimal')).rejects.toMatchObject({ code: 'agent-preset/locked' })
+    expect(tripwire.pageErrors).toEqual([])
+    expect(tripwire.warnings).toEqual([])
+  } finally {
+    try {
+      await browser?.close()
+    } finally {
+      await scaffold.close()
+    }
+  }
+}, 120_000)
+
+it.skipIf(MODE === 'record')('keeps the composer chip and its notice out while a new Session sends its first prompt', async () => {
+  const replayDir = await mkdtemp(join(tmpdir(), 'dsh-web-e2e-preset-first-prompt-'))
+  const replayOverride = join(replayDir, 'replay.override.json')
+  const doc: ReplayOverrideDoc = [{
+    kind: 'chunks',
+    chunks: [
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text: 'Scripted reply.' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: 'Scripted reply.' } },
+      { type: 'usage', usage: { inputTokens: 16, outputTokens: 4 } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ],
+  }]
+  await writeFile(replayOverride, JSON.stringify(doc))
+  const scaffold = await launchWebScaffold({
+    agentPresets: { default: 'standard' }, replayFixture: join(replayDir, 'override-only.jsonl'), replayOverride,
+  })
+  let browser: Browser | undefined
+  try {
+    browser = await chromium.launch()
+    const page = await newEnglishPage(browser, undefined, { composerPresetNotice: 'pending' })
+    const tripwire = watchConsole(page)
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-first-prompt'))
+    await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+    await connectFreshWorkspace(page, scaffold.workspaceCwd, 'agent-preset-first-prompt')
+    const composer = page.locator('[data-composer-input][contenteditable="true"]').last()
+
+    // A new Session records its preset and can change it until its first turn starts, and the page stops
+    // treating the Session as blank once the prompt is accepted. The chip must stay out in between, so every
+    // element added under the composer card is checked, however briefly it is attached.
+    await page.evaluate(() => {
+      const seen: string[] = []
+      const selector = 'button[aria-label^="Agent preset: "], [role="note"]'
+      new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (!(node instanceof Element) || node.closest('[data-composer-card]') === null) continue
+            const found = node.matches(selector) ? [node] : [...node.querySelectorAll(selector)]
+            for (const element of found) seen.push(element.getAttribute('aria-label') ?? element.getAttribute('role') ?? '')
+          }
+        }
+      }).observe(document.body, { subtree: true, childList: true })
+      Object.assign(window, { composerPresetElementsAdded: seen })
+    })
+    const settled = scaffold.whenTurnSettled(30_000)
+    await composer.fill('First prompt of a new Session')
+    await composer.press('Enter')
+    await page.getByText('Scripted reply.', { exact: true }).waitFor({ timeout: 15_000 })
+    await settled
+
+    const added = await page.evaluate(() => (window as Window & { composerPresetElementsAdded?: string[] }).composerPresetElementsAdded)
+    expect(added).toEqual([])
+    // The preset is fixed from that turn on, and only the header names it.
+    await page.locator('[class*="titleRow"]').getByText('Standard mode', { exact: true }).waitFor({ timeout: 15_000 })
+    expect(await page.getByRole('button', { name: /^Agent preset: / }).count()).toBe(0)
+    expect(tripwire.pageErrors).toEqual([])
+    expect(tripwire.warnings).toEqual([])
+  } finally {
+    try {
+      await browser?.close()
+    } finally {
+      try {
+        await scaffold.close()
+      } finally {
+        await rm(replayDir, { recursive: true, force: true })
+      }
+    }
+  }
+}, 120_000)
+
 it.each([false, true])('starts Creator from Plugins with Coding Tools=%s without changing drafts or defaults', async (developerTools) => {
   const scaffold = await launchWebScaffold({ developerTools, agentPresets: { default: 'standard' } })
   let browser: Browser | undefined
@@ -445,38 +669,53 @@ it.each([false, true])('starts Creator from Plugins with Coding Tools=%s without
     onTestFailed(() => saveFailureShot(page, 'web-e2e-plugin-creator'))
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     await connectFreshWorkspace(page, scaffold.workspaceCwd)
-    const creator = scaffold.ctx.agents.list()[0]
-    if (creator === undefined) throw new Error('Connecting the workspace did not create a Session')
-    expect(scaffold.ctx.agentPresets.composedPreset(creator.ctx)).toBe('standard')
+    const standard = scaffold.ctx.agents.list()[0]
+    if (standard === undefined) throw new Error('Connecting the workspace did not create a Session')
+    expect(scaffold.ctx.agentPresets.composedPreset(standard.ctx)).toBe('standard')
     await page.getByRole('button', { name: 'Standard mode', exact: true }).waitFor()
-    const composer = page.locator('[data-composer-input][contenteditable="true"]').last()
+    const composerOf = (sessionId: SessionId) =>
+      page.locator(`[data-conversation-session="${sessionId}"] [data-composer-input][contenteditable="true"]`)
     const draft = 'Keep this unsent plugin idea.'
-    await writeComposerDraft(page, composer, draft)
+    await writeComposerDraft(page, composerOf(standard.id), draft)
 
     await page.getByRole('navigation', { name: 'Global panels' }).getByRole('button', { name: 'Plugins', exact: true }).click()
     await page.getByRole('button', { name: 'Choose how to add a plugin', exact: true }).click()
-    await Promise.all([
-      page.waitForResponse('**/api/agentPresets/select'),
+    // The draft's blank lists Standard, so the Creator entry names no blank and the Host creates a separate Creator Session.
+    const [creation] = await Promise.all([
+      page.waitForResponse('**/api/session/create'),
       page.getByRole('menuitem', { name: /^Let the agent create a plugin/ }).click(),
     ])
+    expect(creation.request().postDataJSON()).toHaveProperty('payload.args.request.agentPreset', 'cordis')
+    expect(creation.request().postDataJSON()).not.toHaveProperty('payload.args.request.sessionId')
+    const creationBody = await creation.json() as { result: { ok: boolean; value: { sessionId: SessionId; agentPreset: string } } }
+    expect(creationBody).toMatchObject({ result: { ok: true, value: { agentPreset: 'cordis' } } })
+    const creator = scaffold.ctx.agents.get(creationBody.result.value.sessionId)
+    if (creator === undefined) throw new Error('The Creator entry did not publish its Session')
+    expect(creator.id).not.toBe(standard.id)
     const picker = page.getByTitle('Choose the agent preset for your new task', { exact: true }).filter({ hasText: 'Creator mode' })
     await picker.waitFor()
-    await composer.filter({ hasText: draft }).waitFor()
-    expect(await composer.innerText()).toBe(draft)
+    const creatorComposer = composerOf(creator.id)
+    await creatorComposer.waitFor()
+    expect((await creatorComposer.innerText()).trim()).toBe('')
     expect(await picker.getAttribute('aria-haspopup')).toBe('menu')
     expect(await page.getByRole('dialog', { name: 'Add plugin', exact: true }).count()).toBe(0)
-    expect(scaffold.ctx.sessionProjections.stateOf(creator.session, 'agentPreset')).toBe('cordis')
+    expect(creator.session.header.agentPreset).toBe('cordis')
+    expect(creator.session.readonlyView().getState('agentPreset')?.value).toBe('cordis')
     expect(scaffold.ctx.agentPresets.composedPreset(creator.ctx)).toBe('cordis')
-    expect(scaffold.ctx.tools.schemas(creator).map(tool => tool.name))
-      .toEqual(expect.arrayContaining(['cordis_inspect_list', 'cordis_inspect_query', 'plugin_manager']))
-    expect(creator.session.snapshotEvents().some(event => event.type === 'agent-preset/selected'
-      && event.data.agentPreset === 'cordis')).toBe(true)
+    expect(scaffold.ctx.tools.getAll(creator).map(tool => tool.name))
+      .toEqual(expect.arrayContaining(['cordis_inspect', 'plugin_manager']))
+    // The Session starts under Creator; a chip selection after the list updates records no switch.
+    expect(creator.session.snapshotEvents().filter(event => event.type === 'agent-preset/selected')).toEqual([])
     expect(creator.session.snapshotEvents().some(event => event.type === 'user/message' || event.type === 'turn/start')).toBe(false)
+    // The draft's blank keeps its preset and starts no turn.
+    expect(standard.session.readonlyView().getState('agentPreset')?.value).toBe('standard')
+    expect(scaffold.ctx.agentPresets.composedPreset(standard.ctx)).toBe('standard')
+    expect(standard.session.snapshotEvents().some(event => event.type === 'agent-preset/selected'
+      || event.type === 'user/message' || event.type === 'turn/start')).toBe(false)
     expect(scaffold.ctx.settings.describe().find(row => row.ns === 'ui-settings')?.value).toMatchObject({ enabled: developerTools })
     expect(scaffold.ctx.agentPresets.defaultId).toBe('standard')
 
     // Close a fixture turn on the real Creator Session without requesting a model.
-    await writeComposerDraft(page, composer, '')
     creator.session.append('turn/start', { turn: 1 })
     creator.session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'Creator fixture completed without a model call.' }], source: { kind: 'user' },
@@ -484,15 +723,19 @@ it.each([false, true])('starts Creator from Plugins with Coding Tools=%s without
     creator.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     await scaffold.ctx.sessions.flush(creator.session)
     await page.getByText('Creator fixture completed without a model call.', { exact: true }).waitFor()
+    // New Session returns to the Standard blank and its unsent draft.
     const newSession = page.getByRole('button', { name: 'New session', exact: true }).filter({ hasText: 'New Session' })
-    await Promise.all([page.waitForResponse('**/api/session/create'), newSession.click()])
-    expect(scaffold.ctx.agents.list().find(agent => agent.id !== creator.id)).toBeDefined()
-    const next = scaffold.ctx.agents.list().find(agent => agent.id !== creator.id)!
-    expect(next.id).not.toBe(creator.id)
-    expect(next.session.header.agentPreset).toBe('standard')
-    expect(scaffold.ctx.sessionProjections.stateOf(next.session, 'agentPreset')).toBe('standard')
-    expect(scaffold.ctx.agentPresets.composedPreset(next.ctx)).toBe('standard')
-    expect(scaffold.ctx.sessionProjections.stateOf(creator.session, 'agentPreset')).toBe('cordis')
+    const [reopening] = await Promise.all([page.waitForResponse('**/api/session/create'), newSession.click()])
+    expect(reopening.request().postDataJSON()).toHaveProperty('payload.args.request.sessionId', standard.id)
+    expect(await reopening.json()).toMatchObject({ result: { ok: true, value: { sessionId: standard.id, agentPreset: 'standard' } } })
+    await composerOf(standard.id).filter({ hasText: draft }).waitFor()
+    expect(await composerOf(standard.id).innerText()).toBe(draft)
+    const reopened = scaffold.ctx.agents.get(standard.id)
+    if (reopened === undefined) throw new Error('New Session did not keep the Standard blank live')
+    expect(reopened.session.header.agentPreset).toBe('standard')
+    expect(reopened.session.readonlyView().getState('agentPreset')?.value).toBe('standard')
+    expect(scaffold.ctx.agentPresets.composedPreset(reopened.ctx)).toBe('standard')
+    expect(creator.session.readonlyView().getState('agentPreset')?.value).toBe('cordis')
     await page.getByRole('button', { name: 'Standard mode', exact: true }).waitFor()
     expect(scaffold.ctx.settings.describe().find(row => row.ns === 'ui-settings')?.value).toMatchObject({ enabled: developerTools })
     expect(scaffold.ctx.agentPresets.defaultId).toBe('standard')

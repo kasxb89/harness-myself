@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-app-boot'
 import { TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
 // Typert-generated ./typert and ./remote artifacts import Zod at runtime.
 import type {} from 'zod'
+import type { PluginLocalizedMeta } from '@deepseek-ai/dsh-package-manifest'
 import type {
   AgentPresetPluginGroup,
   PluginEntryId,
@@ -15,7 +16,6 @@ import type {
   PluginInventoryEntry,
   PluginInventorySnapshot,
 } from './types.ts'
-import type { PluginLocalizedMeta } from '@deepseek-ai/dsh-package-manifest'
 
 export type * from './types.ts'
 
@@ -70,7 +70,7 @@ export class PluginInventoryGateway extends TypertRemoteService {
    */
   @Remote('list')
   async list(): Promise<PluginInventorySnapshot> {
-    return readPluginInventory(this.ctx)
+    return readPluginInventory(this.ctx, (specifier, parentURL) => this.ctx.get('pluginPackages')?.metaOf(specifier, parentURL))
   }
 }
 
@@ -78,27 +78,37 @@ export default PluginInventoryGateway
 
 /** Read current Loader entries and optional preset compositions.
  * @param ctx Context with the Loader service.
- * @returns Current inventory with optional display metadata and no separate runtime cache.
+ * @param metaOf Display metadata for a module specifier and resolution base, or undefined when there is none.
+ * @returns Current entry states, read from the Loader on every call, with the display metadata `metaOf` supplies.
  */
-export async function readPluginInventory(ctx: Context): Promise<PluginInventorySnapshot> {
+export async function readPluginInventory(
+  ctx: Context,
+  metaOf: (specifier: string, parentURL: string) => PluginLocalizedMeta | undefined,
+): Promise<PluginInventorySnapshot> {
   const entries: PluginInventoryEntry[] = []
-  const packages = ctx.get('pluginPackages')
   const metadata = new Map<string, PluginLocalizedMeta | undefined>()
   const metadataOf = (name: string, base: string | undefined): PluginLocalizedMeta | undefined => {
-    if (base === undefined || packages === undefined) return undefined
+    if (base === undefined) return undefined
     const key = JSON.stringify([base, name])
-    if (!metadata.has(key)) metadata.set(key, packages.metaOf(name, base))
+    if (!metadata.has(key)) metadata.set(key, metaOf(name, base))
     return metadata.get(key)
   }
   for (const entry of ctx.loader.entries()) {
     if (entry.options.group) continue
     const base = entry.parent.tree.ctx.baseUrl
     const meta = metadataOf(entry.options.name, base)
+    const fiber = entry.fiber
+    const fiberPhase = fiber === undefined ? null : FIBER_PHASE[fiber.state]
+    let diagnostic: string | undefined
+    if (fiber !== undefined && fiberPhase === 'failed') {
+      try { await fiber.await() } catch (error) { diagnostic = error instanceof Error ? error.message : String(error) }
+    }
     entries.push({
       entryId: pluginEntryId(entry.id),
       moduleName: entry.options.name,
       enabled: !entry.disabled,
-      fiberPhase: entry.fiber === undefined ? null : FIBER_PHASE[entry.fiber.state],
+      fiberPhase,
+      ...diagnostic === undefined ? {} : { diagnostic },
       ...meta === undefined ? {} : { meta },
     })
   }

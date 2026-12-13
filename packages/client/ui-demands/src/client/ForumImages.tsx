@@ -3,8 +3,8 @@ import { useCallback, useRef, useState, type ReactNode } from 'react'
 import {
   Button, ImageLightbox, Modal, VideoPlayer, IconCloseOutlineRegular, IconPaperclipOutlineRegular,
   IconPlayOutlineRegular, IconRefreshOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import { demandBytes, type DemandTranslate } from './DemandUI.tsx'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { DemandRowButton, demandBytes, type DemandTranslate } from './DemandUI.tsx'
 import type { ForumImageComposerView, ForumImageView } from './forum-view.ts'
 import css from './ForumImages.module.css'
 
@@ -14,10 +14,11 @@ function ForumVideoPreview({ media, onClose, t }: {
   t: DemandTranslate
 }): ReactNode {
   const [failed, setFailed] = useState(false)
+  const failVideo = useCallback(() => { setFailed(true) }, [])
   return <Modal open onClose={onClose} title={t('forumVideoPreview')} description={media.name}
     closeLabel={t('close')} className={css.videoDialog ?? ''}>
     <VideoPlayer className={css.videoPlayer} src={media.previewUrl} aria-label={media.name}
-      controls playsInline preload="none" autoPlay={false} tabIndex={0} onError={() => { setFailed(true) }} />
+      controls playsInline preload="none" autoPlay={false} tabIndex={0} onError={failVideo} />
     {failed ? <p className={css.error} role="status">{t('forumVideoUnavailable')}</p> : null}
   </Modal>
 }
@@ -77,6 +78,15 @@ export function ForumImageComposer({ media, disabled, t }: {
   const selectionLocked = disabled || !qualified || media.items.length >= media.maxAttachments
   const originalLabel = media.items.some(item => item.kind === 'video') ? 'forumChooseOriginalMedia' : 'forumChooseOriginalImage'
   const addLabel = hasVideos ? hasImages ? 'forumAddMedia' : 'communityUploadVideos' : 'forumAddImages'
+  const addFiles = useCallback(() => { if (!selectionLocked) input.current?.click() }, [selectionLocked])
+  const retryImage = useCallback((item: ForumImageComposerView['items'][number]) => {
+    if (disabled) return
+    if (item.requiresFile) { retryId.current = item.id; retryInput.current?.click() }
+    else media.onRetry(item.id)
+  }, [disabled, media.onRetry])
+  const removeImage = useCallback((id: string) => {
+    if (!disabled) media.onRemove(id)
+  }, [disabled, media.onRemove])
   return <div className={css.composer}>
     <input ref={retryInput} className={css.fileInput} type="file" accept={media.accept ?? undefined} disabled={disabled}
       aria-label={t(originalLabel)} onChange={(event) => {
@@ -103,15 +113,11 @@ export function ForumImageComposer({ media, disabled, t }: {
             {item.status !== 'uploading' ? null : <progress max={100} value={progress} aria-label={item.name} />}
             {item.error === null ? null : <span className={css.error} role="status">{item.error}</span>}
           </div>
-          {item.status !== 'failed' ? null : <Button variant="ghost" size="sm" disabled={disabled}
+          {item.status !== 'failed' ? null : <DemandRowButton variant="ghost" size="sm" disabled={disabled}
             aria-label={item.retryLabel ?? t('retryAttachment')} icon={<IconRefreshOutlineRegular size={16} />}
-            onClick={() => {
-              if (disabled) return
-              if (item.requiresFile) { retryId.current = item.id; retryInput.current?.click() }
-              else media.onRetry(item.id)
-            }} />}
-          <Button variant="ghost" size="sm" disabled={disabled} aria-label={t('removeAttachmentNamed', { name: item.name })}
-            icon={<IconCloseOutlineRegular size={16} />} onClick={() => { if (!disabled) media.onRemove(item.id) }} />
+            item={item} onChoose={retryImage} />}
+          <DemandRowButton variant="ghost" size="sm" disabled={disabled} aria-label={t('removeAttachmentNamed', { name: item.name })}
+            icon={<IconCloseOutlineRegular size={16} />} item={item.id} onChoose={removeImage} />
         </li>
       })}
     </ul>}
@@ -123,7 +129,7 @@ export function ForumImageComposer({ media, disabled, t }: {
           event.target.value = ''
         }} />
       <Button variant="ghost" disabled={selectionLocked} icon={<IconPaperclipOutlineRegular size={18} />}
-        onClick={() => { if (!selectionLocked) input.current?.click() }}>{t(addLabel)}</Button>
+        onClick={addFiles}>{t(addLabel)}</Button>
       <span>{hasVideos && videoLimit
         ? hasImages && imageLimit ? t('uploadMediaLimits', { count: media.maxAttachments,
           imageSize: demandBytes(media.maxBytes, t), videoSize: demandBytes(media.maxVideoBytes, t) })

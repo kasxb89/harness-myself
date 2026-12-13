@@ -4,7 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createAssistantMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PeerSessions, PeerSessionError } from '../src/peer-sessions.ts'
@@ -25,7 +25,7 @@ async function bench() {
   const loop = await mountAgentLoopTestHarness(ctx)
   const archived: SessionId[] = []
   ctx.provide('workspaceRegistry', { archivedSessionIds: archived } as never)
-  const controller = createSessionTestController(ctx, { cwd: '/workspace', defaultModelSelection: () => ({ provider: 'fixture', model: 'fixture' }) })
+  const controller = await createSessionTestController(ctx, { cwd: '/workspace', defaultModelSelection: () => ({ provider: 'fixture', model: 'fixture' }) })
   const caller = await loop.create(SessionId('sender'), {}, { cwd: '/workspace' })
   const recipient = await loop.create(SessionId('recipient'), {}, { cwd: '/workspace' })
   const send = vi.spyOn(recipient, 'send').mockImplementation((message, target) => { recipient.inbox.append(target, message) })
@@ -70,8 +70,8 @@ describe('ordinary peer Session operations', () => {
     const other = await loop.create(SessionId('other-workspace'), {}, { cwd: '/other' })
     const hidden = await loop.create(SessionId('archived'), {}, { cwd: '/workspace' })
     archived.push(hidden.id)
-    ctx.sessions.create(SessionId('child'), { meta: { cwd: '/workspace', origin: 'subagent', parentSession: caller.id } })
-    ctx.sessions.create(SessionId('second'), { meta: { cwd: '/workspace' } })
+    await createLiveSession(ctx, { id: SessionId('child'), meta: { cwd: '/workspace', origin: 'subagent', parentSession: caller.id } })
+    await createLiveSession(ctx, { id: SessionId('second'), meta: { cwd: '/workspace' } })
     const resume = vi.spyOn(ctx.agents, 'resume')
     const first = await controller.listPeerSessions(caller, { limit: 1 }, signal)
     expect(first.items).toHaveLength(1)
@@ -175,6 +175,7 @@ describe('ordinary peer Session operations', () => {
     const restarted = new PeerSessions(ctx, new ApiSessionAgentController(ctx), {
       maxListItems: 50, maxReadMessages: 30, maxResultBytes: 32768, maxMessageBytes: 16384,
     })
+    await restarted.initialize()
     const replayed = await restarted.send(caller, sendRequest(recipient, submissionId), signal)
     expect(replayed).toMatchObject({ duplicate: true, messageId: first.messageId })
     expect(send).toHaveBeenCalledTimes(1)
@@ -210,7 +211,7 @@ describe('ordinary peer Session operations', () => {
     archived.length = 0
     await expect(controller.sendPeerMessage(caller, { ...sendRequest(recipient, submissionId), sessionId: SessionId('missing') }, signal))
       .rejects.toMatchObject({ code: 'PEER_SESSION_NOT_FOUND' })
-    ctx.sessions.create(SessionId('child'), { meta: { cwd: '/workspace', origin: 'subagent', parentSession: caller.id } })
+    await createLiveSession(ctx, { id: SessionId('child'), meta: { cwd: '/workspace', origin: 'subagent', parentSession: caller.id } })
     await expect(controller.sendPeerMessage(caller, { ...sendRequest(recipient, submissionId), sessionId: SessionId('child') }, signal))
       .rejects.toMatchObject({ code: 'PEER_SUBAGENT_TARGET' })
     expect(send).not.toHaveBeenCalled()
@@ -275,6 +276,7 @@ describe('ordinary peer Session operations', () => {
     const owner = new ApiSessionAgentController(ctx)
     vi.spyOn(owner, 'resolveAgent').mockResolvedValue({ error: new RemoteError('session/writer-held', 'fixture lock', { sessionId: recipient.id }) })
     const peers = new PeerSessions(ctx, owner, { maxListItems: 50, maxReadMessages: 30, maxResultBytes: 32768, maxMessageBytes: 16384 })
+    await peers.initialize()
     await expect(peers.send(caller, sendRequest(recipient, request(caller)), signal)).rejects.toMatchObject({ code: 'PEER_SESSION_WRITER_HELD' })
     expect(send).not.toHaveBeenCalled()
   })
@@ -287,6 +289,7 @@ describe('ordinary peer Session operations', () => {
     const peers = new PeerSessions(ctx, new ApiSessionAgentController(ctx), {
       maxListItems: 50, maxReadMessages: 30, maxResultBytes: 1024, maxMessageBytes: 16384,
     })
+    await peers.initialize()
     const page = await peers.read(caller, { sessionId: recipient.id }, signal)
     expect(Buffer.byteLength(JSON.stringify(page), 'utf8')).toBeLessThanOrEqual(1024)
     expect(page.messages[0]?.truncated).toBe(true)
@@ -320,10 +323,11 @@ describe('ordinary peer Session operations', () => {
     const feature = await ctx.plugin({
       name: 'peer-confirmation-feature',
       inject: ['sessionProjections', 'typert', 'agents', 'workspaceRegistry', 'sessionQuery', 'sessions'],
-      apply(owner: Context) {
+      async apply(owner: Context) {
         peers = new PeerSessions(owner, new ApiSessionAgentController(owner), {
           maxListItems: 50, maxReadMessages: 30, maxResultBytes: 32768, maxMessageBytes: 16384,
         })
+        await peers.initialize()
       },
     })
     if (peers === undefined) throw new Error('Peer service was not mounted')

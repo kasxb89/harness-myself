@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, responsiveHooks, themeHooks, contextMenuHook, bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { EmployeePage, type EmployeePageProps } from '../src/client/EmployeePage.tsx'
 import type { AgentPresetSettingsState } from '../src/client/settings-store.ts'
@@ -23,6 +23,7 @@ function page(partial: Partial<AgentPresetSettingsState> = {}, openCustomEmploye
   const customEmployeeAvailable = createSnapshotStore(openCustomEmployee !== undefined)
   const actions = { load: vi.fn(async () => {}), startEmployeeDraft: vi.fn() }
   const props: EmployeePageProps = {
+    ...allowAllAccess, ...responsiveHooks(), ...themeHooks(), useContextMenu: contextMenuHook(),
     ...actions,
     openCustomEmployee: openCustomEmployee ?? vi.fn(),
     usePanelInfo: unusedHook, useSessions: unusedHook, useSessionStatus: unusedHook, useSessionRetainInfo: unusedHook,

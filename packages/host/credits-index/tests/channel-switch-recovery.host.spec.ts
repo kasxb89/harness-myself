@@ -1,4 +1,6 @@
 /** Same-model recovery after a captured Go pre-billing configuration refusal. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { readFileSync } from 'node:fs'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString, type Branded } from '@deepseek-ai/dsh-brand'
@@ -9,10 +11,12 @@ import * as Retry from '@deepseek-ai/dsh-llm-retry'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai/src/adapter.ts'
 import { resolveProfiles, type PiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai/src/config.ts'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import Tools, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import Tools from '@deepseek-ai/dsh-tools'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import SessionController from '@deepseek-ai/dsh-api-session-controller'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -37,7 +41,7 @@ const capturedBody = record(refusal.body)
 const capturedHeaders = record(refusal.headers)
 
 interface Options {
-  readonly rejection?: 'missing-proof' | 'repeat' | 'timeout' | 'unconfirmed-success'
+  readonly rejection?: 'missing-proof' | 'repeat' | 'timeout' | 'timeout-once' | 'unconfirmed-success'
   readonly refresh?: 'unchanged' | 'removed' | 'wrong-scope' | 'small-window' | 'no-tools'
   readonly changeOwner?: boolean
   readonly reselect?: boolean
@@ -51,12 +55,14 @@ async function harness(options: Options = {}) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(LlmRuntime)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(Retry)
   await ctx.plugin(TokenMeter)
   registerProductTextModelPolicy(ctx, { revision: () => 1 })
@@ -98,7 +104,7 @@ async function harness(options: Options = {}) {
     beforeListModels: async () => {
       if (!conflicted) return [model]
       refreshes++
-      if (options.refreshFailure !== undefined) throw new LlmError('synthetic metadata failure', options.refreshFailure)
+      if (options.refreshFailure !== undefined) throw LlmError.fromFailure({ message: 'synthetic metadata failure', code: options.refreshFailure })
       refreshed = true
       profiles = resolveProfiles({ product: profile() })
       return options.refresh === 'removed' ? [] : [model]
@@ -106,9 +112,13 @@ async function harness(options: Options = {}) {
   ctx.llm.registerAdapter(['product'], adapter)
   ctx.tools.register(defineContentToolFixture({ name: 'echo', description: 'echo', parameters: {},
     async execute() { return [{ type: 'text', text: 'echo' }] } }))
-  let mounted: ReturnType<typeof createSessionTestRemote> | undefined
-  const mount = Object.assign((context: Context) => {
-    mounted = createSessionTestRemote(context, { defaultModelSelection: () => ({ provider: 'product', model }), cwd: '/tmp' })
+  let mounted: Awaited<ReturnType<typeof createSessionTestRemote>> | undefined
+  const mount = Object.assign(async (context: Context) => {
+    mounted = await createSessionTestRemote(context, {
+      defaultModelSelection: () => ({ provider: 'product', model }), cwd: '/tmp',
+      // Exercise receipt-only recovery independently of the ordinary text retry executor.
+      ...options.rejection === 'timeout' ? { managedTextRetry: { maxRetries: 0 } } : {},
+    })
   }, { inject: SessionController.inject.filter(key => ctx.get(key) !== undefined) })
   await ctx.plugin(mount)
   if (mounted === undefined) throw new Error('Expected Session Remote')
@@ -124,7 +134,7 @@ async function harness(options: Options = {}) {
     expect(request.method).toBe('POST')
     const body = record(await request.json())
     wire.push({ model: body.model, maxTokens: body.max_tokens, version: request.headers.get('X-Yunshu-Model-Config-Version') })
-    if (options.rejection === 'timeout') throw new DOMException('synthetic deadline', 'TimeoutError')
+    if (options.rejection === 'timeout' || options.rejection === 'timeout-once' && wire.length === 1) throw new DOMException('synthetic deadline', 'TimeoutError')
     if (options.localPreparation === undefined && options.rejection !== 'unconfirmed-success'
       && (wire.length === 1 || options.rejection === 'repeat')) {
       if (options.changeOwner) owner = 'synthetic-replacement-owner'
@@ -213,6 +223,17 @@ describe('same-model channel configuration recovery', () => {
     const f = await harness({ rejection })
     expect(f.wire).toHaveLength(1)
     expect(f.refreshes).toBe(0)
+  })
+
+  it('retries a transient text timeout on the original route without a configuration refresh', async () => {
+    const f = await harness({ rejection: 'timeout-once' })
+    expect(f.wire).toHaveLength(2)
+    expect(f.wire[1]).toEqual(f.wire[0])
+    expect(f.refreshes).toBe(0)
+    expect(f.supplierPosts).toBe(1)
+    const events = f.agent.session.snapshotEvents()
+    expect(events.filter(event => event.type === 'llm/retry')).toHaveLength(1)
+    expect(events.filter(event => event.type === 'user/message' && event.data.source.kind === 'user')).toHaveLength(1)
   })
 
   it('bounds recovery even when the refreshed directory still advertises the refused version', async () => {

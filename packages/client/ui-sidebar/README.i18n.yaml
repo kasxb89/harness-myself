@@ -9,32 +9,35 @@
   en: e357f49fb1d1710e
   zh: 2e61922b104f77eb
 /deepseek-ai-dsh-client-ui-sidebar/summary:
-  en: 4a20bb345fd069af
-  zh: 707886c54994fc8d
+  en: 6f5363c768f069dc
+  zh: 039f25bb1fbce8c7
 /deepseek-ai-dsh-client-ui-sidebar/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
 /deepseek-ai-dsh-client-ui-sidebar/use-this-package:
-  en: a970f0547496634f
-  zh: 36ef9a85b26e19f1
+  en: bbd3b8e6b9d87124
+  zh: 9d387d1925599c13
 /deepseek-ai-dsh-client-ui-sidebar/use-this-package/brand-and-new-session:
-  en: cfa03f5897d390f6
-  zh: a518a156daf89e57
+  en: db879b0ef214b081
+  zh: 6db62d9ecc32e1e8
 /deepseek-ai-dsh-client-ui-sidebar/use-this-package/global-panel-entries:
-  en: 2cbabe68c649e1b5
-  zh: 1fc0efcdadf97d69
+  en: 41360e649aa82651
+  zh: 59883cdfa11c9c7f
 /deepseek-ai-dsh-client-ui-sidebar/use-this-package/collapse-behavior:
-  en: baefb2068e885185
-  zh: 78672aeafffb042b
+  en: 71d623887293d265
+  zh: 9360e43503d2124e
 /deepseek-ai-dsh-client-ui-sidebar/use-this-package/macos-desktop:
-  en: 28e3639ed58492e0
-  zh: 4896acd767287c8a
+  en: e5b230428987c54a
+  zh: a0afb268db94924b
 /deepseek-ai-dsh-client-ui-sidebar/use-this-package/scrollbars:
-  en: d053b1ed0f4fd293
-  zh: ff25a56541f57530
+  en: dd59917acefeab78
+  zh: 28d70c963795c0a0
+/deepseek-ai-dsh-client-ui-sidebar/use-this-package/click-analytics:
+  en: 3e84ffdf6c7c1731
+  zh: 3f7b19cac6d6674f
 /deepseek-ai-dsh-client-ui-sidebar/understand-the-implementation:
-  en: 676cd4c309b4110d
-  zh: 25d1bd0b2c7db645
+  en: 5c0f6734b4d367e4
+  zh: 7557bdd1dcbe7962
 /deepseek-ai-dsh-client-ui-sidebar/understand-the-implementation/slot-discipline:
   en: 6eefc5c45abe8a8f
   zh: 20b651e48a0ea903
@@ -48,8 +51,8 @@
   en: ca75c51c89c2c9b0
   zh: de54f3467ef3b9be
 /deepseek-ai-dsh-client-ui-sidebar/known-limitations-and-deferred-work:
-  en: 262db5b10dfb7d98
-  zh: c1b5cf6aa58b054e
+  en: f3f0f7330d5430ec
+  zh: e977286d936a612a
 /deepseek-ai-dsh-client-ui-sidebar/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: 3bb0c20c93f16f98

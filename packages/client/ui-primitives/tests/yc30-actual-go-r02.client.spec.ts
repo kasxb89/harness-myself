@@ -2,9 +2,9 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { expect, it, onTestFinished } from 'vitest'
-import { mediaV2FormIssues } from '../src/media-v2-form.ts'
-import { isMediaV2Value, mediaV2Data, mediaV2Object, parseMediaV2Catalog, readMediaV2SpecificationPricing } from '../src/media-v2-types.ts'
-import type { MediaV2Value } from '../src/media-v2-types.ts'
+import { mediaV2FormIssues } from '../src/client/media-v2-form.ts'
+import { isMediaV2Value, mediaV2Data, mediaV2Object, parseMediaV2Catalog, readMediaV2SpecificationPricing } from '../src/client/media-v2-types.ts'
+import type { MediaV2Value } from '../src/client/media-v2-types.ts'
 
 interface Observation {
   snapshot: string

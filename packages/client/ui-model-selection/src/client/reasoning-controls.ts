@@ -1,5 +1,5 @@
 /** Schema-aware reasoning controls shared by both model entries and their Session directory. */
-import type { ModelCatalogModel, ModelReasoning } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ModelCatalogModel, ModelReasoning } from '@deepseek-ai/dsh-api-settings-controller/types'
 
 /**
  * Distinguish an adjustable strength from reasoning that merely stays enabled.

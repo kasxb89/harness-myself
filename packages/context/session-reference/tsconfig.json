@@ -9,6 +9,12 @@
   ],
   "references": [
     {
+      "path": "../../util/crypto"
+    },
+    {
+      "path": "../../util/text-search"
+    },
+    {
       "path": "../../../vendor/cosmokit"
     },
     {
@@ -30,6 +36,9 @@
       "path": "../../core/session"
     },
     {
+      "path": "../../core/session-store"
+    },
+    {
       "path": "../../core/agent"
     },
     {
@@ -43,9 +52,6 @@
     },
     {
       "path": "../../session/session-projection"
-    },
-    {
-      "path": "../../session/session-projection-cache"
     },
     {
       "path": "../../session/session-title"

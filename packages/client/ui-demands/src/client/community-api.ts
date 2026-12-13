@@ -1,5 +1,5 @@
 /** One-attempt same-origin community transport; account guards are not bearer credentials. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { communityId, communityInteger, communityJson, communityObject, communityText } from './community-wire.ts'
 
 /** Captured product account and login epoch. */

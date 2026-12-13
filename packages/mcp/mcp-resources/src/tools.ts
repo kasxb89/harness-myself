@@ -34,12 +34,14 @@ const output = {
  * @returns the effect disposer that removes the tools synchronously.
  */
 export function registerResourceTools(ctx: Context, request: RequestResource): () => void {
+  // All three tools are read-only and parallel-safe; `McpResourceProvider.request` settles concurrent requests independently.
   const dispose = ctx.effect(function* () {
     yield ctx.tools.register(defineTool({
       name: 'list_mcp_resources',
       description: 'List resources available from an MCP server.',
       parameters: listParameters,
       output,
+      isConcurrencySafe: () => true,
       execute: (args, exec) => request(args.server, {
         method: 'resources/list', ...args.cursor === undefined ? {} : { cursor: args.cursor },
       }, exec),
@@ -49,6 +51,7 @@ export function registerResourceTools(ctx: Context, request: RequestResource): (
       description: 'List parameterized resource URI templates from an MCP server.',
       parameters: listParameters,
       output,
+      isConcurrencySafe: () => true,
       execute: (args, exec) => request(args.server, {
         method: 'resources/templates/list', ...args.cursor === undefined ? {} : { cursor: args.cursor },
       }, exec),
@@ -58,6 +61,7 @@ export function registerResourceTools(ctx: Context, request: RequestResource): (
       description: 'Read an MCP resource by URI from the named server. Use a listed URI or an expanded resource template.',
       parameters: uriParameters,
       output,
+      isConcurrencySafe: () => true,
       execute: (args, exec) => request(args.server, { method: 'resources/read', uri: args.uri }, exec),
     }))
     yield ctx.tools.register(defineTool({

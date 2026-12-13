@@ -11,7 +11,7 @@ const stateSchema = z.object({
   inherited: z.number().int().nonnegative(), turn: z.number().int().nonnegative(), open: z.boolean(),
   human: humanSchema.optional(), roots: z.record(z.string(), rootSchema), receipts: z.record(z.string(), z.string()),
 })
-type PeerSessionState = z.infer<typeof stateSchema>
+export type PeerSessionState = z.infer<typeof stateSchema>
 
 /**
  * Hash complete accepted message content for exact-replay comparisons.
@@ -24,7 +24,7 @@ export function peerMessageDigest(content: readonly ContentBlock[]): string {
 
 /** Host-only authority and acceptance state; no new durable Session vocabulary. */
 export const peerSessionProjection = {
-  key: 'peerSessionRelay', stateVersion: 1, stateSchema,
+  key: 'peerSessionRelay', stateVersion: 2, stateSchema,
   init: (_header, inherited) => ({ inherited, turn: 0, open: false, roots: {}, receipts: {} }),
   apply(state, event) {
     if (event.seq < state.inherited) return state
@@ -32,6 +32,7 @@ export const peerSessionProjection = {
     if (event.type === 'turn/end') return { ...state, open: false, human: undefined }
     if (event.type === 'user/message') {
       const source = event.data.source
+      if (source.kind === 'user' && 'principal' in source && source.principal !== undefined) return { ...state, human: undefined, roots: {} }
       if (source.kind === 'user') return { ...state, human: { id: event.data.id, seq: event.seq } }
       if (source.kind === 'agent-message') return { ...state, human: undefined,
         receipts: { ...state.receipts, [event.data.id]: peerMessageDigest(event.data.content) } }
@@ -52,10 +53,3 @@ export const peerSessionProjection = {
     return state
   },
 } satisfies ProjectionDefinition<'peerSessionRelay', PeerSessionState>
-
-declare module '@deepseek-ai/dsh-session-projection/types' {
-  interface SessionProjectionStateMap {
-    /** Host-only live human authority and durable inbox acceptance fingerprints. */
-    peerSessionRelay: PeerSessionState
-  }
-}

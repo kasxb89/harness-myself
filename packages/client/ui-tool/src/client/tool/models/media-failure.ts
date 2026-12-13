@@ -1,5 +1,5 @@
 /** Display-only classification for fixed media workflow failures. */
-import { productFailureKind, type ProductFailureKind } from '@deepseek-ai/dsh-client-ui-primitives'
+import { productFailureKind, type ProductFailureKind } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ToolCallBlock } from '@deepseek-ai/dsh-client-ui-chat/client'
 
 const MEDIA_TOOLS = new Set([

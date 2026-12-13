@@ -1,3 +1,8 @@
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
@@ -10,7 +15,7 @@ import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import Tools from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import { JobId } from '@deepseek-ai/dsh-jobs'
@@ -20,7 +25,7 @@ import { mediaV2Object } from '../src/media-v2-protocol.ts'
 import { registerMediaV2Tools } from '../src/media-v2-tools.ts'
 import { CreativeError, CreativeStore } from '../src/creative-store.ts'
 import { registerVideoGenerationIntent } from '../src/video-generation-intent.ts'
-import { mediaRequestSelectionProjection } from '../src/media-request-selection.ts'
+import { registerMediaSelectionProjection } from '../src/media-request-selection.ts'
 import type { MediaRequestSelection } from '../src/media-preferences-types.ts'
 import { nativeVideoWorkTools } from '../src/native-video-work-tools.ts'
 import { VideoWorkStore } from '../src/video-work-store.ts'
@@ -60,14 +65,16 @@ it.each(['legacy', 'native-batch', 'missing-task-batch'] as const)('runs the rea
   const ctx = new Context()
   cleanups.push(async () => { await rm(directory, { recursive: true, force: true }) })
   cleanups.push(async () => { await ctx.fiber.dispose() })
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
-  await ctx.plugin(SessionProjections)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(LocalJobRegistry)
   await ctx.plugin(ToolJobs)
-  const session = Session.create(SessionId('native-media-owner'))
-  const agent: Agent = { id: session.id, ctx, session, options: {}, status: 'running',
+  const session = mediaSession(SessionId('native-media-owner'))
+  const agent: Agent = { id: session.id, ctx, session, options: {}, model: unsupportedModel(), status: 'running',
     inbox: { nextTurn: [], nextStep: [], clear: vi.fn(), append: vi.fn(), prepend: vi.fn(),
       replace: () => false, remove: () => false, splice: () => [] },
     send: vi.fn(), steer: vi.fn(), followup: vi.fn(), inject: vi.fn(), cancel: vi.fn(), whenIdle: async () => {},
@@ -128,8 +135,8 @@ it.each(['legacy', 'native-batch', 'missing-task-batch'] as const)('runs the rea
     output: async () => ({ write: async (filename, bytes) => {
       const path = join(directory, filename); await writeFile(path, bytes); return { path }
     }, publish: async () => { throw new Error('Unused') } }) })
-  await ctx.plugin((scope: Context) => {
-    registerVideoGenerationIntent(scope)
+  await ctx.plugin(async (scope: Context) => {
+    await registerVideoGenerationIntent(scope)
     scope.inject(['tools', 'jobs'], (owner) => {
       registerMediaV2Tools(owner, { client, pollIntervalMs: 1, taskTimeoutMs: 2000, capture: async () => account,
         readAsset: async (_path, _exec, maximum) => {
@@ -145,7 +152,7 @@ it.each(['legacy', 'native-batch', 'missing-task-batch'] as const)('runs the rea
   const call = async (name: string, args: Record<string, unknown>, turn = 1) => {
     const callId = ToolCallId(`media-runtime-${String(++calls)}`)
     session.append('tool/call', { turn, step: 1, callId, name, arguments: JSON.stringify(args) })
-    const result = await ctx.tools.execute({ name, arguments: args, callId, agent, signal: new AbortController().signal })
+    const result = await executeToolFixture(ctx, { name, arguments: args, callId, agent, signal: new AbortController().signal })
     return result.content.filter(part => part.type === 'text').map(part => part.text).join('')
   }
   const summary = mediaV2Object(JSON.parse(await call('list_media_models_v2', {})))
@@ -200,12 +207,16 @@ async function planToolFixture(nativeWorks = false) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'media-v2-plan-tools-'))), ctx = new Context()
   cleanups.push(async () => { await rm(directory, { recursive: true, force: true }) })
   cleanups.push(async () => { await ctx.fiber.dispose() })
-  await ctx.plugin(SystemPrompt); await ctx.plugin(Tools); await ctx.plugin(SessionProjections)
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjections)
+  await ctx.plugin(SystemPrompt)
+  await ctx.plugin(Tools)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry); await ctx.plugin(LocalJobRegistry); await ctx.plugin(ToolJobs)
   const makeAgent = async (name: string) => {
-    const id = SessionId(name), session = Session.create(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0,
+    const id = SessionId(name), session = mediaSession(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0,
       isSeeded: false, cwd: directory })
-    const agent: Agent = { id, ctx, session, options: {}, status: 'running',
+    const agent: Agent = { id, ctx, session, options: {}, model: unsupportedModel(), status: 'running',
       inbox: { nextTurn: [], nextStep: [], clear: vi.fn(), append: vi.fn(), prepend: vi.fn(),
         replace: () => false, remove: () => false, splice: () => [] },
       send: vi.fn(), steer: vi.fn(), followup: vi.fn(), inject: vi.fn(), cancel: vi.fn(), whenIdle: async () => {},
@@ -296,8 +307,8 @@ async function planToolFixture(nativeWorks = false) {
     },
     publish: async () => { throw new Error('Unused') } }) })
   const capture = vi.fn(async () => ({ ...account, owner: currentOwner }))
-  await ctx.plugin((scope: Context) => {
-    registerVideoGenerationIntent(scope)
+  await ctx.plugin(async (scope: Context) => {
+    await registerVideoGenerationIntent(scope)
     scope.inject(['tools', 'jobs'], (owner) => { registerMediaV2Tools(owner, { client, pollIntervalMs: 1, taskTimeoutMs: 2000,
       ...nativeWorks ? nativeVideoWorkTools(() => ({ client, store: works, creative, current })) : {},
       capture, readAsset: async () => { throw new Error('No upload permitted') },
@@ -313,7 +324,7 @@ async function planToolFixture(nativeWorks = false) {
   const call = async (name: string, args: Record<string, unknown>, caller = agent) => {
     const callId = ToolCallId('plan-call-' + String(++callCount))
     caller.session.append('tool/call', { turn, step: 1, callId, name, arguments: JSON.stringify(args) })
-    const response = await ctx.tools.execute({ name, arguments: args, callId, agent: caller, signal: new AbortController().signal })
+    const response = await executeToolFixture(ctx, { name, arguments: args, callId, agent: caller, signal: new AbortController().signal })
     return mediaV2Object(JSON.parse(response.content.filter(part => part.type === 'text').map(part => part.text).join('')))
   }
   const input = { model: 'model-original', model_version: 'v1', intent: 'text', parameters: { prompt: 'Original exact plan work' }, assets: {} }
@@ -326,7 +337,7 @@ async function planToolFixture(nativeWorks = false) {
       return allowedPlan
     },
     denyPlan: () => { allowPlan = false }, changeAccount: () => { currentOwner = 'changed-account' },
-    workspaceAgent: (): Agent => ({ ...agent, session: Session.create(agent.id, agent.session.snapshotEvents(),
+    workspaceAgent: (): Agent => ({ ...agent, session: mediaSession(agent.id, agent.session.snapshotEvents(),
       { ...agent.session.header, cwd: join(directory, 'another-workspace') }) }),
     loseNextSubmit: () => { loseSubmit = true },
     nextHuman: () => {
@@ -699,7 +710,7 @@ it('validates the bound asset before one background submit and retains all saved
 it.each(['selected', 'unavailable'] as const)('returns only safe %s personal media choices from the exact real-human session projection', async (state) => {
   const f = await planToolFixture()
   await f.ctx.plugin((scope: Context) => {
-    scope.inject(['sessionProjections'], (owner) => { owner.effect(() => owner.sessionProjections.register(mediaRequestSelectionProjection)) })
+    scope.inject(['sessionProjections'], async (owner) => { await registerMediaSelectionProjection(owner) })
   })
   const legacy = await f.call('list_media_models_v2', {})
   expect(legacy.chat_preferences).toBeUndefined()

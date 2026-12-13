@@ -12,7 +12,7 @@
 import { useRef } from 'react'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
-import { useAnchoredPosition } from '../src/useAnchoredPosition.ts'
+import { useAnchoredPosition } from '../src/client/useAnchoredPosition.ts'
 
 afterEach(() => {
   cleanup()

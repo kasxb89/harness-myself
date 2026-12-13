@@ -4,7 +4,7 @@ import { open } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { OfficeExtension, OfficeSourceKey, OfficeToPdfRequest } from '@deepseek-ai/dsh-office-to-pdf'
+import type { OfficeExtension, OfficeSourceKey, OfficeKitRequest } from '@deepseek-ai/dsh-office-kit'
 import { ArtifactError, type authorizedFile } from './storage.ts'
 
 type PreviewFile = Awaited<ReturnType<typeof authorizedFile>>
@@ -102,10 +102,10 @@ export async function serveOfficePreview(
 ): Promise<void> {
   const source = await authorize(signal)
   const extension = officeExtension(source.path)
-  const converter = ctx.get('officeToPdf')
+  const converter = ctx.get('officeKit')
   if (converter === undefined) throw new ArtifactError('preview-unavailable', 503, 'The document converter is unavailable')
   try {
-    const input: OfficeToPdfRequest = { extension, priority: 'foreground', source: {
+    const input: OfficeKitRequest = { extension, priority: 'foreground', source: {
       key: JSON.stringify(['artifacts', scope, source.path]) as OfficeSourceKey,
       version: version(source), bytes: Number(source.info.size),
       read: (upstream, maxBytes) => readSource(source, authorize, upstream, maxBytes),

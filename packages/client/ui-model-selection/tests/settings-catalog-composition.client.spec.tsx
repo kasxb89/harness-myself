@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 /** The real Loader and Models page render the shared model service, without a selected chat. */
 import { act, fireEvent, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, vi } from 'vitest'
 import { createClientTest, webApp } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
-import type { ModelCatalog, SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
+import type { SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
 import { en as settingsCopy } from '@deepseek-ai/dsh-client-ui-settings-models/src/client/locales.ts'
 import { en } from '../src/client/locales.ts'
 import { PRODUCT_TEXT_MODEL_IDS } from './fixtures/product-text-model-ids-20261109.ts'
@@ -12,7 +13,17 @@ const SELF = '@deepseek-ai/dsh-client-ui-model-selection'
 const MODELS = '@deepseek-ai/dsh-client-ui-settings-models'
 const SETTINGS = '@deepseek-ai/dsh-client-ui-settings-general'
 const it = createClientTest({ roster: webApp.closure([SELF, MODELS, SETTINGS]) }, { mount: true })
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+// jsdom does not implement the focus scroll used by the real settings navigation.
+const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+beforeEach(() => {
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+})
+afterEach(() => {
+  if (originalScroll !== undefined) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll)
+  else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 function catalog(ids: readonly string[]): ModelCatalog {
   return {
@@ -64,7 +75,7 @@ describe('Settings catalog real Loader composition', () => {
     remote.settings.describe.mockImplementation(() => Promise.resolve({
       ok: true, value: { writable: true, hasDocument: false, namespaces: [namespace] },
     }))
-    remote.session.modelCatalog.mockImplementation(() => Promise.resolve({ ok: true, value: current }))
+    remote.models.catalog.mockImplementation(() => Promise.resolve({ ok: true, value: current }))
     const client = await start()
     await act(async () => { client.ctx.emit('ui-settings/open-section', 'models') })
     await client.flush()
@@ -158,7 +169,7 @@ describe('Settings catalog real Loader composition', () => {
       }],
     } })
     const current = catalog(PRODUCT_TEXT_MODEL_IDS)
-    remote.session.modelCatalog.mockResolvedValue({ ok: true, value: current })
+    remote.models.catalog.mockResolvedValue({ ok: true, value: current })
     const client = await start()
     await act(async () => { client.ctx.emit('ui-settings/open-section', 'models') })
     await client.flush()
@@ -188,16 +199,17 @@ describe('Settings catalog real Loader composition', () => {
       fireEvent.click(screen.getByRole('button', { name: settingsCopy.addModel }))
     })
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: `${settingsCopy.modelAdvanced} 1` }))
+      const toggle = screen.getByRole('button', { name: `${settingsCopy.modelAdvanced} 1` })
+      if (toggle.getAttribute('aria-expanded') === 'false') fireEvent.click(toggle)
     })
     await act(async () => {
       for (const [label, value] of Object.entries(fields)) {
-        fireEvent.change(screen.getByLabelText(label), { target: { value } })
+        fireEvent.change(screen.getByRole('textbox', { name: label }), { target: { value } })
       }
     })
     const expectDraft = (): void => {
       for (const [label, value] of Object.entries(fields)) {
-        expect(screen.getByLabelText<HTMLInputElement>(label).value).toBe(value)
+        expect(screen.getByRole<HTMLInputElement>('textbox', { name: label }).value).toBe(value)
       }
       expect(screen.getByRole<HTMLSelectElement>('combobox', { name: settingsCopy.customApi }).value).toBe('anthropic-messages')
     }
@@ -212,7 +224,7 @@ describe('Settings catalog real Loader composition', () => {
     let pendingRefresh: Promise<ModelCatalog> | undefined
     const refreshed = Promise.withResolvers<{ ok: true; value: ModelCatalog }>()
     try {
-      remote.session.modelCatalog.mockReturnValueOnce(refreshed.promise)
+      remote.models.catalog.mockReturnValueOnce(refreshed.promise)
       await act(async () => {
         fireEvent.click(card.getByRole('button', { name: en['catalog.refresh'] }))
         pendingRefresh = client.ctx.modelDirectories.catalog.load()
@@ -233,7 +245,7 @@ describe('Settings catalog real Loader composition', () => {
       })
     }
 
-    remote.session.modelCatalog.mockRejectedValueOnce(new Error('catalog refresh unavailable'))
+    remote.models.catalog.mockRejectedValueOnce(new Error('catalog refresh unavailable'))
     await act(async () => { fireEvent.click(card.getByRole('button', { name: en['catalog.refresh'] })) })
     await client.flush()
     expect(card.getByRole('alert').textContent).toBe(en['option.loadError'])
@@ -251,19 +263,19 @@ describe('Settings catalog real Loader composition', () => {
     vi.stubGlobal('__DSH_MODELS_ONBOARDING__', { credentialOnboarding: false })
     remote.llm.listProviders.mockResolvedValue({ ok: true, value: [] })
     remote.llm.listConfigurableProviders.mockResolvedValue({ ok: true, value: [] })
-    remote.session.modelCatalog.mockResolvedValue({ ok: true, value: catalog(['initial-model']) })
+    remote.models.catalog.mockResolvedValue({ ok: true, value: catalog(['initial-model']) })
     const client = await start()
     await act(async () => { client.ctx.emit('ui-settings/open-section', 'models') })
     await client.flush()
     const card = within(screen.getByRole('region', { name: en['catalog.title'] }))
     expect(card.getByText('initial-model')).toBeTruthy()
     expect(card.getByText('Models: 1')).toBeTruthy()
-    const before = remote.session.modelCatalog.mock.calls.length
+    const before = remote.models.catalog.mock.calls.length
     let pending: Promise<ModelCatalog> | undefined
     const nextCatalog = catalog(Array.from({ length: 35 }, (_, index) => `fresh-${index + 1}`))
     const fresh = Promise.withResolvers<{ ok: true; value: ModelCatalog }>()
     try {
-      remote.session.modelCatalog.mockReturnValueOnce(fresh.promise)
+      remote.models.catalog.mockReturnValueOnce(fresh.promise)
       await act(async () => {
         fireEvent.click(card.getByRole('button', { name: en['catalog.refresh'] }))
         // An additional consumer joins the same request rather than fetching its own directory.
@@ -271,7 +283,7 @@ describe('Settings catalog real Loader composition', () => {
       })
       expect(card.queryByText('initial-model')).toBeNull()
       expect(card.getByRole('status', { name: en['status.loading'] })).toBeTruthy()
-      expect(remote.session.modelCatalog.mock.calls.length).toBe(before + 1)
+      expect(remote.models.catalog.mock.calls.length).toBe(before + 1)
       await act(async () => {
         fresh.resolve({ ok: true, value: nextCatalog })
         await pending
@@ -284,12 +296,12 @@ describe('Settings catalog real Loader composition', () => {
     }
     expect(card.getAllByRole('listitem')).toHaveLength(35)
     expect(card.getByText('fresh-35')).toBeTruthy()
-    remote.session.modelCatalog.mockRejectedValueOnce(new Error('private failure'))
+    remote.models.catalog.mockRejectedValueOnce(new Error('private failure'))
     await act(async () => { fireEvent.click(card.getByRole('button', { name: en['catalog.refresh'] })) })
     await client.flush()
     expect(card.getByRole('alert').textContent).toBe(en['option.loadError'])
     expect(card.queryByText('fresh-35')).toBeNull()
-    remote.session.modelCatalog.mockResolvedValue({ ok: true, value: catalog(['account-replacement']) })
+    remote.models.catalog.mockResolvedValue({ ok: true, value: catalog(['account-replacement']) })
     await act(async () => {
       mock.streams.push('$events', { type: 'emit', event: 'api-session/model-catalog-changed', args: [] })
       await mock.streams.drained('$events')
@@ -297,7 +309,7 @@ describe('Settings catalog real Loader composition', () => {
     await client.flush()
     expect(card.getByText('account-replacement')).toBeTruthy()
     expect(card.queryByText('fresh-35')).toBeNull()
-    remote.session.modelCatalog.mockResolvedValue({ ok: true, value: catalog([]) })
+    remote.models.catalog.mockResolvedValue({ ok: true, value: catalog([]) })
     await act(async () => {
       mock.streams.push('$events', { type: 'emit', event: 'credentials/record-updated', args: [] })
       await mock.streams.drained('$events')

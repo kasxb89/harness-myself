@@ -1,8 +1,8 @@
 /** Account-owned community navigation; all mutations stay in the injected model. */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Button, Modal, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Button, Modal, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { CommunityFace, CommunityState } from './community-types.ts'
-import type { CommunityBoardView } from './community-view.ts'
+import type { CommunityBoardView, CommunityPublishDraft } from './community-view.ts'
 import type { DemandPageState } from './types.ts'
 import { DemandEmpty, type DemandTranslate } from './DemandUI.tsx'
 import { CommunityDemandBoard } from './CommunityDemandBoard.tsx'
@@ -62,18 +62,20 @@ export function CommunityWorkspace(props: {
   useEffect(() => {
     if (chatId !== null && lastSeq > 0) commands.markRead(chatId, lastSeq)
   }, [chatId, lastSeq, commands.markRead])
-  const changeView = (next: CommunityBoardView) => {
+  const changeView = useCallback((next: CommunityBoardView) => {
     setView(next); setSearch('')
     if (next === 'public') commands.setListingFilter('')
     else commands.loadOrders(next === 'mine' ? 'published' : 'accepted')
-  }
-  const refresh = () => { commands.refresh(); if (view === 'mine') props.refreshLegacy() }
-  const retryUpload = (id: string) => {
+  }, [commands.setListingFilter, commands.loadOrders])
+  const refresh = useCallback(() => {
+    commands.refresh(); if (view === 'mine') props.refreshLegacy()
+  }, [commands.refresh, view, props.refreshLegacy])
+  const retryUpload = useCallback((id: string) => {
     const upload = state.uploads.find(item => item.operationId === id)
     if (upload?.status === 'reselect') { setReselectId(id); reselect.current?.click() }
     else commands.retryUpload(id)
-  }
-  const open = (key: string) => {
+  }, [state.uploads, commands.retryUpload])
+  const open = useCallback((key: string) => {
     const target = communityBoardTarget(key)
     if (target === null) return
     if (target.kind === 'legacy-order') props.onLegacyOrder(target.id)
@@ -86,8 +88,72 @@ export function CommunityWorkspace(props: {
       }
     }
     else { setPublicationKey(target.id); setPublicationOpen(true); commands.openPublication(target.id) }
-  }
+  }, [
+    props.onLegacyOrder, props.onLegacyDraft, commands.openOrder, commands.openListing,
+    commands.openPublication, commands.retryOperation, state.pending,
+  ])
   const loadingDetail = listingId !== null && (detail === null || state.selectedListingStatus !== 'ready')
+  const searchBoard = useCallback((value: string) => {
+    setSearch(value); if (view === 'public') commands.setListingFilter(value)
+  }, [view, commands.setListingFilter])
+  const startPublication = useCallback(() => {
+    setPublicationKey(null); setPublicationOpen(true); commands.startPublication()
+  }, [commands.startPublication])
+  const loadMore = useCallback(() => {
+    if (view === 'public') commands.loadMoreListings()
+    else { commands.loadOrders(view === 'mine' ? 'published' : 'accepted', true); if (view === 'mine') props.loadMoreLegacy() }
+  }, [view, commands.loadMoreListings, commands.loadOrders, props.loadMoreLegacy])
+  const closeChat = useCallback(() => { setChatId(null) }, [])
+  const refreshChat = useCallback(() => { if (chatId !== null) commands.openOrder(chatId) }, [chatId, commands.openOrder])
+  const changeMessage = useCallback((text: string) => {
+    if (chatId !== null) commands.updateMessageDraft(chatId, text)
+  }, [chatId, commands.updateMessageDraft])
+  const sendMessage = useCallback(() => { if (chatId !== null) commands.sendMessage(chatId) }, [chatId, commands.sendMessage])
+  const addChatFiles = useCallback((files: readonly File[]) => {
+    if (chatId !== null) commands.addAttachments({ kind: 'order', orderId: chatId }, 'conversation', files)
+  }, [chatId, commands.addAttachments])
+  const retryMessage = useCallback((key: string) => {
+    const operationId = chat?.messageOperations[key]
+    if (operationId !== undefined) commands.retryOperation(operationId)
+  }, [chat?.messageOperations, commands.retryOperation])
+  const loadMoreMessages = useCallback(() => {
+    if (chatId !== null) commands.loadMoreMessages(chatId)
+  }, [chatId, commands.loadMoreMessages])
+  const closeListing = useCallback(() => { setListingId(null) }, [])
+  const refreshListing = useCallback(() => {
+    if (listingId !== null) commands.openListing(listingId)
+  }, [listingId, commands.openListing])
+  const claimListing = useCallback(() => {
+    if (listingId !== null) commands.acceptListing(listingId)
+  }, [listingId, commands.acceptListing])
+  const checkListing = useCallback(() => {
+    if (detail?.operationId != null) commands.retryOperation(detail.operationId)
+  }, [detail?.operationId, commands.retryOperation])
+  const openConversation = useCallback(() => {
+    if (listingId === null) return
+    setChatId(listingId); commands.openOrder(listingId); setListingId(null)
+  }, [listingId, commands.openOrder])
+  const closePublication = useCallback(() => { setPublicationOpen(false) }, [])
+  const changePublication = useCallback((patch: Partial<CommunityPublishDraft>) => {
+    if (draft === undefined) return
+    commands.updatePublication(draft.scopeKey, {
+      ...patch.title === undefined ? {} : { title: patch.title }, ...patch.brief === undefined ? {} : { publicSummary: patch.brief },
+      ...patch.publicBudget === undefined ? {} : { publicBudget: patch.publicBudget },
+      ...patch.expectedDeliveryDate === undefined ? {} : { expectedDeliveryDate: patch.expectedDeliveryDate },
+      ...patch.serviceId === undefined ? {} : { serviceProfileId: patch.serviceId },
+      ...patch.allowPublic === undefined ? {} : { publishToCommunity: patch.allowPublic },
+    })
+  }, [draft?.scopeKey, commands.updatePublication])
+  const addPublicationFiles = useCallback((files: readonly File[]) => {
+    if (draft !== undefined) commands.addAttachments({ kind: 'publication', scopeKey: draft.scopeKey }, 'listing', files)
+  }, [draft?.scopeKey, commands.addAttachments])
+  const submitPublication = useCallback(() => {
+    if (draft !== undefined) commands.publish(draft.scopeKey)
+  }, [draft?.scopeKey, commands.publish])
+  const checkPublication = useCallback(() => {
+    if (publication?.operationId != null) commands.retryOperation(publication.operationId)
+  }, [publication?.operationId, commands.retryOperation])
+  const openOfficial = useCallback(() => { setPublicationOpen(false); props.onOfficial() }, [props.onOfficial])
   return <div className={css.workspace} data-community-chat={chatId !== null}>
     <input ref={reselect} type="file" hidden aria-label={t('selectAttachmentFiles')}
       onChange={(event) => {
@@ -97,54 +163,40 @@ export function CommunityWorkspace(props: {
       }} />
     {chatId === null ? <CommunityDemandBoard {...board} view={view} search={search} t={t}
       canCreate={state.availability === 'ready' && state.config?.enabled === true && moderatedSquare}
-      onViewChange={changeView} onSearch={(value) => { setSearch(value); if (view === 'public') commands.setListingFilter(value) }}
-      onCreate={() => { setPublicationKey(null); setPublicationOpen(true); commands.startPublication() }}
-      onOpen={open} onRetry={refresh} onLoadMore={() => {
-        if (view === 'public') commands.loadMoreListings()
-        else { commands.loadOrders(view === 'mine' ? 'published' : 'accepted', true); if (view === 'mine') props.loadMoreLegacy() }
-      }} /> : chat === null ? <div className={css.orderLoading}>
-      <Button size="sm" onClick={() => { setChatId(null) }}>{t('communityBackToBoard')}</Button>
+      onViewChange={changeView} onSearch={searchBoard}
+      onCreate={startPublication}
+      onOpen={open} onRetry={refresh} onLoadMore={loadMore} /> : chat === null ? <div className={css.orderLoading}>
+      <Button size="sm" onClick={closeChat}>{t('communityBackToBoard')}</Button>
       {state.selectedOrderStatus === 'error' ? <DemandEmpty title={t('errorTitle')}
         detail={communityIssueText(state.selectedOrderError, t) ?? t('messagesFailed')}
-        actionLabel={t('retry')} onAction={() => { commands.openOrder(chatId) }} />
+        actionLabel={t('retry')} onAction={refreshChat} />
         : <span role="status" aria-label={t('loading')}><StateDot state="ongoing" size={24} /></span>}
     </div>
-      : <CommunityDemandChat {...chat} t={t} onBack={() => { setChatId(null) }}
-        onChange={(text) => { commands.updateMessageDraft(chatId, text) }} onSend={() => { commands.sendMessage(chatId) }}
-        onAddAttachments={(files) => { commands.addAttachments({ kind: 'order', orderId: chatId }, 'conversation', files) }}
+      : <CommunityDemandChat {...chat} t={t} onBack={closeChat}
+        onChange={changeMessage} onSend={sendMessage}
+        onAddAttachments={addChatFiles}
         onRemoveAttachment={commands.removeUpload} onRetryAttachment={retryUpload}
-        onDownloadAttachment={commands.downloadAttachment} onRetryMessage={(key) => {
-          const operationId = chat.messageOperations[key]
-          if (operationId !== undefined) commands.retryOperation(operationId)
-        }} onCheckMessage={(key) => {
-          const operationId = chat.messageOperations[key]
-          if (operationId !== undefined) commands.retryOperation(operationId)
-        }} onLoadMoreMessages={() => { commands.loadMoreMessages(chatId) }}
-        onRefresh={() => { commands.openOrder(chatId) }} />}
-    {!loadingDetail ? null : <Modal open onClose={() => { setListingId(null) }} title={t('communityPublicDetails')}
+        onDownloadAttachment={commands.downloadAttachment} onRetryMessage={retryMessage} onCheckMessage={retryMessage}
+        onLoadMoreMessages={loadMoreMessages}
+        onRefresh={refreshChat} />}
+    {!loadingDetail ? null : <Modal open onClose={closeListing} title={t('communityPublicDetails')}
       closeLabel={t('close')}>
       <DemandEmpty title={t(state.selectedListingStatus === 'error' ? 'errorTitle' : 'loading')}
         detail={communityIssueText(state.selectedListingError, t) ?? t('loading')}
         actionLabel={state.selectedListingStatus === 'error' ? t('retry') : undefined}
-        onAction={state.selectedListingStatus === 'error' ? () => { commands.openListing(listingId) } : undefined} />
+        onAction={state.selectedListingStatus === 'error' ? refreshListing : undefined} />
     </Modal>}
     {listingId === null || detail === null || loadingDetail ? null : <CommunityDemandDetails {...detail} open t={t}
-      onClose={() => { setListingId(null) }} onClaim={() => { commands.acceptListing(listingId) }}
-      onCheck={() => { if (detail.operationId !== null) commands.retryOperation(detail.operationId) }}
-      onOpenConversation={() => { setChatId(listingId); commands.openOrder(listingId); setListingId(null) }}
+      onClose={closeListing} onClaim={claimListing}
+      onCheck={checkListing}
+      onOpenConversation={openConversation}
       onDownloadAttachment={commands.downloadAttachment} />}
     {!publicationOpen || publication === null || draft === undefined ? null : <CommunityDemandPublish {...publication} open t={t}
-      attachmentAccept={publication.rules.accept} onClose={() => { setPublicationOpen(false) }}
-      onChange={(patch) => { commands.updatePublication(draft.scopeKey, {
-        ...patch.title === undefined ? {} : { title: patch.title }, ...patch.brief === undefined ? {} : { publicSummary: patch.brief },
-        ...patch.publicBudget === undefined ? {} : { publicBudget: patch.publicBudget },
-        ...patch.expectedDeliveryDate === undefined ? {} : { expectedDeliveryDate: patch.expectedDeliveryDate },
-        ...patch.serviceId === undefined ? {} : { serviceProfileId: patch.serviceId },
-        ...patch.allowPublic === undefined ? {} : { publishToCommunity: patch.allowPublic },
-      }) }} onAddAttachments={(files) => { commands.addAttachments({ kind: 'publication', scopeKey: draft.scopeKey }, 'listing', files) }}
+      attachmentAccept={publication.rules.accept} onClose={closePublication}
+      onChange={changePublication} onAddAttachments={addPublicationFiles}
       onRemoveAttachment={commands.removeUpload} onRetryAttachment={retryUpload}
-      onSubmit={() => { commands.publish(draft.scopeKey) }}
-      onCheck={() => { if (publication.operationId !== null) commands.retryOperation(publication.operationId) }}
-      onOfficialCustomization={() => { setPublicationOpen(false); props.onOfficial() }} />}
+      onSubmit={submitPublication}
+      onCheck={checkPublication}
+      onOfficialCustomization={openOfficial} />}
   </div>
 }

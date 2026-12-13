@@ -1,10 +1,10 @@
 /** A controlled board displays only the authorized normalized rows supplied by its parent. */
-import { useId, useState, type ReactNode } from 'react'
-import { Button, Input, Pill, Tooltip, IconChevronRightOutlineRegular, IconPlayOutlineRegular,
-  IconSearchOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useId, useState, type ChangeEvent, type ReactNode } from 'react'
+import { Button, Input, Tooltip, IconChevronRightOutlineRegular, IconPlayOutlineRegular,
+  IconSearchOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { CommunityBoardAction, CommunityBoardRow, CommunityBoardView } from './community-view.ts'
 import type { DemandLocaleKey } from './locales.ts'
-import { DemandEmpty, DemandSkeleton, demandTime, type DemandTranslate } from './DemandUI.tsx'
+import { DemandFilterPill, DemandEmpty, DemandSkeleton, demandTime, type DemandTranslate } from './DemandUI.tsx'
 import pageCss from './DemandPage.module.css'
 import css from './CommunityDemand.module.css'
 
@@ -37,7 +37,7 @@ function DemandCard({ row, publicView, onOpen, t }: {
   const delivery = row.expectedDeliveryDate?.trim()
   const brief = row.brief?.trim() || row.serviceName
   const disabled = row.disabled === true || row.busy === true
-  const open = () => { if (!disabled) onOpen(row.key) }
+  const open = useCallback(() => { if (!disabled) onOpen(row.key) }, [disabled, onOpen, row.key])
   return <li className={css.demandCard} data-text-only={!showCover}>
     <article className={css.cardContent}>
       <h2 className={css.cardHeading}><button type="button" className={css.cardMain} disabled={disabled}
@@ -108,6 +108,12 @@ export function CommunityDemandBoard(props: {
   const views: readonly CommunityBoardView[] = ['mine', 'public', 'accepted']
   const publicView = view === 'public'
   const showSearch = !publicView || searchOpen || search !== ''
+  const toggleSearch = useCallback(() => {
+    if (showSearch && search !== '') props.onSearch('')
+    setSearchOpen(!showSearch)
+  }, [showSearch, search, props.onSearch])
+  const showMine = useCallback(() => { props.onViewChange('mine') }, [props.onViewChange])
+  const searchBoard = useCallback((event: ChangeEvent<HTMLInputElement>) => { props.onSearch(event.target.value) }, [props.onSearch])
   return <div className={css.board} aria-busy={loading}>
     <div className={css.boardToolbar}>
       <div className={css.boardHeading}>
@@ -119,24 +125,21 @@ export function CommunityDemandBoard(props: {
           {!publicView ? null : <>
             <Tooltip label={t('searchRequests')}><Button size="sm" variant="ghost"
               aria-label={t('searchRequests')} aria-expanded={showSearch} aria-controls={searchId}
-              icon={<IconSearchOutlineRegular size={16} />} onClick={() => {
-                if (showSearch && search !== '') props.onSearch('')
-                setSearchOpen(!showSearch)
-              }} /></Tooltip>
-            <Button className={css.myRequests} onClick={() => { props.onViewChange('mine') }}>{t('communityBoardMine')}</Button>
+              icon={<IconSearchOutlineRegular size={16} />} onClick={toggleSearch} /></Tooltip>
+            <Button className={css.myRequests} onClick={showMine}>{t('communityBoardMine')}</Button>
           </>}
           <Button className={css.publishAction} variant="accent" disabled={props.canCreate === false} onClick={props.onCreate}>
             {t('communityPublishRequest')}</Button>
         </div>
       </div>
       {publicView ? null : <div className={css.boardFilters} role="group" aria-label={t('communityBoardCollections')}>
-        {views.map(value => <Pill key={value} active={view === value} aria-pressed={view === value}
-          onClick={() => { props.onViewChange(value) }}>{t(viewKeys[value])}</Pill>)}
+        {views.map(value => <DemandFilterPill key={value} active={view === value} aria-pressed={view === value}
+          item={value} onChoose={props.onViewChange}>{t(viewKeys[value])}</DemandFilterPill>)}
       </div>}
       {!showSearch ? null : <div className={css.boardQuery} id={searchId}>
         <div className={css.boardSearch}>
           <Input type="search" value={search} autoFocus={publicView} aria-label={t('searchRequests')} placeholder={t('searchRequests')}
-            icon={<IconSearchOutlineRegular size={16} />} onChange={(event) => { props.onSearch(event.target.value) }} />
+            icon={<IconSearchOutlineRegular size={16} />} onChange={searchBoard} />
         </div>
         <span className={pageCss.resultCount} aria-live="polite">{t('communityBoardCount', { count: rows.length })}</span>
       </div>}

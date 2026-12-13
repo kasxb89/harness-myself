@@ -1,3 +1,11 @@
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import { videoGenerationIntentProjection } from '../src/video-generation-intent.ts'
+import { mountOwner, ownerFetch } from './fixtures/owner.ts'
+import { tokenEntryUrl } from '../../authentication-token/tests/entry-cookie.ts'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { createLiveSession, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { mediaSession } from './fixtures/session.ts'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdir, mkdtemp, open, rm, readFile, readdir, rename, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -12,7 +20,7 @@ import Include from '@deepseek-ai/cordis-plugin-include'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
-import Tools, { type ToolExecutionInput, type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import Tools, { projectToolSchema, type ToolExecutionInput, type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import DefaultModel from '@deepseek-ai/dsh-agent-default-model'
 import { buildModelCatalog } from '@deepseek-ai/dsh-api-session-controller'
@@ -20,7 +28,8 @@ import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
-import SessionStore, { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import LlmRuntime, { createToolResultMessage, createUserMessage, ReasoningEffortId, ToolCallId, type FinishReason } from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
@@ -372,16 +381,13 @@ async function boot(
     ['@deepseek-ai/dsh-agent', AgentRegistry],
     ['@deepseek-ai/dsh-user-questions', UserQuestionService],
     ['@deepseek-ai/dsh-jobs-local', LocalJobs], ['@deepseek-ai/dsh-tool-jobs', JobTools],
-    ['fixture-auth-index', { name: 'fixture-auth-index', inject: ['webServer', 'connection'], apply(ctx: Context) {
-      ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/', handler: (request, response) => {
-        if (ctx.connection.authorizeIndex(request, response)) response.end('ready')
-      } }), 'fixture browser launch authentication')
-    } }],
   ])
   const fixtureDirectory = directory
   const mount = async (): Promise<string> => {
     context = new Context()
     context.baseUrl = pathToFileURL(fixtureDirectory).href + '/'
+    await context.plugin(PersistedSessionDataService)
+    await context.plugin(NativeToolRegistry)
     await context.plugin(Loader)
     context.loader.builtins.include = Include
     context.loader.internal = {
@@ -401,7 +407,7 @@ async function boot(
       { name: '@deepseek-ai/dsh-fs-local', config: { cwd: fixtureDirectory } },
       { name: '@deepseek-ai/dsh-attachment-local', config: { dshHome: join(fixtureDirectory, 'attachment-home') } },
       { name: '@deepseek-ai/dsh-credentials-local', config: { path: join(fixtureDirectory, 'credentials.yaml'), dshHome: fixtureDirectory, watch: false } },
-      ...authenticatedHost ? [{ name: '@deepseek-ai/dsh-session' }, { name: '@deepseek-ai/dsh-client-connection' }, { name: 'fixture-auth-index' }] : [],
+      ...authenticatedHost ? [{ name: '@deepseek-ai/dsh-session' }, { name: '@deepseek-ai/dsh-client-connection' }] : [],
       { name: '@deepseek-ai/dsh-llm' },
       ...defaultSelection === undefined ? [] : [{ name: '@deepseek-ai/dsh-agent-default-model', config: defaultSelection }],
       { name: '@deepseek-ai/dsh-llm-pi-ai', config: { providers: {
@@ -418,6 +424,7 @@ async function boot(
     const configuration = join(fixtureDirectory, 'cordis.yml')
     await writeFile(configuration, JSON.stringify(entries))
     await profileComposition(context, fixtureDirectory, configuration, profileName)
+    await mountOwner(context, fixtureDirectory)
     expect([...context.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
     return `http://127.0.0.1:${String(context.webServer.port)}/credits`
   }
@@ -430,19 +437,19 @@ async function boot(
 }
 
 async function post(base: string, path: string, body: object, cookie?: string): Promise<Record<string, unknown>> {
-  const response = await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...cookie === undefined ? {} : { cookie } }, body: JSON.stringify(body) })
+  const response = await ownerFetch(context!, base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...cookie === undefined ? {} : { cookie } }, body: JSON.stringify(body) })
   return object(await response.json())
 }
 
 async function hostCookie(base: string): Promise<string> {
-  const auth = await fetch(context!.connection.authenticatedUrl(new URL(base).origin + '/'), { redirect: 'manual' })
+  const auth = await fetch(tokenEntryUrl(context!, new URL(base).origin + '/'), { redirect: 'manual' })
   const cookie = auth.headers.get('set-cookie')?.split(';')[0]
   if (cookie === undefined) throw new Error('Expected authenticated Host cookie')
   return cookie
 }
 
 async function uploadImage(base: string, cookie: string, filename: string, bytes: Buffer): Promise<Record<string, unknown>> {
-  const response = await fetch(base + '/api/assets', { method: 'POST', headers: {
+  const response = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: {
     cookie, 'content-type': 'image/png', 'x-file-name': encodeURIComponent(filename), 'x-idempotency-key': Buffer.from(filename).toString('hex'),
   }, body: new Uint8Array(bytes) })
   const uploaded = object(await response.json())
@@ -468,7 +475,7 @@ async function signIn(base: string): Promise<void> {
 
 /** Observe the same account identity a real financial page captures before its request. */
 async function rechargeExpectation(base: string): Promise<{ expected_account_id: string; expected_account_owner: string }> {
-  const response = object(await (await fetch(base + '/api/session')).json())
+  const response = object(await (await ownerFetch(context!, base + '/api/session')).json())
   const payload = object(response.payload)
   const id = object(payload.account).id
   const owner = payload.accountOwner
@@ -508,11 +515,11 @@ function videoAgent(workspace: string, sessionId = 'reference-audio-chat'): Agen
     if (previous.session.header.cwd !== workspace) throw new Error('Fixture Agent workspace must remain stable')
     return previous
   }
-  const session = Session.create(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd: workspace })
+  const session = mediaSession(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd: workspace })
   session.append('turn/start', { turn: 1 })
   const unsupported = (): never => { throw new Error('Fixture inbox is not mutable') }
   const agent: Agent = {
-    id, session, ctx, options: {}, status: 'running',
+    id, session, ctx, options: {}, model: unsupportedModel(), status: 'running',
     inbox: {
       nextTurn: [], nextStep: [], clear: unsupported, append: unsupported, prepend: unsupported,
       replace: unsupported, remove: unsupported, splice: unsupported,
@@ -539,7 +546,7 @@ async function executeGenerationFixture(input: ToolExecutionInput, newHumanReque
   const callId = ToolCallId(`${input.callId}-${String(agent.session.seq)}`)
   const call = agent.session.append('tool/call', { turn: 1, step: 1, callId,
     name: input.name, arguments: JSON.stringify(input.arguments) })
-  const result = await context!.tools.execute({ ...input, callId })
+  const result = await executeToolFixture(context!, { ...input, callId })
   agent.session.append('tool/result', { turn: 1, step: 1,
     message: createToolResultMessage({ callId, content: result.content, isError: result.isError }) },
   { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
@@ -549,14 +556,14 @@ async function executeGenerationFixture(input: ToolExecutionInput, newHumanReque
 const requestVideo = (input: ToolExecutionInput): Promise<ToolExecutionResult> => executeGenerationFixture(input, true)
 const continueVideo = (input: ToolExecutionInput): Promise<ToolExecutionResult> => executeGenerationFixture(input, false)
 const requestImage = (input: ToolExecutionInput): Promise<ToolExecutionResult> => input.name === 'generate_image' && input.agent !== undefined
-  ? executeGenerationFixture(input, true) : context!.tools.execute(input)
+  ? executeGenerationFixture(input, true) : executeToolFixture(context!, input)
 
 /** Replay one actual logged image submission without adding a new human request or tool-call event. */
 function replayLastImage(agent: Agent): Promise<ToolExecutionResult> {
   const call = agent.session.snapshotEvents().findLast(event => event.type === 'tool/call' && event.data.name === 'generate_image')
   if (call?.type !== 'tool/call') throw new Error('Expected an original image tool call')
   const args: unknown = JSON.parse(call.data.arguments)
-  return context!.tools.execute({ name: 'generate_image', arguments: args, agent,
+  return executeToolFixture(context!, { name: 'generate_image', arguments: args, agent,
     callId: call.data.callId, signal: new AbortController().signal })
 }
 
@@ -578,7 +585,7 @@ describe('deployed Harness API through the real product Loader', () => {
     }
     const before = calls.length
     let settled = false
-    const reading = fetch(base + '/api/media/catalog').then((response) => { settled = true; return response })
+    const reading = ownerFetch(context!, base + '/api/media/catalog').then((response) => { settled = true; return response })
     try {
       // Both live GETs must start before either reply is available: serial execution cannot satisfy this barrier.
       await vi.waitFor(() => { expect(entered.size).toBe(2) }, { timeout: 1000 })
@@ -639,7 +646,7 @@ describe('deployed Harness API through the real product Loader', () => {
       expect(saved).toMatchObject({ ok: false, code: failure === 'collision' || failure === 'disk-full' ? 'WRITE_FAILED' : 'TRANSPORT' })
       expect(await readFile(kept, 'utf8')).toBe('existing customer material')
       expect(await readdir(media)).toEqual(['kept.png'])
-      expect(await (await fetch(base + '/api/session')).json()).toMatchObject({ signedIn: true })
+      expect(await (await ownerFetch(context!, base + '/api/session')).json()).toMatchObject({ signedIn: true })
       expect(calls.filter(call => call.path === '/harness/fixtures/original-material')).toHaveLength(1)
     })
 
@@ -732,7 +739,7 @@ describe('deployed Harness API through the real product Loader', () => {
       } } },
     } })
     for (const name of ['generate_image', 'generate_video']) {
-      const tool = context!.tools.schemas().find(tool => tool.name === name)
+      const tool = context!.tools.getAll().map(definition => projectToolSchema(definition, true)).find(tool => tool.name === name)
       expect(tool?.description).toContain('safe Simplified Chinese summary')
       expect(tool?.description).toContain('connection failures and timeouts do not establish whether the cause is local, network, platform or upstream')
       expect(tool?.description).toContain('unknown causes remain unconfirmed')
@@ -761,7 +768,7 @@ describe('deployed Harness API through the real product Loader', () => {
         bytes: await sharp({ create: { width: 11, height: 5, channels: 3, background: '#2288cc' } }).webp().toBuffer() },
     ]
     const upload = async (name: string, mediaType: string, bytes: Buffer): Promise<Record<string, unknown>> => {
-      const response = await fetch(base + '/api/assets', { method: 'POST', headers: {
+      const response = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: {
         cookie, 'content-type': mediaType, 'x-file-name': encodeURIComponent(name),
         'x-idempotency-key': `dsh-asset-${globalThis.crypto.randomUUID()}`,
       }, body: new Uint8Array(bytes) })
@@ -828,7 +835,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const { base, stateDir } = await boot(undefined, true, true)
     const cookie = await hostCookie(base)
     await signIn(base)
-    context!.sessions.create(SessionId('funding-image-chat'), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId('funding-image-chat'), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'gpt-image-2', supported_endpoint_types: ['image-generation'] }]
     for (const [upstreamCode, type, expected] of [
       ['insufficient_user_quota', 'new_api_error', 'INSUFFICIENT_BALANCE'],
@@ -875,7 +882,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const sessionId = 'h3-unsent-ledger'
-    context!.sessions.create(SessionId(sessionId), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(sessionId), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     videoSubmitReplies.push({ status: reply.httpStatus, body: reply.body, headers: { 'x-request-id': 'unsent-host-request' } })
     const denied = entry === 'chat' ? object((await requestVideo({ name: 'generate_video', arguments: {
@@ -887,7 +894,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const code = reply.body.code === 'insufficient_user_quota' ? 'INSUFFICIENT_BALANCE' : reply.body.code
     expect(denied).toMatchObject({ code, submission_state: 'failed', task_id: reply.body.id, request_id: 'unsent-host-request' })
     if (code === 'INSUFFICIENT_BALANCE') expect(denied.message).toMatch(/余额不足.*充值/u)
-    const retained = projects(object(await (await fetch(base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))[0]!
+    const retained = projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))[0]!
     expect(retained).toMatchObject({ status: 'failed', tasks: [{ status: 'failed', errorCode: code,
       videoReceipt: { phase: 'submitting', taskId: reply.body.id, requestId: 'unsent-host-request' }, canQuery: false }] })
     expect(calls.filter(call => call.path === '/harness/v1/video/generations')).toHaveLength(1)
@@ -907,14 +914,14 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const sessionId = 'h3-original-ledger-proof'
-    context!.sessions.create(SessionId(sessionId), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(sessionId), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     videoSubmitReplies.push(h3SubmitReply(h3ResponseContract.unknown, 'original-ledger-request'))
     videoTaskStatus = 'UNKNOWN'
     const args = { session_id: sessionId, account_id: '7', prompt: 'One original task', model: 'MiniMax-H3', durationSeconds: 4 }
     expect(await post(base, '/api/video/tasks?source=newapi-generate', args, cookie))
       .toMatchObject({ submission_state: 'pending', task_id: 'task_fixture' })
-    const listing = async () => projects(object(await (await fetch(base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))
+    const listing = async () => projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))
     const retained = (await listing())[0]!
     const original = object((retained.tasks as unknown[])[0])
     const expectedCode = provider ? 'TASK_FAILED' : 'H3_SUBMISSION_NOT_SENT'
@@ -924,12 +931,12 @@ describe('deployed Harness API through the real product Loader', () => {
       ...notSentContract.receipt, id: 'task_fixture', task_id: 'task_fixture',
     } }
     if (entry === 'tool') {
-      const outcome = object((await context!.tools.execute({ name: 'query_video_task', arguments: {
+      const outcome = object((await executeToolFixture(context!, { name: 'query_video_task', arguments: {
         plan_id: retained.id, operation_id: original.id,
       }, agent: videoAgent(stateDir, sessionId), callId: ToolCallId('h3-owned-ledger-get'), signal: new AbortController().signal })).value)
       expect(outcome).toMatchObject({ status: 'failed', code: expectedCode, task_id: 'task_fixture' })
     } else {
-      const response = await fetch(base + '/api/creative/video/recover', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+      const response = await ownerFetch(context!, base + '/api/creative/video/recover', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
         body: JSON.stringify({ session_id: sessionId, project_id: retained.id, operation_id: original.id }) })
       expect(response.status).toBe(202)
     }
@@ -947,7 +954,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const sessionId = 'h3-confirmed-capacity'
-    context!.sessions.create(SessionId(sessionId), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(sessionId), meta: { cwd: stateDir } })
     const agent = videoAgent(stateDir, sessionId)
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     const generate = async (extra: object = {}) => entry === 'chat'
@@ -963,7 +970,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(denied).toMatchObject(entry === 'chat' ? { status: 'failed', task_id: '' } : { ok: false, taskId: null })
     expect(denied.message).toMatch(/未.*(?:提交|扣费)|未扣费/u)
     expect(calls.filter(call => call.path === '/harness/v1/video/generations')).toHaveLength(1)
-    const retained = projects(object(await (await fetch(base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))[0]!
+    const retained = projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))[0]!
     expect(retained).toMatchObject({ status: 'failed', tasks: [{ status: 'failed', errorCode: 'H3_ACCOUNT_CAPACITY_EXHAUSTED',
       videoReceipt: { requestId: 'capacity-request' }, canQuery: false }], outputs: [] })
     videoTaskStatus = 'SUCCESS'
@@ -978,7 +985,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const sessionId = 'h3-confirmed-auth'
-    context!.sessions.create(SessionId(sessionId), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(sessionId), meta: { cwd: stateDir } })
     const agent = videoAgent(stateDir, sessionId)
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     videoSubmitReplies.push(h3SubmitReply(h3ResponseContract.confirmed_auth_rejection, 'auth-request'))
@@ -992,7 +999,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(denied).toMatchObject(entry === 'chat' ? { status: 'failed' } : { ok: false })
     expect(denied.message).toMatch(/退款/u)
     expect(JSON.stringify(denied)).not.toContain(h3ResponseContract.confirmed_auth_rejection.body.message)
-    const retained = projects(object(await (await fetch(base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))[0]!
+    const retained = projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))[0]!
     expect(retained).toMatchObject({ status: 'failed', tasks: [{ status: 'failed', errorCode: 'H3_UPSTREAM_AUTH_REJECTED',
       videoReceipt: { taskId: 'task_fixture', requestId: 'auth-request' }, canQuery: false }], outputs: [] })
     expect(calls.filter(call => call.path === '/harness/v1/video/generations')).toHaveLength(1)
@@ -1013,7 +1020,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const sessionId = 'h3-uncertain-rejection'
-    context!.sessions.create(SessionId(sessionId), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(sessionId), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     videoSubmitReplies.push({ status, body })
     const args = { session_id: sessionId, account_id: '7', prompt: 'A synthetic clip', model: 'MiniMax-H3', durationSeconds: 4 }
@@ -1022,7 +1029,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(['pending', 'unknown']).toContain(denied.submission_state)
     expect(denied.code).not.toBe('H3_ACCOUNT_CAPACITY_EXHAUSTED')
     expect(denied.code).not.toBe('H3_UPSTREAM_AUTH_REJECTED')
-    const retained = projects(object(await (await fetch(base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))[0]!
+    const retained = projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))[0]!
     expect(retained).toMatchObject({ status: 'unknown', tasks: [{ status: 'unknown', errorCode: 'SUBMISSION_UNKNOWN' }], outputs: [] })
     expect(await post(base, '/api/video/tasks?source=newapi-generate', args, cookie)).toMatchObject({ ok: false, code: 'CREATIVE_SUBMISSION_UNKNOWN' })
     expect(calls.filter(call => call.path === '/harness/v1/video/generations')).toHaveLength(1)
@@ -1065,7 +1072,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const sessionId = 'h3-unknown-accepted'
-    context!.sessions.create(SessionId(sessionId), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(sessionId), meta: { cwd: stateDir } })
     const agent = videoAgent(stateDir, sessionId)
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     videoSubmitReplies.push(h3SubmitReply(h3ResponseContract.unknown))
@@ -1073,12 +1080,12 @@ describe('deployed Harness API through the real product Loader', () => {
     const args = { session_id: sessionId, account_id: '7', prompt: 'One uncertain original task', model: 'MiniMax-H3', durationSeconds: 4 }
     const accepted = await post(base, '/api/video/tasks?source=newapi-generate', args, cookie)
     expect(accepted).toMatchObject({ ok: false, taskId: 'task_fixture', submission_state: 'pending' })
-    const retained = projects(object(await (await fetch(base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))[0]!
+    const retained = projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))[0]!
     expect(retained).toMatchObject({ status: 'unknown', tasks: [{ status: 'unknown', canQuery: true, videoReceipt: { taskId: 'task_fixture' } }] })
     expect(await post(base, '/api/video/tasks?source=newapi-generate', args, cookie)).toMatchObject({ ok: false, code: 'CREATIVE_SUBMISSION_UNKNOWN', taskId: 'task_fixture' })
     if (!Array.isArray(retained.tasks)) throw new Error('Expected a retained original task')
     videoTaskStatus = 'FAILED'
-    const queried = object((await context!.tools.execute({ name: 'query_video_task', arguments: {
+    const queried = object((await executeToolFixture(context!, { name: 'query_video_task', arguments: {
       plan_id: retained.id, operation_id: object(retained.tasks[0]).id,
     }, agent, callId: ToolCallId('h3-original-get-only'), signal: new AbortController().signal })).value)
     expect(queried).toMatchObject({ status: 'pending', code: 'VIDEO_STATUS_INVALID', task_id: 'task_fixture' })
@@ -1121,7 +1128,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const account = await rechargeExpectation(base)
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     const agent = videoAgent(stateDir, 'balance-rejected-chat')
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     const input = { name: 'generate_video', agent, callId: ToolCallId('balance-rejected-video'),
       arguments: { prompt: 'A cup in sunlight', model: 'MiniMax-H3', duration_seconds: 4 },
       signal: new AbortController().signal }
@@ -1138,7 +1145,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(submissions()).toHaveLength(1)
     videoTaskStatus = 'RUNNING'
     const other = videoAgent(stateDir, 'balance-independent-chat')
-    context!.sessions.create(SessionId(other.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(other.id), meta: { cwd: stateDir } })
     expect(object((await requestVideo({ ...input, agent: other })).value))
       .toMatchObject({ status: 'pending' })
     expect(object((await requestVideo(input)).value)).toMatchObject({ status: 'pending' })
@@ -1150,7 +1157,7 @@ describe('deployed Harness API through the real product Loader', () => {
     await signIn(base)
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     const agent = videoAgent(stateDir, 'recharged-same-ordinary-work')
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     const input = { name: 'generate_video', agent, callId: ToolCallId('same-work-funding'),
       arguments: { prompt: 'The same original cup', model: 'MiniMax-H3', duration_seconds: 4 }, signal: new AbortController().signal }
     const taskId = 'fixture-video-task'
@@ -1183,7 +1190,7 @@ describe('deployed Harness API through the real product Loader', () => {
     await signIn(base)
     const account = await rechargeExpectation(base)
     const agent = videoAgent(stateDir, 'retained-video-balance')
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     videoTaskStatus = 'RUNNING'
     const original = object((await requestVideo({ name: 'generate_video', agent,
@@ -1200,7 +1207,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const queryArgs = { plan_id: original.plan_id, operation_id: original.operation_id }
     const call = agent.session.append('tool/call', { turn: 1, step: 1, callId: queryId,
       name: 'query_video_task', arguments: JSON.stringify(queryArgs) })
-    const outcome = await context!.tools.execute({ name: 'query_video_task', agent,
+    const outcome = await executeToolFixture(context!, { name: 'query_video_task', agent,
       callId: queryId, arguments: queryArgs,
       signal: new AbortController().signal })
     agent.session.append('tool/result', { turn: 1, step: 1,
@@ -1240,14 +1247,14 @@ describe('deployed Harness API through the real product Loader', () => {
     const args = { prompt: 'A synthetic cup in sunlight', model: 'MiniMax-H3', duration_seconds: 4 }
     const execute = async (extra: object = {}) => object((await continueVideo({ name: 'generate_video', arguments: { ...args, ...extra }, agent,
       callId: ToolCallId('funding-video'), signal: new AbortController().signal })).value)
-    const listing = async () => projects(object(await (await fetch(base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))
+    const listing = async () => projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))
     for (const { body, expected } of [
       { body: { code: 'insufficient_user_quota', message: 'gateway funding rejection' }, expected: 'INSUFFICIENT_BALANCE' },
       { body: { error: { code: 'insufficient_quota', type: 'upstream_error', message: 'insufficient_user_quota' } }, expected: 'VIDEO_SUBMISSION_UNKNOWN' },
       { body: { error: { code: 'permission_denied', type: 'new_api_error', message: 'insufficient_user_quota' } }, expected: 'VIDEO_SUBMISSION_UNKNOWN' },
     ]) {
       sessionId = `funding-video-chat-${String(calls.length)}`
-      context!.sessions.create(SessionId(sessionId), { meta: { cwd: stateDir } })
+      await createLiveSession(context!, { id: SessionId(sessionId), meta: { cwd: stateDir } })
       agent = videoAgent(stateDir, sessionId)
       humanVideoRequest(agent)
       videoRejection = body
@@ -1282,7 +1289,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const agent = videoAgent(stateDir, 'same-plan-independent-humans')
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     const args = { model: 'MiniMax-H3', prompt: 'The same explicitly requested cup video', duration_seconds: 4 }
     const execute = async (arguments_: object) => object((await continueVideo({ name: 'generate_video', arguments: arguments_,
@@ -1299,7 +1306,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(await execute({ ...args, plan_id: first.plan_id, shot_id: 'shot_1' }))
       .toMatchObject({ status: 'existing', plan_id: second.plan_id, operation_id: second.operation_id, work_id: second.work_id })
     expect(calls.filter(call => call.path === '/harness/v1/video/generations')).toHaveLength(2)
-    const retained = projects(object(await (await fetch(base + `/api/creative/projects?session_id=${agent.id}`, { headers: { cookie } })).json()))
+    const retained = projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${agent.id}`, { headers: { cookie } })).json()))
     expect(retained).toHaveLength(1)
     expect(retained[0]).toMatchObject({ id: first.plan_id, tasks: [
       { id: first.operation_id, status: 'unknown' }, { id: second.operation_id, status: 'unknown' },
@@ -1324,7 +1331,7 @@ describe('deployed Harness API through the real product Loader', () => {
     await signIn(base)
     const cookie = await hostCookie(base)
     const agent = videoAgent(stateDir, 'cross-entry-video-work')
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     const call = async (name: string, args: object) => object((await executeGenerationFixture({
       name, arguments: args, agent, callId: ToolCallId('cross-entry-' + name), signal: new AbortController().signal,
@@ -1368,7 +1375,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(independent.work_id).not.toBe(original.work_id)
     expect(independent.operation_id).not.toBe(original.operation_id)
     expect(calls.filter(call => call.path === '/harness/v1/video/generations')).toHaveLength(2)
-    const listing = projects(object(await (await fetch(base + `/api/creative/projects?session_id=${agent.id}`,
+    const listing = projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${agent.id}`,
       { headers: { cookie } })).json()))
     expect(listing).toHaveLength(2)
     expect(listing.find(project => project.id === original.plan_id))
@@ -1387,7 +1394,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const agent = videoAgent(stateDir, 'same-plan-stalled-upstream')
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     const entered = Promise.withResolvers<undefined>()
     const release = Promise.withResolvers<undefined>()
@@ -1405,7 +1412,7 @@ describe('deployed Harness API through the real product Loader', () => {
       callId: ToolCallId('stalled-first'), signal: new AbortController().signal })
     let second: Record<string, unknown> | undefined
     let original: Record<string, unknown> | undefined
-    const listing = async () => projects(object(await (await fetch(base + `/api/creative/projects?session_id=${agent.id}`,
+    const listing = async () => projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${agent.id}`,
       { headers: { cookie } })).json()))
     try {
       await entered.promise
@@ -1435,10 +1442,10 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const sessionId = 'separate-panel-and-chat-video'
-    context!.sessions.create(SessionId(sessionId), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(sessionId), meta: { cwd: stateDir } })
     const agent = videoAgent(stateDir, sessionId)
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
-    const listing = async () => projects(object(await (await fetch(base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))
+    const listing = async () => projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))
     const entered = Promise.withResolvers<undefined>()
     const release = Promise.withResolvers<undefined>()
     releaseUpstreamGate = () => { release.resolve(undefined) }
@@ -1488,7 +1495,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const sessionId = 'separate-chat-and-panel-video'
-    context!.sessions.create(SessionId(sessionId), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(sessionId), meta: { cwd: stateDir } })
     const agent = videoAgent(stateDir, sessionId)
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     const original = object((await requestVideo({ name: 'generate_video', callId: ToolCallId('original-chat-video'),
@@ -1512,7 +1519,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(panel.plan_id).not.toBe(original.plan_id)
     expect(await post(base, '/api/video/tasks?source=newapi-generate', args, cookie))
       .toMatchObject({ ok: false, code: 'CREATIVE_SUBMISSION_UNKNOWN', plan_id: panel.plan_id, operation_id: panel.operation_id })
-    const retained = projects(object(await (await fetch(base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))
+    const retained = projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))
     const chat = retained.find(project => project.id === original.plan_id)!
     expect(chat).toMatchObject({ status: 'unknown', tasks: [{ status: 'unknown' }] })
     if (legacy) expect(object((chat.tasks as unknown[])[0])).not.toHaveProperty('source')
@@ -1527,7 +1534,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const sessionId = 'legacy-panel-video-lock'
-    context!.sessions.create(SessionId(sessionId), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(sessionId), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     const args = { session_id: sessionId, account_id: '7', source: 'chat', prompt: 'An actual AI Creation video',
       model: 'MiniMax-H3', durationSeconds: 4 }
@@ -1539,7 +1546,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(operation.source).toBe('ai-creation')
     delete operation.source
     await writeFile(path, JSON.stringify(record))
-    const listing = projects(object(await (await fetch(base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))
+    const listing = projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${sessionId}`, { headers: { cookie } })).json()))
     expect(listing).toMatchObject([{ id: original.plan_id, tasks: [{ id: original.operation_id, status: 'unknown' }] }])
     expect(object((listing[0]!.tasks as unknown[])[0])).not.toHaveProperty('source')
     expect(await post(base, '/api/video/tasks?source=newapi-generate', { ...args, prompt: 'Do not duplicate the legacy unknown work' }, cookie))
@@ -1552,7 +1559,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const { base, stateDir } = await boot(undefined, true, true)
     const cookie = await hostCookie(base)
     await signIn(base)
-    context!.sessions.create(SessionId('normalized-edit-chat'), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId('normalized-edit-chat'), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'gpt-image-2', supported_endpoint_types: ['image-generation'] }]
     const sources = [
       { name: '手机照片.heic', bytes: await readFile(new URL('./fixtures/reference-normalization.heic', import.meta.url)) },
@@ -1560,7 +1567,7 @@ describe('deployed Harness API through the real product Loader', () => {
     ]
     const retained: { id: string; bytes: Buffer }[] = []
     for (const source of sources) {
-      const uploaded = object(await (await fetch(base + '/api/assets', { method: 'POST', headers: {
+      const uploaded = object(await (await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: {
         cookie, 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(source.name),
         'x-idempotency-key': `dsh-asset-${globalThis.crypto.randomUUID()}`,
       }, body: source.bytes })).json())
@@ -1593,18 +1600,18 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     const origin = new URL(base).origin
     await signIn(base)
-    context!.sessions.create(SessionId('panel-chat'), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId('panel-chat'), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'gpt-image-2', supported_endpoint_types: ['image-generation'] }]
     const png = await sharp({ create: { width: 4, height: 3, channels: 4, background: '#cc552280' } }).png().toBuffer()
     imageResponse = { data: [{ b64_json: png.toString('base64') }] }
     for (const filename of ['%ZZ', '%0Anote.png', '%20%20', 'x'.repeat(257)]) {
-      const refused = await fetch(base + '/api/assets', { method: 'POST', headers: {
+      const refused = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: {
         cookie, 'content-type': 'image/png', 'x-file-name': filename, 'x-idempotency-key': 'invalid-filename',
       }, body: png })
       expect(refused.status).toBe(400)
       expect(await refused.json()).toMatchObject({ ok: false, code: 'MEDIA_ASSET_REQUEST_INVALID' })
     }
-    const upload = object(await (await fetch(base + '/api/assets', {
+    const upload = object(await (await ownerFetch(context!, base + '/api/assets', {
       method: 'POST', headers: { cookie, 'content-type': 'image/png', 'x-file-name': encodeURIComponent('人物参考.png'),
         'x-idempotency-key': 'panel-reference' }, body: new Uint8Array(png),
     })).json())
@@ -1620,7 +1627,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(payload.plan_id).toBeTypeOf('string')
     expect(payload.path).toBeTypeOf('string')
     expect(await readFile(String(payload.path))).toEqual(png)
-    const listing = async () => projects(object(await (await fetch(base + '/api/creative/projects?session_id=panel-chat', { headers: { cookie } })).json()))
+    const listing = async () => projects(object(await (await ownerFetch(context!, base + '/api/creative/projects?session_id=panel-chat', { headers: { cookie } })).json()))
     let [project] = await listing()
     if (project === undefined) throw new Error('Expected the linked panel project')
     expect(project).toMatchObject({ id: payload.plan_id, sessionId: 'panel-chat', status: 'completed',
@@ -1656,7 +1663,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const initialRevision = project.planRevision
     if (typeof initialRevision !== 'string') throw new Error('Expected plan revision')
     const revise = async (change: object) => {
-      const response = await fetch(base + '/api/creative/plan', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+      const response = await ownerFetch(context!, base + '/api/creative/plan', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
         body: JSON.stringify({ session_id: 'panel-chat', project_id: project!.id, expected_revision: project!.planRevision, change }) })
       expect(response.status).toBe(200)
       const answer = object(await response.json())
@@ -1672,18 +1679,18 @@ describe('deployed Harness API through the real product Loader', () => {
       shots: [{ id: 'shot_1', title: '站台近景', durationSeconds: 8, characterIds: ['girl'], status: 'completed', outputs: [{ kind: 'image' }] }],
       outputs: [{ kind: 'image' }], tasks: [{ status: 'completed' }],
     })
-    const stale = await fetch(base + '/api/creative/plan', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    const stale = await ownerFetch(context!, base + '/api/creative/plan', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
       body: JSON.stringify({ session_id: 'panel-chat', project_id: payload.plan_id, expected_revision: initialRevision,
         change: { kind: 'shot', id: 'shot_1', patch: { title: '过期覆盖' } } }) })
     expect(stale.status).toBe(409)
     expect(await stale.json()).toMatchObject({ ok: false, code: 'CREATIVE_PLAN_STALE' })
-    const crossChat = await fetch(base + '/api/creative/plan', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    const crossChat = await ownerFetch(context!, base + '/api/creative/plan', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
       body: JSON.stringify({ session_id: 'other-chat', project_id: payload.plan_id, expected_revision: project.planRevision,
         change: { kind: 'shot', id: 'shot_1', patch: { title: '另一会话覆盖' } } }) })
     expect(crossChat.status).toBe(404)
     expect(await crossChat.json()).toMatchObject({ ok: false, code: 'CREATIVE_ACCESS_DENIED' })
     const agent = videoAgent(stateDir, 'panel-chat')
-    const read = object((await context!.tools.execute({ name: 'get_creation_plan', arguments: { plan_id: payload.plan_id }, agent,
+    const read = object((await executeToolFixture(context!, { name: 'get_creation_plan', arguments: { plan_id: payload.plan_id }, agent,
       callId: ToolCallId('read-panel-project-in-chat'), signal: new AbortController().signal })).value)
     expect(read).toMatchObject({ status: 'succeeded', plan_id: payload.plan_id,
       plan: { characters: [{ name: '小雨' }], shots: [{ title: '站台近景', character_ids: ['girl'], dialogue: '今天也要向前走' }] } })
@@ -1758,8 +1765,8 @@ describe('deployed Harness API through the real product Loader', () => {
     const { base, stateDir } = await boot(undefined, true, true)
     const cookie = await hostCookie(base)
     await signIn(base)
-    context!.sessions.create(SessionId('panel-chat'), { meta: { cwd: stateDir } })
-    context!.sessions.create(SessionId('chat-without-workspace'))
+    await createLiveSession(context!, { id: SessionId('panel-chat'), meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId('chat-without-workspace') })
     pricingRows = [
       { model_name: 'gpt-image-2', supported_endpoint_types: ['image-generation'] },
       { model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] },
@@ -1782,7 +1789,8 @@ describe('deployed Harness API through the real product Loader', () => {
         ...sample.cookie === undefined ? {} : { cookie: sample.cookie } },
       body: JSON.stringify({ prompt: '不能计费的测试请求', ...parameters, ...sample.fields }) })
       expect(response.status, sample.code).toBe(sample.status)
-      expect(await response.json()).toMatchObject({ ok: false, code: sample.code })
+      if (sample.cookie === undefined) expect(await response.text()).toBe('unauthorized')
+      else expect(await response.json()).toMatchObject({ ok: false, code: sample.code })
     }
     expect(calls.filter(call => call.path.includes('/v1/images/') || call.path === '/harness/v1/video/generations')).toEqual([])
     expect(await readdir(join(stateDir, 'creative-projects')).catch((error: unknown) => {
@@ -1795,7 +1803,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const { base, stateDir } = await boot(undefined, true, true)
     const cookie = await hostCookie(base)
     await signIn(base)
-    context!.sessions.create(SessionId('cancel-image-post'), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId('cancel-image-post'), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'gpt-image-2', supported_endpoint_types: ['image-generation'] }]
     imageResponse = { data: [{ b64_json: Buffer.from('should never be saved').toString('base64') }] }
     const submitted = Promise.withResolvers<undefined>()
@@ -1813,7 +1821,7 @@ describe('deployed Harness API through the real product Loader', () => {
     }, cookie)
     try {
       await submitted.promise
-      const [running] = projects(object(await (await fetch(base + '/api/creative/projects?session_id=cancel-image-post',
+      const [running] = projects(object(await (await ownerFetch(context!, base + '/api/creative/projects?session_id=cancel-image-post',
         { headers: { cookie } })).json()))
       expect(running).toMatchObject({ status: 'running', tasks: [{ status: 'running' }], outputs: [] })
       const fiber = [...context!.loader.entries()].find(entry => entry.options.name === '@deepseek-ai/dsh-credits-index')?.fiber
@@ -1824,7 +1832,7 @@ describe('deployed Harness API through the real product Loader', () => {
       expect(calls.filter(call => call.path.startsWith('/harness/v1/images/')).map(call => call.path)).toEqual(['/harness/v1/images/generations'])
       const record = object(JSON.parse(await readFile(join(stateDir, 'creative-projects', String(running!.id), 'project.json'), 'utf8')))
       expect(record.operations).toMatchObject([{ status: 'unknown', outputs: [], submissionStarted: true }])
-      expect((await fetch(base + '/api/creative/projects?session_id=cancel-image-post', { headers: { cookie } })).status).toBe(404)
+      expect((await ownerFetch(context!, base + '/api/creative/projects?session_id=cancel-image-post', { headers: { cookie } })).status).toBe(404)
     } finally {
       release.resolve(undefined)
       await generation
@@ -1835,7 +1843,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const { base, stateDir } = await boot(undefined, true, true)
     const cookie = await hostCookie(base)
     await signIn(base)
-    context!.sessions.create(SessionId('cancel-image-capture'), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId('cancel-image-capture'), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'gpt-image-2', supported_endpoint_types: ['image-generation'] }]
     imageResponse = { data: [{ b64_json: Buffer.from('should not be submitted').toString('base64') }] }
     const storage = context!.get('artifactStorage')
@@ -1880,7 +1888,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const { base, stateDir } = await boot(undefined, true, true)
     const cookie = await hostCookie(base)
     await signIn(base)
-    context!.sessions.create(SessionId('changing-video-account'), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId('changing-video-account'), meta: { cwd: stateDir } })
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
     videoTaskStatus = 'SUCCESS'
     const entered = Promise.withResolvers<undefined>()
@@ -1936,7 +1944,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const callId = ToolCallId('untrusted-image')
     agent.session.append('tool/call', { turn: 2, step: 1, callId, name: 'generate_image', arguments: JSON.stringify(args) })
     const before = calls.length
-    const listed = await context!.tools.execute({ agent, name: 'generate_image', arguments: args,
+    const listed = await executeToolFixture(context!, { agent, name: 'generate_image', arguments: args,
       callId, signal: new AbortController().signal })
     expect(listed.isError).toBe(false)
     expect(listed.value).toMatchObject({ status: 'failed', code: 'CREATIVE_IMAGE_INTENT_UNAVAILABLE' })
@@ -2046,7 +2054,7 @@ describe('deployed Harness API through the real product Loader', () => {
     }
     expect(calls.filter(call => call.path === '/harness/v1/images/edits')).toHaveLength(4)
     expect(calls.filter(call => call.path === '/harness/v1/images/generations')).toEqual([])
-    expect(context!.tools.schemas().find(tool => tool.name === 'generate_image')).toMatchSnapshot('chat image reference tool')
+    expect(context!.tools.getAll().map(definition => projectToolSchema(definition, true)).find(tool => tool.name === 'generate_image')).toMatchSnapshot('chat image reference tool')
   }, 15_000)
 
   it.each(['panel', 'chat'] as const)('uploads internal image references before the shared generation task through %s', async (entry) => {
@@ -2072,7 +2080,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const prompt = '保留妈妈和孩子的外貌，换成温暖的客厅'
     let saved: string
     if (entry === 'panel') {
-      context!.sessions.create(SessionId('internal-image-chat'), { meta: { cwd: stateDir } })
+      await createLiveSession(context!, { id: SessionId('internal-image-chat'), meta: { cwd: stateDir } })
       const result = await post(base, '/api/image/generate', {
         session_id: 'internal-image-chat', account_id: '7', model, prompt, references,
       }, cookie)
@@ -2116,7 +2124,7 @@ describe('deployed Harness API through the real product Loader', () => {
     relayModels.push({ id: model, object: 'model', supported_endpoint_types: ['image-generation'] })
     pricingRows = [{ model_name: model, supported_endpoint_types: ['image-generation'] }]
     const agent = videoAgent(stateDir, 'invalid-internal-image-controls')
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     const generate = (extra: Record<string, unknown>) => entry === 'panel'
       ? post(base, '/api/image/generate', { session_id: agent.id, account_id: '7', model, prompt: 'Validate before billing',
         references: ['ma_missing'], ...extra }, cookie)
@@ -2154,7 +2162,7 @@ describe('deployed Harness API through the real product Loader', () => {
     imageResponse = { data: [{ b64_json: png.toString('base64') }] }
     const asset = await uploadImage(base, cookie, 'live-ratio-reference.png', png)
     const agent = videoAgent(stateDir, 'image-ratio-chat')
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     const referenceUrl = 'https://files.toapis.cn/uploads/live-ratio-reference.png'
     for (const resolution of ['1k', '2k', '4k']) {
       internalUploadResponses.push({ status: 200, body: { success: true, data: {
@@ -2192,7 +2200,7 @@ describe('deployed Harness API through the real product Loader', () => {
     } } })
     const references = [String(asset.assetId)]
     const agent = videoAgent(stateDir, 'image-tier-chat')
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     const generate = (tier: unknown) => entry === 'panel'
       ? post(base, '/api/image/generate', { session_id: agent.id, account_id: '7', model,
         prompt: '按参考图创作', references, resolution: tier }, cookie)
@@ -2232,11 +2240,11 @@ describe('deployed Harness API through the real product Loader', () => {
     upstreamGate = undefined
     const args = { plan_id: result.plan_id, operation_id: result.operation_id }
     if (entry === 'tool') {
-      expect(object((await context!.tools.execute({ name: 'query_image_task', arguments: args,
+      expect(object((await executeToolFixture(context!, { name: 'query_image_task', arguments: args,
         agent, callId: ToolCallId('query-original-image'), signal: new AbortController().signal })).value))
         .toMatchObject({ status: 'succeeded', task_id: 'fixture-image-task', request_id: 'fixture-image-request' })
     } else {
-      const response = await fetch(base + '/api/creative/image/recover', { method: 'POST',
+      const response = await ownerFetch(context!, base + '/api/creative/image/recover', { method: 'POST',
         headers: { cookie, 'content-type': 'application/json' },
         body: JSON.stringify({ session_id: agent.id, project_id: args.plan_id, operation_id: args.operation_id }) })
       expect(response.status).toBe(202)
@@ -2245,7 +2253,7 @@ describe('deployed Harness API through the real product Loader', () => {
     await vi.waitFor(async () => { expect(await listing()).toMatchObject([{ status: 'completed', tasks: [{ status: 'completed', canQuery: false }], outputs: [{ kind: 'image' }] }]) })
     expect(calls.filter(call => call.path === '/harness/toapis/v1/images/generations')).toHaveLength(1)
     expect(calls.filter(call => call.path.endsWith('/fixture-image-task')).length).toBeGreaterThanOrEqual(2)
-    expect(context!.tools.schemas().find(tool => tool.name === 'query_image_task')).toMatchSnapshot('GET-only retained image query tool')
+    expect(context!.tools.getAll().map(definition => projectToolSchema(definition, true)).find(tool => tool.name === 'query_image_task')).toMatchSnapshot('GET-only retained image query tool')
   })
 
   it.each(['create', 'poll'] as const)('preserves header-only recharge %s rate limits without creating another order', async (entry) => {
@@ -2258,7 +2266,7 @@ describe('deployed Harness API through the real product Loader', () => {
       }
     }
     const result = entry === 'create' ? await post(base, '/api/recharge/wechat', { amount: 1, ...expected })
-      : object(await (await fetch(base + '/api/recharge/wechat/order?' + new URLSearchParams({ outTradeNo: 'existing-order', ...expected }).toString())).json())
+      : object(await (await ownerFetch(context!, base + '/api/recharge/wechat/order?' + new URLSearchParams({ outTradeNo: 'existing-order', ...expected }).toString())).json())
     expect(result).toMatchObject({ ok: false, httpStatus: 429, retryAfterSeconds: 3,
       code: entry === 'create' ? 'RECHARGE_RATE_LIMITED' : 'ORDER_RATE_LIMITED' })
     expect(creations).toBe(0)
@@ -2274,7 +2282,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#bbccdd' } }).png().toBuffer()
     imageResponse = { data: [{ b64_json: png.toString('base64') }] }
     const agent = videoAgent(started.stateDir)
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: started.stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: started.stateDir } })
     const storage = context!.get('artifactStorage')
     if (storage === undefined) throw new Error('Expected managed image output')
     vi.spyOn(storage, 'write').mockRejectedValueOnce(new Error('fixture local disk temporarily unavailable'))
@@ -2292,19 +2300,19 @@ describe('deployed Harness API through the real product Loader', () => {
     if (restartProduct === undefined) throw new Error('Missing restart fixture')
     base = await restartProduct()
     cookie = await hostCookie(base)
-    const list = async () => projects(object(await (await fetch(base + '/api/creative/projects?session_id=' + agent.id, { headers: { cookie } })).json()))
+    const list = async () => projects(object(await (await ownerFetch(context!, base + '/api/creative/projects?session_id=' + agent.id, { headers: { cookie } })).json()))
     const retained = await list()
     expect(retained).toMatchObject([{ id: query.plan_id, tasks: [{ id: query.operation_id, status: 'unknown', canQuery: true, recovery: 'image-result' }] }])
     expect(JSON.stringify(retained)).not.toMatch(/imageResultRef|b64_json|ir_[a-f\d]{64}/u)
     const currentAgent = videoAgent(started.stateDir)
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: started.stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: started.stateDir } })
     if (entry === 'tool') {
-      const recovered = object((await context!.tools.execute({ name: 'query_image_task', arguments: query,
+      const recovered = object((await executeToolFixture(context!, { name: 'query_image_task', arguments: query,
         agent: currentAgent, callId: ToolCallId('save-original-sync-image'), signal: new AbortController().signal })).value)
       expect(recovered).toMatchObject({ status: 'succeeded' })
       expect(await readFile(String(recovered.path))).toEqual(png)
     } else {
-      const response = await fetch(base + '/api/creative/image/recover', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+      const response = await ownerFetch(context!, base + '/api/creative/image/recover', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
         body: JSON.stringify({ session_id: agent.id, project_id: query.plan_id, operation_id: query.operation_id }) })
       expect(response.status).toBe(202)
       expect(await response.json()).toMatchObject({ ok: true })
@@ -2345,7 +2353,7 @@ describe('deployed Harness API through the real product Loader', () => {
       imageReceipt: { phase: 'accepted', taskId: 'fixture-image-task', requestId: 'fixture-image-request' } }])
     const [retained] = projects(object(await (await fetch(base + '/api/creative/projects?session_id=reference-audio-chat', { headers: { cookie } })).json()))
     expect(retained).toMatchObject({ tasks: [{ canQuery: true, imageReceipt: { taskId: 'fixture-image-task' } }] })
-    const discover = async (args: object, owner = agent) => object((await context!.tools.execute({ name: 'query_image_task', arguments: args,
+    const discover = async (args: object, owner = agent) => object((await executeToolFixture(context!, { name: 'query_image_task', arguments: args,
       agent: owner, callId: ToolCallId('discover-retained-image'), signal: new AbortController().signal })).value)
     expect(await discover({})).toMatchObject({ status: 'listed', tasks: [{ plan_id: submitted.plan_id,
       operation_id: submitted.operation_id, status: 'unknown', can_query: true,
@@ -2354,7 +2362,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(await discover({ plan_id: 'unrelated-plan' })).toMatchObject({ status: 'listed', tasks: [] })
     expect(await discover({ operation_id: submitted.operation_id })).toMatchObject({ status: 'failed', code: 'CREATIVE_INVALID' })
     expect(calls.filter(call => call.path.endsWith('/fixture-image-task'))).toEqual([])
-    const recovered = object((await context!.tools.execute({ name: 'query_image_task', arguments: {
+    const recovered = object((await executeToolFixture(context!, { name: 'query_image_task', arguments: {
       plan_id: submitted.plan_id, operation_id: submitted.operation_id,
     }, agent, callId: ToolCallId('recover-interrupted-receipt-write'), signal: new AbortController().signal })).value)
     expect(recovered).toMatchObject({ status: 'succeeded', plan_id: submitted.plan_id, operation_id: submitted.operation_id,
@@ -2394,7 +2402,7 @@ describe('deployed Harness API through the real product Loader', () => {
     if (storage === undefined) throw new Error('Expected managed image output')
     const writes = vi.spyOn(storage, 'write')
     const args = { plan_id: submitted.plan_id, operation_id: submitted.operation_id }
-    const recovering = context!.tools.execute({ name: 'query_image_task', arguments: args, agent,
+    const recovering = executeToolFixture(context!, { name: 'query_image_task', arguments: args, agent,
       callId: ToolCallId('query-during-account-switch'), signal: new AbortController().signal })
     try {
       await entered.promise
@@ -2419,7 +2427,7 @@ describe('deployed Harness API through the real product Loader', () => {
       imageTaskStatus = 'succeeded'
       const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#aabbcc' } }).png().toBuffer()
       imageResponse = { data: [{ b64_json: png.toString('base64') }] }
-      const recovered = object((await context!.tools.execute({ name: 'query_image_task', arguments: args, agent,
+      const recovered = object((await executeToolFixture(context!, { name: 'query_image_task', arguments: args, agent,
         callId: ToolCallId('query-after-original-account-returned'), signal: new AbortController().signal })).value)
       expect(recovered).toMatchObject({ status: 'succeeded', plan_id: submitted.plan_id, operation_id: submitted.operation_id })
       expect(await readFile(String(recovered.path))).toEqual(png)
@@ -2458,7 +2466,7 @@ describe('deployed Harness API through the real product Loader', () => {
       await release.promise
       return retained
     })
-    const recovering = fetch(base + '/api/creative/image/recover', { method: 'POST',
+    const recovering = ownerFetch(context!, base + '/api/creative/image/recover', { method: 'POST',
       headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({
         session_id: agent.id, project_id: submitted.plan_id, operation_id: submitted.operation_id,
       }) })
@@ -2487,7 +2495,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const model = 'yunshu-internal-gpt-image-2'
     relayModels.push({ id: model, object: 'model', supported_endpoint_types: ['image-generation'] })
     pricingRows = [{ model_name: model, supported_endpoint_types: ['image-generation'] }]
-    context!.sessions.create(SessionId('uncertain-panel-image'), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId('uncertain-panel-image'), meta: { cwd: stateDir } })
     imageResponse = state === 'unknown' ? 'disconnect' : undefined
     imageTaskHttpStatus = 503
     const body = { session_id: 'uncertain-panel-image', account_id: '7', model, prompt: '一次付费的原始图片' }
@@ -2498,7 +2506,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(submitted.plan_id).toBeTypeOf('string')
     expect(submitted.operation_id).toBeTypeOf('string')
     for (const prompt of [body.prompt, '刷新后不应产生第二次付费']) {
-      const listed = projects(object(await (await fetch(base + '/api/creative/projects?session_id=uncertain-panel-image', { headers: { cookie } })).json()))
+      const listed = projects(object(await (await ownerFetch(context!, base + '/api/creative/projects?session_id=uncertain-panel-image', { headers: { cookie } })).json()))
       expect(listed).toMatchObject([{ id: submitted.plan_id, status: 'unknown', tasks: [{ id: submitted.operation_id, status: 'unknown' }] }])
       expect(listed).toHaveLength(1)
       expect(await post(base, '/api/image/generate', { ...body, prompt }, cookie)).toMatchObject({
@@ -2720,7 +2728,7 @@ describe('deployed Harness API through the real product Loader', () => {
     imageResponse = { data: [{ b64_json: png.toString('base64') }] }
     const agent = videoAgent(stateDir)
     let sequence = 0
-    const call = async (name: string, args: object, signal = new AbortController().signal) => object((await context!.tools.execute({
+    const call = async (name: string, args: object, signal = new AbortController().signal) => object((await executeToolFixture(context!, {
       name, arguments: args, agent, signal, callId: ToolCallId(`retained-image-purpose-${String(++sequence)}`) })).value)
     const plan = { kind: 'video', title: 'Original video', brief: 'One reference image',
       assets: [{ id: 'portrait', name: 'Material', kind: 'image', source_path_or_asset_id: '' }],
@@ -2753,7 +2761,7 @@ describe('deployed Harness API through the real product Loader', () => {
     await signIn(base)
     if (entry === 'tool') expect(await call('query_image_task', query)).toMatchObject({ status: 'succeeded', task_id: 'fixture-image-task' })
     else {
-      const response = await fetch(base + '/api/creative/image/recover', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+      const response = await ownerFetch(context!, base + '/api/creative/image/recover', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
         body: JSON.stringify({ session_id: agent.id, project_id: result.plan_id, operation_id: result.operation_id }) })
       expect(response.status).toBe(202)
     }
@@ -2770,7 +2778,7 @@ describe('deployed Harness API through the real product Loader', () => {
   it('lists generated video-plan character materials without marking storyboard shots complete', async () => {
     const { base, stateDir } = await boot(undefined, true, true)
     const origin = new URL(base).origin
-    const auth = await fetch(context!.connection.authenticatedUrl(origin + '/'), { redirect: 'manual' })
+    const auth = await fetch(tokenEntryUrl(context!, origin + '/'), { redirect: 'manual' })
     const cookie = auth.headers.get('set-cookie')?.split(';')[0]
     if (cookie === undefined) throw new Error('Expected authenticated Host cookie')
     await signIn(base)
@@ -2872,19 +2880,19 @@ describe('deployed Harness API through the real product Loader', () => {
   it('publishes chat plans and real image outputs through authenticated account/chat media routes', async () => {
     const { base, stateDir } = await boot(undefined, true, true)
     const origin = new URL(base).origin
-    const exchanged = await fetch(context!.connection.authenticatedUrl(origin + '/'), { redirect: 'manual' })
+    const exchanged = await fetch(tokenEntryUrl(context!, origin + '/'), { redirect: 'manual' })
     const cookie = exchanged.headers.get('set-cookie')?.split(';')[0]
     if (cookie === undefined) throw new Error('Expected real Host browser authentication')
     expect((await fetch(base + '/api/creative/projects?session_id=reference-audio-chat')).status).toBe(401)
     await signIn(base)
     const agent = videoAgent(stateDir)
-    const plan = object((await context!.tools.execute({ callId: ToolCallId('plan'), name: 'update_creation_plan', agent, signal: new AbortController().signal, arguments: {
+    const plan = object((await executeToolFixture(context!, { callId: ToolCallId('plan'), name: 'update_creation_plan', agent, signal: new AbortController().signal, arguments: {
       kind: 'image', title: '动漫角色', brief: '红围巾女孩', style: '动漫',
       characters: [{ id: 'girl', name: '小雨', appearance: '黑色长发', clothing: '红围巾' }],
       shots: [{ id: 'portrait', order: 1, title: '人物近景', prompt: '红围巾女孩的侧脸', character_ids: ['girl'] }],
     } })).value)
     expect(plan.status).toBe('saved')
-    expect(context!.tools.schemas().find(tool => tool.name === 'update_creation_plan')).toMatchSnapshot('structured creation plan tool')
+    expect(context!.tools.getAll().map(definition => projectToolSchema(definition, true)).find(tool => tool.name === 'update_creation_plan')).toMatchSnapshot('structured creation plan tool')
     const query = base + '/api/creative/projects?session_id=reference-audio-chat'
     const before = object(await (await fetch(query, { headers: { cookie } })).json())
     expect(object(before.payload).projects).toMatchObject([{ id: plan.plan_id, status: 'planned', outputs: [], characters: [{ name: '小雨' }] }])
@@ -2914,7 +2922,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect((await fetch(origin + url, { method: 'HEAD', headers: { cookie } })).headers.get('content-length')).toBe(String(imageBytes.length))
     expect((await fetch(origin + url)).status).toBe(401)
     expect((await fetch(origin + url.replace('reference-audio-chat', 'other-chat'), { headers: { cookie } })).status).toBe(404)
-    expect(object(object(await (await fetch(base + '/api/creative/projects?session_id=other-chat', { headers: { cookie } })).json()).payload).projects).toEqual([])
+    expect(object(object(await (await ownerFetch(context!, base + '/api/creative/projects?session_id=other-chat', { headers: { cookie } })).json()).payload).projects).toEqual([])
     expect(JSON.stringify(after)).not.toMatch(/access-user|sk-owned-relay|sessionFingerprint|reference-audio-chat.*workspaceRoot/u)
     await post(base, '/api/session/logout', {})
     const loggedOut = await fetch(query, { headers: { cookie } })
@@ -3058,7 +3066,7 @@ describe('deployed Harness API through the real product Loader', () => {
     delete partial.manifest.segments[0]!.publishedPath
     await writeFile(join(options.stateDirectory, partial.manifest.id, 'manifest.json'), JSON.stringify(partial.manifest))
     const before = calls.length
-    const response = await fetch(base + '/api/creative/projects?session_id=library-video-chat', { headers: { cookie } })
+    const response = await ownerFetch(context!, base + '/api/creative/projects?session_id=library-video-chat', { headers: { cookie } })
     expect(response.status).toBe(200)
     const retained = await readVideoProject(options, partial.manifest.id, owner.sessionId, stateDir, provider.identity)
     const recoveredPath = retained.segments[0]!.publishedPath!
@@ -3072,7 +3080,7 @@ describe('deployed Harness API through the real product Loader', () => {
     await writeFile(join(options.stateDirectory, partial.manifest.id, 'manifest.json'), JSON.stringify(retained))
     const outputDirectory = partial.manifest.publicationDirectory!
     await rename(outputDirectory, outputDirectory + '-offline')
-    const offline = await fetch(base + '/api/creative/projects?session_id=library-video-chat', { headers: { cookie } })
+    const offline = await ownerFetch(context!, base + '/api/creative/projects?session_id=library-video-chat', { headers: { cookie } })
     expect(offline.status).toBe(200)
     const preserved = projects(object(await offline.json()))
     expect(preserved).toHaveLength(3)
@@ -3083,7 +3091,7 @@ describe('deployed Harness API through the real product Loader', () => {
     })
     expect(submitted).toBe(2)
     await rename(outputDirectory + '-offline', outputDirectory)
-    const refreshed = projects(object(await (await fetch(base + '/api/creative/projects?session_id=library-video-chat',
+    const refreshed = projects(object(await (await ownerFetch(context!, base + '/api/creative/projects?session_id=library-video-chat',
       { headers: { cookie } })).json()))
     expect(refreshed.find(project => Array.isArray(project.tasks)
       && object(project.tasks[0]).videoProjectId === partial.manifest.id)?.errorCode).toBe('PROVIDER_TASK_FAILED')
@@ -3584,7 +3592,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const linked = entry === 'linked-panel'
     const { base, stateDir } = await boot(undefined, linked, linked, undefined, {}, 'desktop')
     const cookie = linked ? await hostCookie(base) : undefined
-    if (linked) context!.sessions.create(SessionId('panel-video-chat'), { meta: { cwd: stateDir } })
+    if (linked) await createLiveSession(context!, { id: SessionId('panel-video-chat'), meta: { cwd: stateDir } })
     await signIn(base)
     pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'], enable_groups: ['default'] }]
     videoTaskStatus = 'SUCCESS'
@@ -3599,7 +3607,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(await readFile(path)).toEqual(generatedVideo)
     if (linked) {
       const payload = object(outcome.payload)
-      const project = projects(object(await (await fetch(base + '/api/creative/projects?session_id=panel-video-chat',
+      const project = projects(object(await (await ownerFetch(context!, base + '/api/creative/projects?session_id=panel-video-chat',
         { headers: { cookie: cookie! } })).json()))[0]
       expect(project).toMatchObject({ id: payload.plan_id, sessionId: 'panel-video-chat', kind: 'video', status: 'completed',
         completedShots: 1, totalShots: 1, shots: [{ id: 'shot_1', durationSeconds: 4, status: 'completed', outputs: [{ kind: 'video' }] }],
@@ -4079,7 +4087,7 @@ describe('deployed Harness API through the real product Loader', () => {
     pricingRows = [['both-inputs', '/v1/images/generations'], ['edits-only', '/v1/images/edits'], ['unknown-protocol', '/custom/images']]
       .map(([model_name, route]) => ({ model_name, kind: 'image', route, parameters }))
     relayModels.push(...pricingRows.map(row => ({ id: String(object(row).model_name), object: 'model', supported_endpoint_types: ['image-generation'] })))
-    const listed = await context!.tools.execute({ name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
+    const listed = await executeToolFixture(context!, { name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
       callId: ToolCallId('image-input-modes'), signal: new AbortController().signal })
     const models = object(listed.value).models
     if (!Array.isArray(models)) throw new Error('Expected image modes')
@@ -4108,7 +4116,7 @@ describe('deployed Harness API through the real product Loader', () => {
       { model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] },
     ]
     relayModels.push(...[internal, 'qwen-image'].map(id => ({ id, object: 'model', supported_endpoint_types: ['image-generation'] })))
-    const listed = await context!.tools.execute({ name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
+    const listed = await executeToolFixture(context!, { name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
       callId: ToolCallId('image-catalog'), signal: new AbortController().signal })
     expect(listed.isError).toBe(false)
     expect(listed.value).toMatchSnapshot('account image controls')
@@ -4128,7 +4136,7 @@ describe('deployed Harness API through the real product Loader', () => {
       model_name, supported_endpoint_types: ['image-generation'],
     }))
     relayModels.push(...pricingRows.map(row => ({ id: String(object(row).model_name), object: 'model', supported_endpoint_types: ['image-generation'] })))
-    const listed = await context!.tools.execute({ name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
+    const listed = await executeToolFixture(context!, { name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
       callId: ToolCallId('old-image-catalog'), signal: new AbortController().signal })
     expect(listed.value).toMatchSnapshot('old and unknown image controls')
     expect(object(listed.value).models).toMatchObject([
@@ -4142,7 +4150,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const { base, stateDir } = await boot()
     await signIn(base)
     pricingRows = [{ model_name: 'gpt-image-1', supported_endpoint_types: ['image-generation'] }]
-    const listed = await context!.tools.execute({ name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
+    const listed = await executeToolFixture(context!, { name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
       callId: ToolCallId('empty-image-catalog'), signal: new AbortController().signal })
     expect(listed.value).toMatchObject({ status: 'listed', models: [] })
   })
@@ -4154,7 +4162,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const { base, stateDir } = await boot()
     await signIn(base)
     modelsStatus = status
-    const listed = await context!.tools.execute({ name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
+    const listed = await executeToolFixture(context!, { name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
       callId: ToolCallId('image-http-failure'), signal: new AbortController().signal })
     expect(listed.isError).toBe(false)
     expect(listed.value).toMatchObject({ status: 'failed', code })
@@ -4166,7 +4174,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const { base, stateDir } = await boot()
     await signIn(base)
     upstreamGate = async (path, response) => { if (path === '/harness/api/pricing') response.destroy() }
-    const listed = await context!.tools.execute({ name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
+    const listed = await executeToolFixture(context!, { name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
       callId: ToolCallId('image-network-failure'), signal: new AbortController().signal })
     expect(listed.value).toMatchObject({ status: 'failed', code: 'IMAGE_MODELS_TRANSPORT' })
     expect(JSON.stringify(listed)).not.toMatch(/sk-owned-relay|access-user|ECONN|stack|服务器错误/u)
@@ -4176,16 +4184,16 @@ describe('deployed Harness API through the real product Loader', () => {
 
   it('requires login for image model discovery and unregisters its visible schema when unloaded', async () => {
     const { stateDir } = await boot()
-    const schema = context!.tools.schemas().find(tool => tool.name === 'list_image_models')
+    const schema = context!.tools.getAll().map(definition => projectToolSchema(definition, true)).find(tool => tool.name === 'list_image_models')
     expect(schema).toMatchSnapshot('image catalog tool schema')
     expect(context!.tools.get('list_image_models')?.output.schema).toMatchSnapshot('image catalog output schema')
-    const listed = await context!.tools.execute({ name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
+    const listed = await executeToolFixture(context!, { name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
       callId: ToolCallId('image-login-required'), signal: new AbortController().signal })
     expect(listed.value).toMatchObject({ status: 'failed', code: 'IMAGE_MODELS_AUTH_REQUIRED' })
     const fiber = [...context!.loader.entries()].find(entry => entry.options.name === '@deepseek-ai/dsh-credits-index')?.fiber
     if (fiber === undefined) throw new Error('Expected the loaded credits plugin')
     await fiber.dispose()
-    expect(context!.tools.schemas().some(tool => tool.name === 'list_image_models')).toBe(false)
+    expect(context!.tools.getAll().map(definition => projectToolSchema(definition, true)).some(tool => tool.name === 'list_image_models')).toBe(false)
   })
 
   it('discards image model controls if the login changes before the read completes', async () => {
@@ -4200,7 +4208,7 @@ describe('deployed Harness API through the real product Loader', () => {
       started.resolve(undefined)
       await held.promise
     }
-    const listing = context!.tools.execute({ name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
+    const listing = executeToolFixture(context!, { name: 'list_image_models', arguments: {}, agent: videoAgent(stateDir),
       callId: ToolCallId('image-account-change'), signal: new AbortController().signal })
     try {
       await started.promise
@@ -4219,7 +4227,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const model = 'k2-sd2.5-720p'
     pricingRows = ['MiniMax-H3', model, 'model_5'].map(model_name => ({ model_name, supported_endpoint_types: ['openai-video'] }))
     relayModels.push({ id: model, object: 'model', supported_endpoint_types: ['openai-video'] })
-    const listed = await context!.tools.execute({ name: 'list_video_models', arguments: {}, agent: videoAgent(stateDir),
+    const listed = await executeToolFixture(context!, { name: 'list_video_models', arguments: {}, agent: videoAgent(stateDir),
       callId: ToolCallId('video-catalog'), signal: new AbortController().signal })
     expect(listed.isError ? listed.error : undefined).toBeUndefined()
     const result = object(listed.value)
@@ -4254,8 +4262,8 @@ describe('deployed Harness API through the real product Loader', () => {
     ] as const
     pricingRows = cases.map(([model_name]) => ({ model_name, display_name: `云枢视频 ${model_name}`, supported_endpoint_types: ['openai-video'] }))
     relayModels.push(...cases.map(([id]) => ({ id, object: 'model', supported_endpoint_types: ['openai-video'] })))
-    context!.sessions.create(SessionId('blackrx-json'), { meta: { cwd: stateDir } })
-    const catalog = object(await (await fetch(base + '/api/media/catalog')).json())
+    await createLiveSession(context!, { id: SessionId('blackrx-json'), meta: { cwd: stateDir } })
+    const catalog = object(await (await ownerFetch(context!, base + '/api/media/catalog')).json())
     const video = object(catalog.payload).video
     expect(Array.isArray(video) && video.map(model => object(model).displayName)).toEqual(cases.map(([id]) => `云枢视频 ${id}`))
     videoTaskStatus = 'SUCCESS'
@@ -4292,14 +4300,14 @@ describe('deployed Harness API through the real product Loader', () => {
     const model = 'k2-sd2.5-720p'
     pricingRows = [{ model_name: model, supported_endpoint_types: ['openai-video'] }]
     relayModels.push({ id: model, object: 'model', supported_endpoint_types: ['openai-video'] })
-    context!.sessions.create(SessionId('blackrx-references'), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId('blackrx-references'), meta: { cwd: stateDir } })
     const png = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#5533cc' } }).png().toBuffer()
     const first = await uploadImage(base, cookie, 'reference-one.png', png)
     const second = await uploadImage(base, cookie, 'reference-two.png', png)
     const video = generatedVideo
     const audio = Buffer.from('RIFF0000WAVEdata', 'ascii')
     const upload = async (type: string, filename: string, bytes: Buffer): Promise<string> => {
-      const response = await fetch(base + '/api/assets', { method: 'POST', headers: {
+      const response = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: {
         cookie, 'content-type': type, 'x-file-name': filename, 'x-idempotency-key': filename,
       }, body: new Uint8Array(bytes) })
       const result = object(await response.json())
@@ -4409,7 +4417,7 @@ describe('deployed Harness API through the real product Loader', () => {
       create: { width: 3, height: 2, channels: 3, background: '#663399' },
     }).png().toBuffer())
     const upload = async (type: string, filename: string, bytes: Buffer): Promise<string> => {
-      const response = await fetch(base + '/api/assets', { method: 'POST', headers: {
+      const response = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: {
         'content-type': type, 'x-file-name': filename, 'x-idempotency-key': filename,
       }, body: new Uint8Array(bytes) })
       const answer = object(await response.json())
@@ -4483,7 +4491,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const agent = videoAgent(stateDir, `actual-media-${kind}-${entry}`)
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     const endpoints = kind === 'image' ? ['image-generation'] : ['openai-video']
     relayModels.push({ id: model, object: 'model', supported_endpoint_types: endpoints })
     pricingRows = [{ model_name: model, supported_endpoint_types: endpoints },
@@ -4510,7 +4518,7 @@ describe('deployed Harness API through the real product Loader', () => {
     })).value)
     expect(first).toMatchObject({ code: recover ? `${kind.toUpperCase()}_STATUS_INVALID` : 'media_account_capacity_exhausted',
       submission_state: recover ? 'pending' : 'failed', task_id: taskId, request_id: 'media-wire-request' })
-    const listing = async () => projects(object(await (await fetch(base + `/api/creative/projects?session_id=${agent.id}`, { headers: { cookie } })).json()))
+    const listing = async () => projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${agent.id}`, { headers: { cookie } })).json()))
     const retained = (await listing())[0]!
     if (!Array.isArray(retained.tasks)) throw new Error('Expected a durable original media operation')
     const operation = object(retained.tasks[0])
@@ -4521,12 +4529,12 @@ describe('deployed Harness API through the real product Loader', () => {
     if (recover) {
       mediaWireReplies.push({ method: canonical.method, path: canonical.path, status: canonical.http_status, body: canonical.response })
       if (entry === 'tool') {
-        expect(object((await context!.tools.execute({ name: kind === 'image' ? 'query_image_task' : 'query_video_task',
+        expect(object((await executeToolFixture(context!, { name: kind === 'image' ? 'query_image_task' : 'query_video_task',
           arguments: { plan_id: retained.id, operation_id: operation.id }, agent,
           callId: ToolCallId('actual-media-original-get'), signal: new AbortController().signal })).value))
           .toMatchObject({ status: 'failed', code: 'MEDIA_SUBMISSION_NOT_SENT', task_id: taskId })
       } else {
-        const response = await fetch(base + `/api/creative/${kind}/recover`, { method: 'POST',
+        const response = await ownerFetch(context!, base + `/api/creative/${kind}/recover`, { method: 'POST',
           headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({
             session_id: agent.id, project_id: retained.id, operation_id: operation.id,
           }) })
@@ -4551,7 +4559,7 @@ describe('deployed Harness API through the real product Loader', () => {
       const cookie = await hostCookie(base)
       await signIn(base)
       const agent = videoAgent(stateDir, `media-canonical-${kind}-${String(status)}`)
-      context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+      await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
       const model = capacity.response.model
       const endpoint = kind === 'image' ? ['image-generation'] : ['openai-video']
       relayModels.push({ id: model, object: 'model', supported_endpoint_types: endpoint })
@@ -4565,7 +4573,7 @@ describe('deployed Harness API through the real product Loader', () => {
         ...kind === 'video' ? { durationSeconds: 10, resolution: '1792x1024' } : {},
       }, cookie)
       expect(first).toMatchObject({ submission_state: 'pending', task_id: capacity.response.id })
-      const listing = async () => projects(object(await (await fetch(base + `/api/creative/projects?session_id=${agent.id}`, { headers: { cookie } })).json()))
+      const listing = async () => projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${agent.id}`, { headers: { cookie } })).json()))
       const retained = (await listing())[0]!
       if (!Array.isArray(retained.tasks)) throw new Error('Expected the retained original media task')
       const operation = object(retained.tasks[0])
@@ -4573,7 +4581,7 @@ describe('deployed Harness API through the real product Loader', () => {
         body: status === 401 ? canonical.response : {} })
       if (status === 404) mediaWireReplies.push({ method: 'GET', path: capacity.path + '/' + capacity.response.id,
         status: 200, body: { id: capacity.response.id, status: 'FAILURE', media_submission_receipt: null } })
-      const queried = object((await context!.tools.execute({ name: kind === 'image' ? 'query_image_task' : 'query_video_task',
+      const queried = object((await executeToolFixture(context!, { name: kind === 'image' ? 'query_image_task' : 'query_video_task',
         arguments: { plan_id: retained.id, operation_id: operation.id }, agent, callId: ToolCallId('canonical-fallback-original-get'),
         signal: new AbortController().signal })).value)
       expect(queried).toMatchObject({ status: 'pending', task_id: capacity.response.id })
@@ -4595,7 +4603,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cookie = await hostCookie(base)
     await signIn(base)
     const agent = videoAgent(stateDir, `media-unknown-${entry}`)
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     const model = unknown.response.model
     relayModels.push({ id: model, object: 'model', supported_endpoint_types: ['openai-video'] })
     pricingRows = [{ model_name: model, supported_endpoint_types: ['openai-video'] },
@@ -4613,14 +4621,14 @@ describe('deployed Harness API through the real product Loader', () => {
     }, cookie) : object((await requestVideo({ name: 'generate_video', arguments: args, agent,
       callId: ToolCallId('actual-media-unknown'), signal: new AbortController().signal })).value)
     expect(first).toMatchObject({ submission_state: 'pending', task_id: unknown.response.id, code: 'VIDEO_STATUS_INVALID' })
-    const listing = async () => projects(object(await (await fetch(base + `/api/creative/projects?session_id=${agent.id}`, { headers: { cookie } })).json()))
+    const listing = async () => projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${agent.id}`, { headers: { cookie } })).json()))
     const retained = (await listing())[0]!
     if (!Array.isArray(retained.tasks)) throw new Error('Expected retained original video operation')
     const operation = object(retained.tasks[0])
     expect(operation).toMatchObject({ status: 'unknown', canQuery: true,
       videoReceipt: { taskId: unknown.response.id, route: unknown.path, phase: 'accepted' } })
     mediaWireReplies.push({ method: 'GET', path: original.path, status: original.http_status, body: original.response })
-    const queried = object((await context!.tools.execute({ name: 'query_video_task',
+    const queried = object((await executeToolFixture(context!, { name: 'query_video_task',
       arguments: { plan_id: retained.id, operation_id: operation.id }, agent,
       callId: ToolCallId('actual-media-unknown-query'), signal: new AbortController().signal })).value)
     expect(queried).toMatchObject({ status: 'pending', task_id: unknown.response.id, code: 'VIDEO_STATUS_INVALID' })
@@ -4680,7 +4688,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(calls.filter(call => call.path === '/harness/v1/video/quote')).toHaveLength(2)
     videoTaskStatus = 'SUCCESS'
     expect(object((await invoke('MiniMax-H3', true)).value)).toMatchObject({ status: 'succeeded', model: 'MiniMax-H3' })
-    expect(context!.sessionProjections.stateOf(agent.session, 'videoGenerationIntent')?.requests).toHaveLength(2)
+    expect((await context!.sessionProjections.register(videoGenerationIntentProjection)).stateOf(agent.session)?.requests).toHaveLength(2)
     expect(cards).toBe(1)
     expect(calls.filter(call => call.path === '/harness/v1/video/quote')).toHaveLength(2)
     expect(calls.filter(call => call.path === '/harness/v1/videos')).toHaveLength(0)
@@ -4709,14 +4717,14 @@ describe('deployed Harness API through the real product Loader', () => {
       priceCards.push(labels)
       return { answers: [{ id: 'video-model-price-choice', selected: ['使用 bt-seedance-2.0（约 ¥2.499994）'] }] }
     })
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     videoTaskStatus = 'SUCCESS'
     const abort = new AbortController()
     upstreamGate = async (path) => { if (path === '/harness/v1/videos/fixture-video-task') abort.abort() }
     await requestVideo({ name: 'generate_video', arguments: {
       prompt: 'One accepted ten second task', model, duration_seconds: 10, resolution: '1792x1024',
     }, agent, callId: ToolCallId('blackrx-stop'), signal: abort.signal })
-    const listing = async () => projects(object(await (await fetch(base + '/api/creative/projects?session_id=blackrx-recovery', { headers: { cookie } })).json()))
+    const listing = async () => projects(object(await (await ownerFetch(context!, base + '/api/creative/projects?session_id=blackrx-recovery', { headers: { cookie } })).json()))
     expect(await listing()).toMatchObject([{ status: 'unknown', tasks: [{ status: 'unknown', canQuery: true,
       videoReceipt: { route: '/v1/videos', model, taskId: 'fixture-video-task', phase: 'accepted' } }] }])
     const project = (await listing())[0]!
@@ -4734,10 +4742,10 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(await listing()).toHaveLength(1)
     upstreamGate = undefined
     if (entry === 'tool') {
-      expect(object((await context!.tools.execute({ name: 'query_video_task', arguments: { plan_id: planId, operation_id: operationId },
+      expect(object((await executeToolFixture(context!, { name: 'query_video_task', arguments: { plan_id: planId, operation_id: operationId },
         agent, callId: ToolCallId('blackrx-get-original'), signal: new AbortController().signal })).value)).toMatchObject({ status: 'succeeded', task_id: 'fixture-video-task' })
     } else {
-      const response = await fetch(base + '/api/creative/video/recover', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+      const response = await ownerFetch(context!, base + '/api/creative/video/recover', { method: 'POST', headers: { cookie, 'content-type': 'application/json' },
         body: JSON.stringify({ session_id: agent.id, project_id: planId, operation_id: operationId }) })
       expect(response.status).toBe(202)
       expect(object(await response.json()).ok).toBe(true)
@@ -4785,7 +4793,7 @@ describe('deployed Harness API through the real product Loader', () => {
     pricingRows.push({ model_name: modelId, supported_endpoint_types: ['openai-video'] })
     relayModels.push({ id: modelId, object: 'model', supported_endpoint_types: ['openai-video'] })
     videoTaskStatus = 'SUCCESS'
-    context!.sessions.create(SessionId(agent.id), { meta: { cwd: stateDir } })
+    await createLiveSession(context!, { id: SessionId(agent.id), meta: { cwd: stateDir } })
     expect(await post(base, '/api/video/tasks?source=newapi-generate', {
       session_id: agent.id, account_id: '7', model: modelId, prompt: 'A separate authorized video', durationSeconds: 10,
     }, await hostCookie(base))).toMatchObject({ ok: true })
@@ -4835,7 +4843,7 @@ describe('deployed Harness API through the real product Loader', () => {
       relayModels.push({ id: model, object: 'model', supported_endpoint_types: ['openai-video'] })
       const png = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#cc5522' } }).png().toBuffer()
       const image = await uploadImage(base, '', 'ark-reference.png', png)
-      const response = await fetch(base + '/api/assets', { method: 'POST', headers: {
+      const response = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: {
         'content-type': 'video/mp4', 'x-file-name': 'ark-reference.mp4', 'x-idempotency-key': 'ark-reference-video',
       }, body: new Uint8Array(generatedVideo) })
       const video = object(await response.json())
@@ -4913,7 +4921,7 @@ describe('deployed Harness API through the real product Loader', () => {
       .toMatchObject({ ok: false, code: 'RATIO_NOT_SUPPORTED' })
     expect(calls.filter(call => call.path === '/harness/v1/videos')).toHaveLength(0)
     pricingRows = [{ ...row, parameters: { ratio: { enum: ['16:9', 'adaptive'] } } }]
-    const listed = await context!.tools.execute({ callId: ToolCallId('frame-ratios'), name: 'list_video_models', arguments: {},
+    const listed = await executeToolFixture(context!, { callId: ToolCallId('frame-ratios'), name: 'list_video_models', arguments: {},
       agent: videoAgent(stateDir), signal: new AbortController().signal })
     expect(listed.value).toMatchObject({ status: 'listed', models: [expect.objectContaining({ id: model, frame_ratios: ['adaptive'], mix_frames_and_references: false })] })
     expect(await post(base, '/api/video/tasks?source=newapi-generate', body)).toMatchObject({ ok: false, code: 'NO_TASK_ID' })
@@ -5001,7 +5009,7 @@ describe('deployed Harness API through the real product Loader', () => {
       const mediaType = kind === 'image' ? 'image/png' : kind === 'video' ? 'video/mp4' : 'audio/wav'
       const bytes = kind === 'image' ? await sharp({ create: { width: 2, height: 2, channels: 3, background: '#123456' } }).png().toBuffer()
         : kind === 'video' ? generatedVideo : Buffer.from('RIFF0000WAVEdata', 'ascii')
-      const response = await fetch(base + '/api/assets', { method: 'POST', headers: { 'content-type': mediaType,
+      const response = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: { 'content-type': mediaType,
         'x-file-name': 'owned-reference', 'x-idempotency-key': 'owned-reference' }, body: new Uint8Array(bytes) })
       const uploaded = object(await response.json())
       expect(uploaded.ok).toBe(true)
@@ -5027,7 +5035,7 @@ describe('deployed Harness API through the real product Loader', () => {
       const { base, stateDir } = await boot()
       await signIn(base)
       pricingRows = [{ model_name: 'MiniMax-H3', supported_endpoint_types: ['openai-video'] }]
-      const uploaded = await fetch(base + '/api/assets', { method: 'POST', headers: { 'content-type': 'video/mp4',
+      const uploaded = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: { 'content-type': 'video/mp4',
         'x-file-name': 'panel-reference.mp4', 'x-idempotency-key': 'panel-reference' }, body: new Uint8Array(generatedVideo) })
       const asset = object(object(await uploaded.json()).asset)
       const path = join(stateDir, 'refs', String(asset.filename) + '.json')
@@ -5061,7 +5069,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(calls.filter(call => call.path === '/harness/v1/video/generations')).toHaveLength(0)
 
     const upload = async (type: string, name: string, bytes: Buffer): Promise<string> => {
-      const response = await fetch(base + '/api/assets', { method: 'POST', headers: {
+      const response = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: {
         'content-type': type, 'x-file-name': name, 'x-idempotency-key': name,
       }, body: new Uint8Array(bytes) })
       const result = object(await response.json())
@@ -5105,7 +5113,7 @@ describe('deployed Harness API through the real product Loader', () => {
       ['audio/wav', Buffer.from('not a wave')], ['audio/mpeg', Buffer.from('not an mp3')],
       ['audio/ogg', Buffer.from('OggS')], ['audio/mpeg', Buffer.alloc(15 * 1024 * 1024 + 1)],
     ] as const) {
-      const response = await fetch(base + '/api/assets', { method: 'POST', headers: {
+      const response = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: {
         'content-type': type, 'x-file-name': 'invalid', 'x-idempotency-key': 'invalid',
       }, body: new Uint8Array(bytes) })
       expect(await response.json()).toMatchObject({ ok: false, code: 'MEDIA_ASSET_REQUEST_INVALID' })
@@ -5145,14 +5153,14 @@ describe('deployed Harness API through the real product Loader', () => {
     await signIn(base)
     expect(await context?.credentials.resolve(relayRef)).toMatchObject({ value: 'sk-owned-relay' })
     expect(JSON.parse(await readFile(join(stateDir, 'session.json'), 'utf8'))).toMatchObject({ backendBaseUrl: api })
-    const summary = object(await (await fetch(base + '/api/summary')).json())
+    const summary = object(await (await ownerFetch(context!, base + '/api/summary')).json())
     expect(summary).toMatchObject({ ok: true, balance: { credits: 1000 } })
     const challenge = calls.find(call => call.path.endsWith('/phone/challenge'))
     const login = calls.find(call => call.path.endsWith('/phone/login'))
     expect(challenge?.body).toEqual({ phone_e164: '+8613800000000', idempotency_key: 'challenge-one', contract_version: 2 })
     expect(login?.body).toEqual({ phone_e164: '+8613800000000', code: '123456', challenge_id: '+8613800000000', idempotency_key: 'login-one', contract_version: 2 })
     expect(calls.find(call => call.path.endsWith('/user/self'))?.authorization).toBe('Bearer access-user')
-    expect(await (await fetch(base + '/api/models?source=newapi')).json()).toMatchObject({
+    expect(await (await ownerFetch(context!, base + '/api/models?source=newapi')).json()).toMatchObject({
       ok: true, chat: ['deepseek-v4-flash'], image: ['gpt-image-2'], video: ['MiniMax-H3'],
     })
     expect(calls.find(call => call.path.endsWith('/v1/models'))?.authorization).toBe('Bearer sk-owned-relay')
@@ -5171,9 +5179,9 @@ describe('deployed Harness API through the real product Loader', () => {
     quotaPerUnit = 1_000_000
     exchangeRate = 4
     balanceQuota = 250_000
-    expect(await (await fetch(base + '/api/summary')).json()).toMatchObject({ ok: true, balance: { credits: 1000, yuan: 1 } })
+    expect(await (await ownerFetch(context!, base + '/api/summary')).json()).toMatchObject({ ok: true, balance: { credits: 1000, yuan: 1 } })
     statusAvailable = false
-    const failed = object(await (await fetch(base + '/api/summary')).json())
+    const failed = object(await (await ownerFetch(context!, base + '/api/summary')).json())
     expect(failed.ok).toBe(false)
     expect(failed.balance).toBeNull()
   })
@@ -5188,7 +5196,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(created).toMatchObject({ ok: true, payload: { outTradeNo: 'order-one', amount: 1, points: 1000 } })
     expect(object(created.payload).qrCodeDataUrl).toMatch(/^data:image\/png;base64,/u)
     expect(calls.find(call => call.path.endsWith('/wechat/native'))).toMatchObject({ authorization: 'Bearer access-user', body: { amount: 1 } })
-    const order: unknown = await (await fetch(base + '/api/recharge/wechat/order?' + new URLSearchParams({ outTradeNo: 'order-one', ...expected }).toString())).json()
+    const order: unknown = await (await ownerFetch(context!, base + '/api/recharge/wechat/order?' + new URLSearchParams({ outTradeNo: 'order-one', ...expected }).toString())).json()
     expect(order).toMatchObject({ ok: true, payload: { status: 'pending', amount: 1, points: 1000 } })
     expect(calls.some(call => call.path.endsWith('/wechat/order?out_trade_no=order-one'))).toBe(true)
   })
@@ -5203,7 +5211,7 @@ describe('deployed Harness API through the real product Loader', () => {
         ok: false, code: Object.keys(fields).length === 0 ? 'SESSION_REFRESH_REQUIRED' : 'ACCOUNT_CHANGED',
       })
       const query = new URLSearchParams({ outTradeNo: 'order-one', ...fields })
-      expect(await (await fetch(base + '/api/recharge/wechat/order?' + query.toString())).json()).toMatchObject({
+      expect(await (await ownerFetch(context!, base + '/api/recharge/wechat/order?' + query.toString())).json()).toMatchObject({
         ok: false, code: Object.keys(fields).length === 0 ? 'SESSION_REFRESH_REQUIRED' : 'ACCOUNT_CHANGED',
       })
     }
@@ -5217,7 +5225,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const prior = await rechargeExpectation(base)
     await replaceFinancialLogin(stateDir, id)
     expect(await post(base, '/api/recharge/wechat', { amount: 1, ...prior })).toMatchObject({ ok: false, code: 'ACCOUNT_CHANGED' })
-    expect(await (await fetch(base + '/api/recharge/wechat/order?' + new URLSearchParams({ outTradeNo: 'order-one', ...prior }).toString())).json())
+    expect(await (await ownerFetch(context!, base + '/api/recharge/wechat/order?' + new URLSearchParams({ outTradeNo: 'order-one', ...prior }).toString())).json())
       .toMatchObject({ ok: false, code: 'ACCOUNT_CHANGED' })
     expect(creations).toBe(0)
     const current = await rechargeExpectation(base)
@@ -5267,7 +5275,7 @@ describe('deployed Harness API through the real product Loader', () => {
         status: 'pending', code_url: 'weixin://wxpay/bizpayurl?pr=fixture', expires_at: Math.floor(Date.now() / 1000) + 300 } }))
     }
     const pending = phase === 'create' ? post(base, '/api/recharge/wechat', { amount: 1, ...expected })
-      : fetch(base + '/api/recharge/wechat/order?' + new URLSearchParams({ outTradeNo: 'order-one', ...expected }).toString()).then(async response => object(await response.json()))
+      : ownerFetch(context!, base + '/api/recharge/wechat/order?' + new URLSearchParams({ outTradeNo: 'order-one', ...expected }).toString()).then(async response => object(await response.json()))
     try {
       await started.promise
       await replaceFinancialLogin(stateDir)
@@ -5322,7 +5330,7 @@ describe('deployed Harness API through the real product Loader', () => {
     await signIn(base)
     const original = await readFile(join(stateDir, 'session.json'), 'utf8')
     selfReply = reply
-    const response = await fetch(base + '/api/session')
+    const response = await ownerFetch(context!, base + '/api/session')
     expect(response.status).toBe(200)
     const body = object(await response.json())
     const failure = { reason, stage: 'account-read', ...status === undefined ? {} : { status } }
@@ -5337,7 +5345,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(await readFile(join(stateDir, 'session.json'), 'utf8')).toBe(original)
     selfReply = undefined
     await vi.waitFor(async () => {
-      expect(await (await fetch(base + '/api/session')).json()).toMatchObject({ ok: true, signedIn: true, liveness: 'verified' })
+      expect(await (await ownerFetch(context!, base + '/api/session')).json()).toMatchObject({ ok: true, signedIn: true, liveness: 'verified' })
     })
     expect(creations).toBe(0)
   })
@@ -5350,7 +5358,7 @@ describe('deployed Harness API through the real product Loader', () => {
     refreshStatus = status
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.now() + 16 * 60_000)
-    const result = object(await (await fetch(base + '/api/session')).json())
+    const result = object(await (await ownerFetch(context!, base + '/api/session')).json())
     const code = status === 408 ? 'ACCOUNT_TIMEOUT' : status === 429 ? 'ACCOUNT_RATE_LIMITED' : 'ACCOUNT_UNAVAILABLE'
     expect(result).toMatchObject({ ok: false, code, signedIn: true, liveness: 'unknown',
       failure: { reason, stage: 'renewal', status } })
@@ -5364,7 +5372,7 @@ describe('deployed Harness API through the real product Loader', () => {
     await signIn(base)
     selfReply = { status: 401 }
     refreshStatus = 401
-    expect(await (await fetch(base + '/api/session')).json()).toMatchObject({ ok: true, signedIn: false })
+    expect(await (await ownerFetch(context!, base + '/api/session')).json()).toMatchObject({ ok: true, signedIn: false })
     expect(object(JSON.parse(await readFile(join(stateDir, 'session.json'), 'utf8')))).not.toHaveProperty('token')
     expect(await context!.credentials.resolve(relayRef)).toBeUndefined()
     expect(refreshes).toBe(1)
@@ -5376,8 +5384,8 @@ describe('deployed Harness API through the real product Loader', () => {
     refreshBarrier = new Promise<void>((resolve) => { releaseRefresh = resolve })
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.now() + 16 * 60_000)
-    const first = fetch(base + '/api/summary')
-    const second = fetch(base + '/api/session')
+    const first = ownerFetch(context!, base + '/api/summary')
+    const second = ownerFetch(context!, base + '/api/session')
     await vi.waitFor(() => { expect(refreshes).toBe(1) })
     releaseRefresh?.()
     expect(await (await first).json()).toMatchObject({ ok: true })
@@ -5399,10 +5407,10 @@ describe('deployed Harness API through the real product Loader', () => {
     refreshRetryAfter = '60'
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.now() + 14 * 60_000 + 30_000)
-    expect(await (await fetch(base + '/api/session')).json()).toMatchObject({ signedIn: true })
+    expect(await (await ownerFetch(context!, base + '/api/session')).json()).toMatchObject({ signedIn: true })
     await Promise.all([
-      fetch(base + '/api/summary').then(response => response.json()),
-      fetch(base + '/api/session').then(response => response.json()),
+      ownerFetch(context!, base + '/api/summary').then(response => response.json()),
+      ownerFetch(context!, base + '/api/session').then(response => response.json()),
       context!.harnessAccount.refreshModels(api + '/v1'),
     ])
     expect(refreshes).toBe(1)
@@ -5418,10 +5426,10 @@ describe('deployed Harness API through the real product Loader', () => {
     refreshStatus = 401
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.now() + 16 * 60_000)
-    expect(await (await fetch(base + '/api/session')).json()).toMatchObject({ signedIn: false })
+    expect(await (await ownerFetch(context!, base + '/api/session')).json()).toMatchObject({ signedIn: false })
     expect(await context!.credentials.resolve(relayRef)).toBeUndefined()
-    await fetch(base + '/api/summary')
-    await fetch(base + '/api/session')
+    await ownerFetch(context!, base + '/api/summary')
+    await ownerFetch(context!, base + '/api/session')
     expect(refreshes).toBe(1)
     expect(creations).toBe(0)
   })
@@ -5432,11 +5440,11 @@ describe('deployed Harness API through the real product Loader', () => {
     access = 'server-no-longer-accepts-the-old-bearer'
     refreshStatus = 429
     refreshRetryAfter = '60'
-    expect(await (await fetch(base + '/api/session')).json()).toMatchObject({ signedIn: true, liveness: 'unknown' })
+    expect(await (await ownerFetch(context!, base + '/api/session')).json()).toMatchObject({ signedIn: true, liveness: 'unknown' })
     const rejectedReads = calls.filter(call => call.path.endsWith('/user/self')).length
     for (let index = 0; index < 3; index += 1) {
-      expect(await (await fetch(base + '/api/session')).json()).toMatchObject({ signedIn: true, liveness: 'unknown' })
-      await fetch(base + '/api/summary')
+      expect(await (await ownerFetch(context!, base + '/api/session')).json()).toMatchObject({ signedIn: true, liveness: 'unknown' })
+      await ownerFetch(context!, base + '/api/summary')
     }
     expect(refreshes).toBe(1)
     expect(calls.filter(call => call.path.endsWith('/user/self'))).toHaveLength(rejectedReads)
@@ -5452,7 +5460,7 @@ describe('deployed Harness API through the real product Loader', () => {
     refreshBarrier = new Promise<void>((resolve) => { releaseRefresh = resolve })
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.now() + 16 * 60_000)
-    const old = fetch(base + '/api/summary')
+    const old = ownerFetch(context!, base + '/api/summary')
     try {
       await vi.waitFor(() => { expect(refreshes).toBe(1) })
       selfId = id
@@ -5466,7 +5474,7 @@ describe('deployed Harness API through the real product Loader', () => {
       await old
       expect(await readFile(join(stateDir, 'session.json'), 'utf8')).toBe(replacement)
       expect(await context!.credentials.resolve(relayRef)).toMatchObject({ value: 'sk-replacement-relay' })
-      expect(await (await fetch(base + '/api/session')).json()).toMatchObject({ signedIn: true, account: { id: String(id) } })
+      expect(await (await ownerFetch(context!, base + '/api/session')).json()).toMatchObject({ signedIn: true, account: { id: String(id) } })
       expect(refreshes).toBe(1)
     } finally { releaseRefresh?.() }
   })
@@ -5475,7 +5483,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const { base } = await boot()
     await signIn(base)
     selfId = 8
-    expect(await (await fetch(base + '/api/summary')).json()).toMatchObject({ ok: false, balance: null })
+    expect(await (await ownerFetch(context!, base + '/api/summary')).json()).toMatchObject({ ok: false, balance: null })
     expect(calls.some(call => /\/search|usage\/token/u.test(call.path))).toBe(false)
   })
 
@@ -5494,7 +5502,7 @@ describe('deployed Harness API through the real product Loader', () => {
     refreshBarrier = new Promise<void>((resolve) => { releaseRefresh = resolve })
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.now() + 16 * 60_000)
-    const pending = fetch(base + '/api/summary')
+    const pending = ownerFetch(context!, base + '/api/summary')
     try {
       await vi.waitFor(() => { expect(refreshes).toBe(1) })
       const signingOut = post(base, '/api/session/logout', {})
@@ -5507,7 +5515,7 @@ describe('deployed Harness API through the real product Loader', () => {
     const cancelled = object(await (await pending).json())
     expect(cancelled).toMatchObject({ ok: false, code: 'ACCOUNT_CHANGED' })
     expect(cancelled).not.toHaveProperty('balance')
-    expect(await (await fetch(base + '/api/session')).json()).toMatchObject({ signedIn: false })
+    expect(await (await ownerFetch(context!, base + '/api/session')).json()).toMatchObject({ signedIn: false })
     expect(await context?.credentials.resolve(relayRef)).toBeUndefined()
     expect(await chat()).toMatchObject({ kind: 'error', failure: { code: 'MISSING_CREDENTIAL' } })
     expect(calls.some(call => call.path.endsWith('/chat/completions'))).toBe(false)

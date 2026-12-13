@@ -97,7 +97,7 @@ it('saves personal image and video defaults, restores them after reload and mark
     { id: 'agent-default-model', config: { provider: 'yunshu-local', model: chatModel, followPolicy: true } },
     ...['dsh-market', 'dsh-skin-market'].map(id => ({ id, disabled: true })),
   ]))
-  const scaffold = await launchWebScaffold({ extraOverlayPath: overlay, toolsMode: 'native' })
+  const scaffold = await launchWebScaffold({ extraOverlayPath: overlay, agentPresets: { default: 'standard' } })
   cleanup.scaffold = () => scaffold.close()
   const initial = await (await scaffold.hostFetch('/credits/api/media/preferences/catalog')).json() as { ok: boolean; payload: MediaPreferencesCatalog }
   expect(initial.ok).toBe(true)

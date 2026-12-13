@@ -1,9 +1,9 @@
 /** Video composer, camera-script templates and real generated clips. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { queryVideoSubmission, readVideoSubmission, submissionFromAnswer, submissionKey } from './video-submission.ts'
-import { appPath, Button, IconPlayOutlineRegular, IconPlusOutlineRegular, IconSettingsOutlineRegular, Menu, Modal, MediaV2Composer, ReplicaWorkbench, type ReplicaDraftRequest, type ReplicaDraftOutcome, productFailureKind, SegmentedTabs, Switch, Tooltip, VideoPlayer, type ProductFailureKind } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath, Button, IconPlayOutlineRegular, IconPlusOutlineRegular, IconSettingsOutlineRegular, Menu, Modal, MediaV2Composer, ReplicaWorkbench, type ReplicaDraftRequest, type ReplicaDraftOutcome, productFailureKind, SegmentedTabs, Switch, Tooltip, VideoPlayer, type ProductFailureKind } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsStore } from '@deepseek-ai/dsh-client-store'
-import type { HostObservable, InjectFace, PropsRenderFactories, PropsRuntime, StandardSourceBinding } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable, InjectFace, PropsRenderFactories, PropsRuntime, StandardSourceBinding } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-prompt-assist/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type { LocalizedText } from '@deepseek-ai/dsh-client-creation-content/client'
@@ -805,11 +805,21 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
     promptField.current?.focus()
   }
 
+  const exitReplica = useCallback(() => { setReplica(false) }, [])
+  const exitNativeMedia = useCallback(() => { setMediaV2(false) }, [])
+  const switchMode = useCallback((next: string) => { if (next === 'image') openImage(); else if (next === 'audio') openAudio?.() }, [openAudio, openImage])
+  const chooseModel = useCallback((id: string) => { actions.patch({ modelId: id, message: null }); setModelMenu(false) }, [actions])
+  const closeModelMenu = useCallback(() => { setModelMenu(false) }, [])
+  const toggleAudio = useCallback((value: boolean) => { actions.patch({ audio: value }) }, [actions])
+  const onQueryOriginal = useCallback(() => { void queryOriginal() }, [queryOriginal])
+  const refreshHistory = useCallback(() => { void loadHistory() }, [loadHistory])
+  const closePreview = useCallback(() => { setPreview(null) }, [])
+  const usePreview = useCallback(() => { if (preview !== null) applyTemplate(preview) }, [applyTemplate, preview])
   if (replica) return <div className={css.page}><ReplicaWorkbench kind="video" language={language === 'en' ? 'en' : 'zh'} accountKey={accountIdentity}
-    onExit={() => { setReplica(false) }} onPrepareDraft={props.prepareReplicaDraft} /></div>
+    onExit={exitReplica} onPrepareDraft={props.prepareReplicaDraft} /></div>
 
   if (mediaV2) return <div className={css.page}>
-    <MediaV2Composer kind="video" accountKey={accountIdentity} language={language === 'en' ? 'en' : 'zh'} onExit={() => { setMediaV2(false) }} />
+    <MediaV2Composer kind="video" accountKey={accountIdentity} language={language === 'en' ? 'en' : 'zh'} onExit={exitNativeMedia} />
   </div>
 
   return <div className={css.page} id="videogen" role="tabpanel" aria-labelledby="gen-mode-video">
@@ -821,7 +831,7 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
         { value: 'image', label: t('tab.image'), id: 'gen-mode-image', panelId: 'imagegen' },
         { value: 'video', label: t('tab.video'), id: 'gen-mode-video', panelId: 'videogen' },
         ...audioAvailable && openAudio !== undefined ? [{ value: 'audio', label: t('tab.audio'), id: 'gen-mode-audio', panelId: 'audiogen' }] : [],
-      ]} value="video" onChange={(next) => { if (next === 'image') openImage(); else if (next === 'audio') openAudio?.() }} label={t('mode.label')} />
+      ]} value="video" onChange={switchMode} label={t('mode.label')} />
       {balance !== null && <span className={css.balance}>{t('balance', { points: balance.toLocaleString(), yuan: (balance / creditsPerYuan).toFixed(2) })}</span>}
     </header>
 
@@ -897,8 +907,8 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
           onClick={() => { actions.appendPrompt(text(preset.promptSuffix)) }}>{text(preset.label)}</button>)}</div>}
         <div className={css.composerBar}>
           <Menu open={modelMenu} portal selectedId={model?.id} items={models.map(entry => ({ id: entry.id, label: entry.displayName }))}
-            onSelect={(id) => { actions.patch({ modelId: id, message: null }); setModelMenu(false) }}
-            onClose={() => { setModelMenu(false) }}
+            onSelect={chooseModel}
+            onClose={closeModelMenu}
             anchor={<Tooltip label={model?.displayName ?? t('model')} portal side="top"><button type="button" className={css.modelButton} aria-label={t('model')} aria-expanded={modelMenu}
               disabled={locked || models.length === 0} onClick={() => { setModelMenu(!modelMenu) }}><span className={css.modelName}>{model?.displayName ?? t('model')}</span><span aria-hidden="true">⌄</span></button></Tooltip>} />
           <section className={css.settings} aria-label={t('settings')}>
@@ -943,7 +953,7 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
                 {params !== null && <div className={css.audioRow}><div><span className={css.audioTitle}>{t('audio')}</span>
                   <p>{t(params.audioToggle ? 'audioHint' : params.audioOutput === 'unknown' ? 'audioUnknownHint' : params.audio ? 'audioFixedOn' : 'audioFixedOff')}</p></div>
                 <div className={css.audioState}><span aria-hidden={params.audioToggle}>{t(params.audioOutput === 'unknown' ? 'audioUnknown' : (params.audioToggle ? audio : params.audio) ? 'on' : 'off')}</span>
-                  {params.audioToggle && <Switch checked={audio} onChange={(value) => { actions.patch({ audio: value }) }} label={t('audio')} disabled={locked} className={css.audioSwitch} />}
+                  {params.audioToggle && <Switch checked={audio} onChange={toggleAudio} label={t('audio')} disabled={locked} className={css.audioSwitch} />}
                 </div></div>}
                 {specifications === undefined && params !== null && params.modes.length > 0 && <fieldset className={css.settingsGroup}><legend>{t('mode')}</legend>
                   <div className={css.optionGrid}>{modes.map(value => <button key={value} type="button" aria-pressed={selectedMode === value}
@@ -975,7 +985,7 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
         {originalSubmission !== null && <div className={css.notice} role="status">
           <p>{t(originalSubmission.taskId === undefined ? 'originalUnknown' : 'originalAccepted')}</p>
           {originalSubmission.canQuery && <Button variant="outline" disabled={queryingOriginal}
-            onClick={() => { void queryOriginal() }}>{t(queryingOriginal ? 'originalQuerying' : 'originalQuery')}</Button>}
+            onClick={onQueryOriginal}>{t(queryingOriginal ? 'originalQuerying' : 'originalQuery')}</Button>}
         </div>}
         {phase === 'running' && <p className={css.notice}>{t('running', { seconds: String(elapsed) })}</p>}
         {uploading !== null && <p className={css.notice}>{t('uploading')}</p>}
@@ -1019,14 +1029,14 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
     </section>}
 
     <section className={css.works} aria-label={t('history')}>
-      <div className={css.sectionHeading}><div><h2 className={css.sectionTitle}>{t('history')}</h2><p className={css.hint}>{t('historyHint')}</p></div><Button size="sm" onClick={() => { void loadHistory() }}>{t('refresh')}</Button></div>
+      <div className={css.sectionHeading}><div><h2 className={css.sectionTitle}>{t('history')}</h2><p className={css.hint}>{t('historyHint')}</p></div><Button size="sm" onClick={refreshHistory}>{t('refresh')}</Button></div>
       {historyError && <p className={css.error} role="alert">{t('historyFailed')}</p>}
       {history.length === 0 ? <div className={css.emptyWorks}><IconPlayOutlineRegular size={30} /><p>{t('historyEmpty')}</p><span>{t('historyEmptyHint')}</span></div>
         : <ul className={css.history}>{history.map(item => <li key={fileIdentity(item)}><button type="button" className={css.historyButton} aria-label={t('previewNamed', { name: item.name })}
           onClick={() => { actions.patch({ result: { path: item.path, ...item.workspaceId === undefined ? {} : { workspaceId: item.workspaceId } } }) }}><div className={css.historyVisual}><video src={rawUrl(item)} muted preload="metadata" /><span className={css.play}><IconPlayOutlineRegular size={24} /></span></div><span className={css.historyName}>{item.name}</span></button></li>)}</ul>}
     </section>
-    <Modal open={previewTemplate !== null} title={previewTemplate === null ? t('scriptTemplate') : text(previewTemplate.title)} closeLabel={t('closePreview')} onClose={() => { setPreview(null) }}
-      footer={<Button variant="primary" disabled={locked} onClick={() => { if (preview !== null) applyTemplate(preview) }}>{t('useScript')}</Button>}>
+    <Modal open={previewTemplate !== null} title={previewTemplate === null ? t('scriptTemplate') : text(previewTemplate.title)} closeLabel={t('closePreview')} onClose={closePreview}
+      footer={<Button variant="primary" disabled={locked} onClick={usePreview}>{t('useScript')}</Button>}>
       {previewTemplate?.demoVideoAssetId !== null && previewTemplate?.demoVideoAssetId !== undefined && <VideoPlayer controls preload="metadata" className={css.video}
         src={appPath(`/credits/api/creation/assets/${encodeURIComponent(previewTemplate.demoVideoAssetId)}`)} />}
       <p className={css.hint}>{t('scriptPreviewHint')}</p><p className={css.scriptPreview}>{previewTemplate === null ? '' : text(previewTemplate.prompt)}</p>

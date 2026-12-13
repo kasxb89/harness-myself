@@ -8,3 +8,4 @@
 - button "Choose shell"
 - button "Creation Characters, materials, shots and generated media for this chat"
 - button "Browser Browse web pages"
+- button "More tools"

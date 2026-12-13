@@ -2,7 +2,7 @@
   - text: 云枢 暂时不可用，服务器繁忙，请稍后重试
   - button "重试"
   - menu "模型":
-    - group "DeepSeek":
-      - text: DeepSeek
+    - group "DeepSeek API":
+      - text: DeepSeek API
       - menuitemradio "Messages Flash" [checked]
       - menuitemradio "DeepSeek-V4-Pro"

@@ -9,7 +9,7 @@ import { privateKylinHostExecutable } from '../src/kylin-runtime.ts'
 
 const privateEnv = { DSH_DESKTOP_APP_ID: 'com.example.yunshu', DSH_DESKTOP_LINUX_PRIVATE: '1',
   DSH_DESKTOP_TARGET_PLATFORM: 'linux', DSH_DESKTOP_TARGET_ARCH: 'x64',
-  DSH_DESKTOP_BUILD_VERSION: '0.2.1-alpha.2.20261110.1', DSH_DESKTOP_PROJECT_URL: 'https://example.test/kylin/install' }
+  DSH_DESKTOP_BUILD_VERSION: '0.3.0-rc.1.20261110.1', DSH_DESKTOP_PROJECT_URL: 'https://example.test/kylin/install' }
 
 it('isolates Kylin output and omits all ordinary update and policy metadata', () => {
   const config = createElectronBuilderConfig(privateEnv, 'linux', 'x64')
@@ -31,11 +31,13 @@ it('isolates Kylin output and omits all ordinary update and policy metadata', ()
 it('requires the dedicated Linux mode and refuses mismatched platform or architecture', () => {
   expect(() => createElectronBuilderConfig({ ...privateEnv, DSH_DESKTOP_PROJECT_URL: undefined }, 'linux', 'x64'))
     .toThrow(/DSH_DESKTOP_PROJECT_URL/u)
-  expect(() => createElectronBuilderConfig({ DSH_DESKTOP_APP_ID: 'com.example.yunshu' }, 'linux', 'x64'))
-    .toThrow(/dedicated private/u)
+  const ordinary = createElectronBuilderConfig({ DSH_DESKTOP_APP_ID: 'com.example.yunshu', DSH_DESKTOP_UNSIGNED: '1' }, 'linux', 'x64')
+  expect(ordinary.linux.target).toEqual(['AppImage'])
+  expect(ordinary.extraMetadata).not.toHaveProperty('dshDesktopPrivateDistribution')
+  expect(ordinary.publish).toBeNull()
   expect(() => createElectronBuilderConfig({ ...privateEnv, DSH_DESKTOP_TARGET_ARCH: 'arm64' }, 'linux', 'arm64'))
     .toThrow(/linux-x64/u)
-  expect(() => resolveDesktopPackageTarget('linux-x64', 'linux', 'x64')).toThrow(/unsupported target/u)
+  expect(() => resolveDesktopPackageTarget('linux-x64', 'linux', 'arm64')).toThrow(/Linux x64 build host/u)
 })
 
 it('disables shared-feed polling only for the exact installed private Kylin manifest', () => {

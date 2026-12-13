@@ -1,6 +1,6 @@
 /** Source-chat action whose loading and errors belong to one selected file. */
-import { useEffect, useState } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useState } from 'react'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ArtifactEntry, ArtifactsInjected } from './ArtifactsPage.tsx'
 import type { ArtifactOrigin, ArtifactResult } from './api.ts'
 import css from './ArtifactPreview.module.css'
@@ -22,14 +22,16 @@ export function ArtifactChatLink({ entry, readOrigin, returnToChat, t }: {
     void readOrigin(entry, controller.signal).then((value) => { if (!controller.signal.aborted) setResult(value) })
     return () => { controller.abort() }
   }, [entry.path, entry.workspaceId, entry.size, entry.mtimeMs, readOrigin, revision])
+  const retry = useCallback(() => { setRevision(value => value + 1) }, [])
+  const backToChat = useCallback(() => {
+    setBusy(true)
+    void returnToChat(entry).finally(() => { setBusy(false) })
+  }, [entry, returnToChat])
   if (result === null) return null
   if (!result.ok) return <span className={css.originStatus} role="status">
     {t('preview.originError')}
-    <Button size="sm" variant="ghost" onClick={() => { setRevision(value => value + 1) }}>{t('retry')}</Button>
+    <Button size="sm" variant="ghost" onClick={retry}>{t('retry')}</Button>
   </span>
   if (result.value === null) return <span className={css.originStatus}>{t('preview.originUnavailable')}</span>
-  return <Button size="sm" disabled={busy} onClick={() => {
-    setBusy(true)
-    void returnToChat(entry).finally(() => { setBusy(false) })
-  }}>{t('preview.backToChat')}</Button>
+  return <Button size="sm" disabled={busy} onClick={backToChat}>{t('preview.backToChat')}</Button>
 }

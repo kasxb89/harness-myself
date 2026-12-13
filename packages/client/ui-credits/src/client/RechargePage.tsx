@@ -1,5 +1,5 @@
 /** Top-up amounts, WeChat Native QR presentation, and lifecycle-owned order reads. */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, type ChangeEvent, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   IconCopyOutlineRegular,
@@ -8,8 +8,8 @@ import {
   Tag,
   writeClipboard,
   type TagTone,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { get, grouped, post, secondsUntil, type Envelope } from './api.ts'
 import { cx } from './class-names.ts'
 import { CreditsPanelIcon } from './CreditsPanelIcon.tsx'
@@ -359,6 +359,11 @@ export function RechargePage(props: PropsRuntime<'main'> & RechargePageInjected)
 
   const amount = Number(amountYuan)
   const pointsPreview = Number.isSafeInteger(amount) && amount > 0 ? amount * creditsPerYuan : null
+  const orderNo = order?.merchant_order_no
+  const copyCurrentOrderNo = useCallback(() => { if (orderNo !== undefined) copyOrderNo(orderNo) }, [copyOrderNo, orderNo])
+  const retryRefresh = useCallback(() => { void refreshAccount() }, [refreshAccount])
+  const changeAmount = useCallback((event: ChangeEvent<HTMLInputElement>) => { setAmountYuan(event.target.value) }, [])
+  const submitOrder = useCallback(() => { void createOrder() }, [createOrder])
   const orderExpiry = order === null ? 0 : secondsUntil(order.expires_at)
   const identityMessage = ownerFailure === 'changed' || readFailure?.kind === 'accountChanged' ? t('rechargeAccountChanged')
     : identityBlocked ? t('rechargeIdentityRequired') : null
@@ -376,7 +381,7 @@ export function RechargePage(props: PropsRuntime<'main'> & RechargePageInjected)
       {failureMessage !== null && <div className={css.banner} data-tone="error">
         <span role="alert">{failureMessage}</span>
         {signedIn && <Button size="sm" variant="ghost" disabled={busy || refreshing || retrySeconds > 0}
-          onClick={() => { void refreshAccount() }}>{t('rechargeRefreshAccount')}</Button>}
+          onClick={retryRefresh}>{t('rechargeRefreshAccount')}</Button>}
       </div>}
       {retrySeconds > 0 && <p className={css.hint}>{t('read.retryAfter', { seconds: String(retrySeconds) })}</p>}
       {notice !== null && <p className={css.banner} data-tone="success" role="status">{notice}</p>}
@@ -412,7 +417,7 @@ export function RechargePage(props: PropsRuntime<'main'> & RechargePageInjected)
                   variant="ghost"
                   icon={<IconRefreshOutlineRegular />}
                   aria-label={t('refresh')}
-                  onClick={() => { void refreshAccount() }}
+                  onClick={retryRefresh}
                   disabled={busy || refreshing || retrySeconds > 0}
                 />
               </div>
@@ -454,7 +459,7 @@ export function RechargePage(props: PropsRuntime<'main'> & RechargePageInjected)
                     inputMode="numeric"
                     aria-label={t('customAmount')}
                     placeholder={t('custom')}
-                    onChange={(event) => { setAmountYuan(event.target.value) }}
+                    onChange={changeAmount}
                   />
                 </label>
               </div>
@@ -477,7 +482,7 @@ export function RechargePage(props: PropsRuntime<'main'> & RechargePageInjected)
               <Button
                 className={cx(css.payButton, rechargeCss.payButton)}
                 variant="primary"
-                onClick={() => { void createOrder() }}
+                onClick={submitOrder}
                 disabled={busy || identityBlocked || retrySeconds > 0}
               >
                 {t('confirmPay')}
@@ -497,7 +502,7 @@ export function RechargePage(props: PropsRuntime<'main'> & RechargePageInjected)
                       size="sm"
                       variant="ghost"
                       icon={<IconCopyOutlineRegular />}
-                      onClick={() => { copyOrderNo(order.merchant_order_no) }}
+                      onClick={copyCurrentOrderNo}
                     >
                       {copied ? t('copied') : t('copy')}
                     </Button>

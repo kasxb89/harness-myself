@@ -1,5 +1,5 @@
 /** One-attempt account-verified forum transport through the fixed same-origin Host proxy. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { forumInteger, forumJson, forumObject, forumText, forumUuid } from './forum-wire.ts'
 
 /** Captured existing login identity and its account-switch epoch. */

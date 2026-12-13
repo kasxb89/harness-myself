@@ -8,6 +8,7 @@ export const MACOS_MINIMUM_DARWIN_VERSION: '24.0.0'
 /** Validated settings shared by preflight and stage execution. */
 export interface MacOSPackageSettings {
   readonly packConcurrency: number
+  readonly zipCompressionLevel: number
   readonly downloadProxy?: string
   readonly notarizationProxy?: string
 }

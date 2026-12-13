@@ -1,4 +1,6 @@
 /** Real chat messages retain independent execution sources while optional video hints follow context. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
@@ -6,10 +8,12 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-tool-jobs'
 import LlmRuntime, { LlmAdapter, ToolCallId, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import Tools, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import Tools from '@deepseek-ai/dsh-tools'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import {
   registerVideoGenerationIntent,
   videoGenerationIntentOf, type VideoGenerationIntent,
@@ -41,18 +45,20 @@ async function harness() {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(LlmRuntime)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  registerVideoGenerationIntent(ctx)
+  await registerVideoGenerationIntent(ctx)
   const captured: (VideoGenerationIntent | undefined)[] = []
   ctx.effect(() => ctx.tools.register(defineContentToolFixture({
     name: 'generate_video', description: 'Observe the original human request without submitting media.', parameters: {},
     async execute(_args, exec) { captured.push(videoGenerationIntentOf(exec)); return [] },
   })))
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   const script: StreamChunk[][] = []
   ctx.llm.registerAdapter(['natural-video-script'], new ScriptAdapter(script))
   const agent = await ctx.agentLoop.create(SessionId('natural-video-chat'), { provider: 'natural-video-script', model: 'script' })

@@ -30,7 +30,7 @@ import { capture } from '../../../scripts/release/process.ts'
 import { tarballFiles } from '../../../scripts/release/tarball.ts'
 import { releaseFamily, tarballName, type ReleaseMember } from '../../../scripts/release/families.ts'
 import { pnpmInvocation } from '../../../scripts/pnpm-invocation.ts'
-import { resolveDesktopTargetBuildPaths } from './desktop-build-paths.mjs'
+import { desktopTargetPlatform, resolveDesktopBuildTarget, resolveDesktopTargetBuildPaths } from './desktop-build-paths.mjs'
 
 const DSH_PACKAGE = '@deepseek-ai/dsh'
 const ROOT_PACKAGES = [DSH_PACKAGE, DESKTOP_HOST_PACKAGE] as const
@@ -44,6 +44,17 @@ const OPTIONAL_DEPENDENCY_SECTION = 'optionalDependencies'
 export interface PackedDesktopPackage {
   readonly tarball: string
   readonly manifest: Readonly<Record<string, unknown>>
+}
+
+function supportsTarget(manifest: Readonly<Record<string, unknown>>, field: 'os' | 'cpu', target: string): boolean {
+  const values = manifest[field]
+  if (values === undefined) return true
+  if (!Array.isArray(values) || !values.every((value): value is string => typeof value === 'string')) {
+    throw new Error(`desktop package set: ${String(manifest.name)} has invalid ${field}`)
+  }
+  if (values.includes(`!${target}`)) return false
+  return values.length === 0 || (values.length === 1 && values[0] === 'any') || values.includes(target)
+    || values.every(value => value.startsWith('!'))
 }
 
 function dependencyNames(manifest: Readonly<Record<string, unknown>>, section: string): string[] {
@@ -158,6 +169,9 @@ export function packDesktopPrivatePackageInputs(
     const tarball = join(outputDirectory, tarballName(member))
     const files = tarballFiles(tarball)
     family.validatePayload(member, files)
+    // Public CLI packages now ship their own source. Private Desktop additions still ship compiled files only.
+    const source = files.find(file => file.startsWith('package/src/'))
+    if (source !== undefined) throw new Error(`${member.name} publishes source file ${source}`)
     for (const file of required) {
       if (!files.includes(`package/${file}`)) throw new Error(`desktop package set: ${member.name} tarball omits built file ${file}`)
     }
@@ -173,11 +187,13 @@ export function packDesktopPrivatePackageInputs(
  * Select workspace dependencies rooted at dsh and its private Host; npm resolves external packages.
  * Reads the repository workspace manifest and package manifests to distinguish required local packages from npm-resolved externals.
  * @param available - Packed packages indexed by package name.
+ * @param target - Platform and architecture of the installer payload.
  * @param workspaceRoot - Repository whose manifest identifies required local packages.
  * @returns Selected packages sorted by name.
  */
 export function selectDesktopPackageClosure(
   available: ReadonlyMap<string, PackedDesktopPackage>,
+  target: ReturnType<typeof desktopTargetPlatform>,
   workspaceRoot: string = REPOSITORY_ROOT,
 ): PackedDesktopPackage[] {
   const workspaceNames = new Set(workspacePackages(workspaceRoot).keys())
@@ -196,7 +212,9 @@ export function selectDesktopPackageClosure(
       }
     }
     for (const dependency of dependencyNames(packed.manifest, OPTIONAL_DEPENDENCY_SECTION)) {
-      if (available.has(dependency)) visit(dependency)
+      const optional = available.get(dependency)
+      if (optional && supportsTarget(optional.manifest, 'os', target.platform)
+        && supportsTarget(optional.manifest, 'cpu', target.arch)) visit(dependency)
     }
   }
   for (const name of ROOT_PACKAGES) {
@@ -279,13 +297,16 @@ function writeDesktopPackageSet(selected: readonly PackedDesktopPackage[], outpu
  * Pack selected private dependencies and prepare a complete local Desktop package set.
  * @param inputs - Directories containing the public release and private Host tarballs.
  * @param output - Destination for the verified descriptor and immutable local tarballs.
+ * @param target - Platform and architecture of the installer payload.
  * @param workspaceRoot - Repository containing built private workspace dependencies.
  */
-export function prepareDesktopPackageSet(inputs: readonly string[], output: string, workspaceRoot: string = REPOSITORY_ROOT): void {
+export function prepareDesktopPackageSet(
+  inputs: readonly string[], output: string, target: ReturnType<typeof desktopTargetPlatform>, workspaceRoot: string = REPOSITORY_ROOT,
+): void {
   const staging = mkdtempSync(join(tmpdir(), 'dsh-desktop-private-pack-'))
   try {
     const available = packDesktopPrivatePackageInputs(packedPackages(inputs), staging, workspaceRoot)
-    writeDesktopPackageSet(selectDesktopPackageClosure(available, workspaceRoot), output)
+    writeDesktopPackageSet(selectDesktopPackageClosure(available, target, workspaceRoot), output)
   } finally {
     rmSync(staging, { recursive: true, force: true })
   }
@@ -304,7 +325,7 @@ function main(): void {
   })
   const inputs = (values.from ?? defaultInputs).map(path => resolve(REPOSITORY_ROOT, path))
   const output = values.out === undefined ? buildPaths.packageSet : resolve(REPOSITORY_ROOT, values.out)
-  prepareDesktopPackageSet(inputs, output)
+  prepareDesktopPackageSet(inputs, output, desktopTargetPlatform(resolveDesktopBuildTarget()))
   console.log(`desktop package set: prepared ${output}`)
 }
 

@@ -1,11 +1,17 @@
+import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { liveTree } from './fixtures/live-tree.ts'
+import { mediaSession } from './fixtures/session.ts'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-loop'
-import Tools, { defineContentToolFixture, type ToolExecution, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { defineContentToolFixture, executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import Tools, { type ToolExecution, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
-import { Session, SessionId, SessionLogOffset, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SessionLogOffset, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
 import type {} from '@deepseek-ai/dsh-tool-jobs'
@@ -63,7 +69,7 @@ describe('optional human video parameter hints', () => {
 
 function sessionFixture(meta: { origin?: 'subagent'; parentSession?: SessionId } = {}) {
   const id = SessionId('intent-chat')
-  return Session.create(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd: '/workspace', ...meta })
+  return mediaSession(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd: '/workspace', ...meta })
 }
 
 function fold(session: Session, inherited = SessionLogOffset(0)) {
@@ -209,7 +215,7 @@ it('captures the actual late human reply revision without changing its original 
       observed = videoGenerationIntentOf(exec)
       return []
     } }))
-  await ctx.tools.execute({ signal: new AbortController().signal, agent, callId: ToolCallId('append-after-answer'),
+  await executeToolFixture(ctx, { signal: new AbortController().signal, agent, callId: ToolCallId('append-after-answer'),
     name: 'append_video_works', arguments: {} })
   expect(observed?.grant).toMatchObject({ messageId: original.id, sourceSeq: originalEvent.seq, turn: 1 })
   expect(observed?.humanRevision).toEqual({ messageId: reply.id, seq: replyEvent.seq })
@@ -259,14 +265,16 @@ afterEach(async () => {
 async function executionFixture(register = true, meta: Parameters<typeof sessionFixture>[0] = {}) {
   const ctx = new Context()
   executionContexts.add(ctx)
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
-  await ctx.plugin(SessionProjections)
-  const feature = register ? await ctx.plugin((owner: Context) => { registerVideoGenerationIntent(owner) }) : undefined
+  await ctx.plugin(NativeToolRegistry)
+  const feature = register ? await ctx.plugin(async (owner: Context) => { await registerVideoGenerationIntent(owner) }) : undefined
   const session = sessionFixture(meta)
   const unsupported = (): never => { throw new Error('fixture inbox is not mutable') }
   const agent: Agent = {
-    id: session.header.id, session, ctx, options: {}, status: 'running',
+    id: session.header.id, session, ctx, options: {}, model: unsupportedModel(), status: 'running',
     inbox: { nextTurn: [], nextStep: [], clear: unsupported, append: unsupported, prepend: unsupported,
       replace: unsupported, remove: unsupported, splice: unsupported },
     send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {},
@@ -281,14 +289,15 @@ it.each(['subagent-header', 'live-parent'] as const)('rejects user-shaped delega
     ? { origin: 'subagent', parentSession: SessionId('owner') } : {})
   if (kind === 'live-parent') {
     await ctx.plugin(AgentRegistry)
+    const enter = liveTree(ctx)
     const parentId = SessionId('runtime-owner')
-    const parentSession = Session.create(parentId, [], { version: SESSION_FORMAT_VERSION, id: parentId,
+    const parentSession = mediaSession(parentId, [], { version: SESSION_FORMAT_VERSION, id: parentId,
       createdAt: 0, isSeeded: false, cwd: '/workspace' })
     const parent: Agent = { ...agent, id: parentId, session: parentSession }
-    ctx.effect(() => ctx.agents.enter(parent, undefined))
-    ctx.effect(() => ctx.agents.enter(agent, parent))
+    ctx.effect(() => enter(parent, undefined))
+    ctx.effect(() => enter(agent, parent))
     expect(agent.session.header.parentSession).toBeUndefined()
-    expect(ctx.agents.isOwnedBy(agent.id, parent)).toBe(true)
+    expect(ctx.subagents.rootOf(agent)).toBe(parent)
   }
   const observed: (ReturnType<typeof videoGenerationIntentOf> | boolean)[] = []
   ctx.tools.register(defineContentToolFixture({ name: 'generate_video', description: 'Inspect delegated ownership.', parameters: {},
@@ -297,7 +306,7 @@ it.each(['subagent-header', 'live-parent'] as const)('rejects user-shaped delega
   session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '生成视频' }] }),
     { surfaceOp: 'append' })
   session.append('tool/call', { turn: 1, step: 1, callId: ToolCallId('delegated-video'), name: 'generate_video', arguments: '{}' })
-  await ctx.tools.execute({ agent, name: 'generate_video', callId: ToolCallId('delegated-video'),
+  await executeToolFixture(ctx, { agent, name: 'generate_video', callId: ToolCallId('delegated-video'),
     arguments: {}, signal: new AbortController().signal })
   expect(observed).toEqual([undefined, false])
 })
@@ -307,11 +316,12 @@ it.each([false, true])('uses live ownership rather than fork lineage alone to cl
   const parentId = SessionId('owner')
   const { ctx, session, agent } = await executionFixture(true, { parentSession: parentId })
   await ctx.plugin(AgentRegistry)
-  const parentSession = Session.create(parentId, [], { version: SESSION_FORMAT_VERSION, id: parentId,
+  const enter = liveTree(ctx)
+  const parentSession = mediaSession(parentId, [], { version: SESSION_FORMAT_VERSION, id: parentId,
     createdAt: 0, isSeeded: false, cwd: '/workspace' })
   const parent: Agent = { ...agent, id: parentId, session: parentSession }
-  ctx.effect(() => ctx.agents.enter(parent, undefined))
-  ctx.effect(() => ctx.agents.enter(agent, child ? parent : undefined))
+  ctx.effect(() => enter(parent, undefined))
+  ctx.effect(() => enter(agent, child ? parent : undefined))
   const observed: boolean[] = []
   ctx.tools.register(defineContentToolFixture({ name: 'generate_video', description: 'Inspect live ownership.', parameters: {},
     async execute(_args, exec) { observed.push(hasCurrentHumanRequest(exec)); return [] } }))
@@ -319,7 +329,7 @@ it.each([false, true])('uses live ownership rather than fork lineage alone to cl
   session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '新作品' }] }),
     { surfaceOp: 'append' })
   session.append('tool/call', { turn: 1, step: 1, callId: ToolCallId('ownership'), name: 'generate_video', arguments: '{}' })
-  await ctx.tools.execute({ agent, name: 'generate_video', callId: ToolCallId('ownership'),
+  await executeToolFixture(ctx, { agent, name: 'generate_video', callId: ToolCallId('ownership'),
     arguments: {}, signal: new AbortController().signal })
   expect(observed).toEqual([!child])
 })
@@ -327,21 +337,22 @@ it.each([false, true])('uses live ownership rather than fork lineage alone to cl
 it('does not let a delegated execution borrow an opaque human PTC parent token', async () => {
   const { ctx, session, agent } = await executionFixture()
   await ctx.plugin(AgentRegistry)
+  const enter = liveTree(ctx)
   const childId = SessionId('delegated-child')
-  const childSession = Session.create(childId, [], { version: SESSION_FORMAT_VERSION, id: childId,
+  const childSession = mediaSession(childId, [], { version: SESSION_FORMAT_VERSION, id: childId,
     createdAt: 0, isSeeded: false, cwd: '/workspace' })
   const delegated: Agent = { ...agent, id: childId, session: childSession }
-  ctx.effect(() => ctx.agents.enter(agent, undefined))
-  ctx.effect(() => ctx.agents.enter(delegated, agent))
-  expect(ctx.agents.isOwnedBy(delegated.id, agent)).toBe(true)
+  ctx.effect(() => enter(agent, undefined))
+  ctx.effect(() => enter(delegated, agent))
+  expect(ctx.subagents.rootOf(delegated)).toBe(agent)
   const observed: boolean[] = []
   ctx.tools.register(defineContentToolFixture({ name: 'generate_video', description: 'Inspect borrowed parent.', parameters: {},
     async execute(_args, exec) { observed.push(hasCurrentHumanRequest(exec)); return [] } }))
   ctx.tools.register(defineContentToolFixture({ name: 'video-composite', description: 'Dispatch with a delegated agent.', parameters: {},
     async execute(_args, exec) {
       expect(hasCurrentHumanRequest(exec)).toBe(true)
-      await ctx.tools.execute({ agent: delegated, signal: exec.signal, callId: ToolCallId('borrowed-child'),
-        rootCallId: exec.rootCallId, parent: exec.token, name: 'generate_video', arguments: {} })
+      await executeToolFixture(ctx, { agent: delegated, signal: exec.signal, callId: ToolCallId('borrowed-child'),
+        rootCallId: exec.rootCallId, parent: { token: exec.token, host: exec.host }, name: 'generate_video', arguments: {} })
       return []
     } }))
   session.append('turn/start', { turn: 1 })
@@ -350,7 +361,7 @@ it('does not let a delegated execution borrow an opaque human PTC parent token',
   session.append('user/message', human, { surfaceOp: 'append' })
   childSession.append('user/message', human, { surfaceOp: 'append' })
   session.append('tool/call', { turn: 1, step: 1, callId: ToolCallId('human-parent'), name: 'video-composite', arguments: '{}' })
-  await ctx.tools.execute({ agent, signal: new AbortController().signal, callId: ToolCallId('human-parent'),
+  await executeToolFixture(ctx, { agent, signal: new AbortController().signal, callId: ToolCallId('human-parent'),
     name: 'video-composite', arguments: {} })
   expect(observed).toEqual([false])
 })
@@ -377,7 +388,7 @@ it('reports cancellation only on the exact execution call while allowing sibling
     { surfaceOp: 'append' })
   for (const callId of [ToolCallId('cancel-this'), ToolCallId('next-work')]) {
     session.append('tool/call', { turn: 1, step: 1, callId, name: 'generate_video', arguments: '{}' })
-    await ctx.tools.execute({ agent, name: 'generate_video', callId, arguments: {}, signal: new AbortController().signal })
+    await executeToolFixture(ctx, { agent, name: 'generate_video', callId, arguments: {}, signal: new AbortController().signal })
   }
   expect(observed).toEqual([false, true, false])
 })
@@ -404,7 +415,7 @@ it.each([false, true])('keeps reused provider call ids independent with oneHuman
     const turn = oneHuman ? 1 : index + 1
     const event = session.append('tool/call', { turn, step: index + 1, callId: ToolCallId('call-0'), name: 'generate_video', arguments: '{}' })
     roots.push(event.seq)
-    const result = await ctx.tools.execute({ signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
+    const result = await executeToolFixture(ctx, { signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
     expect(result.isError).toBe(false)
     session.append('tool/result', { turn, step: index + 1, message: createToolResultMessage({ callId: ToolCallId('call-0'), content: [], isError: false }) },
       { surfaceOp: 'append', sourceEventSeqs: [event.seq] })
@@ -417,14 +428,14 @@ it.each([false, true])('keeps reused provider call ids independent with oneHuman
 
 it('does not infer trusted intent when the execution capture was never registered', async () => {
   const { ctx, session, agent } = await executionFixture(false)
-  ctx.sessionProjections.register(videoGenerationIntentProjection)
+  await ctx.sessionProjections.register(videoGenerationIntentProjection)
   session.append('turn/start', { turn: 1 })
   session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '生成一条视频' }] }), { surfaceOp: 'append' })
   session.append('tool/call', { turn: 1, step: 1, callId: ToolCallId('call-0'), name: 'generate_video', arguments: '{}' })
   let intent: ReturnType<typeof videoGenerationIntentOf>
   ctx.tools.register(defineContentToolFixture({ name: 'generate_video', description: 'Inspect missing capture.', parameters: {},
     async execute(_args, exec) { intent = videoGenerationIntentOf(exec); return [] } }))
-  await ctx.tools.execute({ signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
+  await executeToolFixture(ctx, { signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
   expect(intent).toBeUndefined()
 })
 
@@ -437,7 +448,7 @@ it.each(['生成一张图片。', '生成一条视频，并先画人物参考图
   session.append('turn/start', { turn: 1 })
   session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }), { surfaceOp: 'append' })
   session.append('tool/call', { turn: 1, step: 1, callId: ToolCallId('image-human'), name: 'generate_image', arguments: '{}' })
-  await ctx.tools.execute({ agent, name: 'generate_image', callId: ToolCallId('image-human'), arguments: {}, signal: new AbortController().signal })
+  await executeToolFixture(ctx, { agent, name: 'generate_image', callId: ToolCallId('image-human'), arguments: {}, signal: new AbortController().signal })
   expect(observed).toEqual([true])
   expect(fold(session).requests[0]).not.toHaveProperty('maxWorks')
   if (captured === undefined) throw new Error('Expected captured image execution')
@@ -449,7 +460,7 @@ it.each(['agent-message', 'tool-jobs'] as const)('does not grant image calls the
   const observed: boolean[] = []
   ctx.tools.register(defineContentToolFixture({ name: 'generate_image', description: 'Observe human ownership.', parameters: {},
     async execute(_args, exec) { observed.push(hasCurrentHumanRequest(exec)); return [] } }))
-  const call = () => ctx.tools.execute({ agent, name: 'generate_image', callId: ToolCallId('call-0'), arguments: {}, signal: new AbortController().signal })
+  const call = () => executeToolFixture(ctx, { agent, name: 'generate_image', callId: ToolCallId('call-0'), arguments: {}, signal: new AbortController().signal })
   session.append('turn/start', { turn: 1 })
   session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '生成一张图片' }] }), { surfaceOp: 'append' })
   const first = session.append('tool/call', { turn: 1, step: 1, callId: ToolCallId('call-0'), name: 'generate_image', arguments: '{}' })
@@ -483,15 +494,15 @@ it('carries image ownership through the opaque PTC parent without requiring a vi
       const subCallId = ToolCallId('image-child')
       const data = { rootCallId: exec.rootCallId, parentCallId: exec.callId, subCallId, name: 'generate_image', arguments: {} }
       session.append('tool/ptc-dispatch-start', data)
-      const result = await ctx.tools.execute({ agent, signal: exec.signal, callId: subCallId, rootCallId: exec.rootCallId,
-        parent: exec.token, name: 'generate_image', arguments: {} })
+      const result = await executeToolFixture(ctx, { agent, signal: exec.signal, callId: subCallId, rootCallId: exec.rootCallId,
+        parent: { token: exec.token, host: exec.host }, name: 'generate_image', arguments: {} })
       session.append('tool/ptc-dispatch', { ...data, isError: result.isError, content: result.content })
       return []
     } }))
   session.append('turn/start', { turn: 1 })
   session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '画一张图片' }] }), { surfaceOp: 'append' })
   session.append('tool/call', { turn: 1, step: 1, callId: ToolCallId('image-parent'), name: 'image-composite', arguments: '{}' })
-  await ctx.tools.execute({ agent, signal: new AbortController().signal, callId: ToolCallId('image-parent'), name: 'image-composite', arguments: {} })
+  await executeToolFixture(ctx, { agent, signal: new AbortController().signal, callId: ToolCallId('image-parent'), name: 'image-composite', arguments: {} })
   expect(observed).toEqual([true])
 })
 
@@ -504,7 +515,7 @@ it.each(['agent-message', 'tool-jobs'] as const)('does not reuse unused human qu
   const human = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '生成3条10秒视频' }] })
   session.append('user/message', human, { surfaceOp: 'append' })
   const first = session.append('tool/call', { turn: 1, step: 1, callId: ToolCallId('call-0'), name: 'generate_video', arguments: '{}' })
-  await ctx.tools.execute({ signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
+  await executeToolFixture(ctx, { signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
   session.append('tool/result', { turn: 1, step: 1, message: createToolResultMessage({ callId: ToolCallId('call-0'), content: [], isError: false }) },
     { surfaceOp: 'append', sourceEventSeqs: [first.seq] })
   session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -516,7 +527,7 @@ it.each(['agent-message', 'tool-jobs'] as const)('does not reuse unused human qu
     content: [{ type: 'text', text: '生成3条10秒视频' }],
   }), { surfaceOp: 'append' })
   session.append('tool/call', { turn: 2, step: 1, callId: ToolCallId('call-0'), name: 'generate_video', arguments: '{}' })
-  await ctx.tools.execute({ signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
+  await executeToolFixture(ctx, { signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
   expect(observed[0]?.grant).toMatchObject({ messageId: human.id, turn: 1 })
   expect(observed[1]).toBeUndefined()
   expect(fold(session).calls).toHaveLength(1)
@@ -594,7 +605,7 @@ it.each(['deny', 'throw'] as const)('cleans execution capture after a pre-execut
     if (kind === 'throw') throw new Error('expected fixture policy failure')
     return { kind: 'deny', reason: 'fixture denied' }
   })
-  const result = await ctx.tools.execute({ signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
+  const result = await executeToolFixture(ctx, { signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
   expect(result.isError).toBe(true)
   expect(execution).toBeDefined()
   if (execution !== undefined) expect(videoGenerationIntentOf(execution)).toBeUndefined()
@@ -617,7 +628,7 @@ it('captures before an awaited policy and removes pending ownership when its fea
     await release.promise
     return next()
   })
-  const pending = ctx.tools.execute({ signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
+  const pending = executeToolFixture(ctx, { signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'generate_video', arguments: {} })
   try {
     await entered.promise
     session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '另外生成3条视频' }] }), { surfaceOp: 'append' })
@@ -646,8 +657,8 @@ it('inherits the parent token for nested PTC dispatches even after another human
         const subCallId = ToolCallId(`call-0:ptc:${index}`)
         const data = { rootCallId: exec.rootCallId, parentCallId: exec.callId, subCallId, name: 'generate_video', arguments: {} }
         session.append('tool/ptc-dispatch-start', data)
-        const result = await ctx.tools.execute({ signal: exec.signal, agent, callId: subCallId,
-          rootCallId: exec.rootCallId, parent: exec.token, name: 'generate_video', arguments: {} })
+        const result = await executeToolFixture(ctx, { signal: exec.signal, agent, callId: subCallId,
+          rootCallId: exec.rootCallId, parent: { token: exec.token, host: exec.host }, name: 'generate_video', arguments: {} })
         session.append('tool/ptc-dispatch', { ...data, isError: result.isError,
           content: [{ type: 'text', text: JSON.stringify({ operation_id: `op_nested_${observed.length}` }) }] })
       }
@@ -660,7 +671,7 @@ it('inherits the parent token for nested PTC dispatches even after another human
     const human = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '另外生成两条视频' }] })
     const humanEvent = session.append('user/message', human, { surfaceOp: 'append' })
     const call = session.append('tool/call', { turn, step: 1, callId: ToolCallId('call-0'), name: 'video-composite', arguments: '{}' })
-    const result = await ctx.tools.execute({ signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'video-composite', arguments: {} })
+    const result = await executeToolFixture(ctx, { signal: new AbortController().signal, agent, callId: ToolCallId('call-0'), name: 'video-composite', arguments: {} })
     expect(result.isError).toBe(false)
     expected.push({ messageId: human.id, rootCallSeq: call.seq }, { messageId: human.id, rootCallSeq: call.seq })
     revisions.push({ messageId: human.id, seq: humanEvent.seq }, { messageId: human.id, seq: humanEvent.seq })

@@ -1,6 +1,6 @@
 /** Usage visualizations over the account's observed calendar-day aggregates. */
 import { useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
-import { SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives'
+import { SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { UsageDailyPoint, UsageModelPoint } from './usage-analytics.ts'
 import css from './UsageCharts.module.css'
 

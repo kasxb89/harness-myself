@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import yaml from 'js-yaml'
 import { valid } from 'semver'
+import type { DesktopCorePackageSet } from '../src/core-package-set.ts'
 import { DESKTOP_RUNTIME_DEPENDENCY_OVERRIDES, DESKTOP_RUNTIME_PATCHES, type DesktopRuntimePatch } from './runtime-patch-policy.ts'
 
 /** Expected patch bytes and package version for one independent installation. */
@@ -18,6 +19,10 @@ export interface PreparedRuntimePatch {
 /** Selected bytes and dependencies excluded from the Desktop runtime. */
 export interface PreparedRuntimePatches {
   patches: PreparedRuntimePatch[]
+  /**
+   * Package names that must not enter the runtime at any version. A package
+   * also selected at another version is held to that version instead.
+   */
   workspaceOnly: string[]
 }
 
@@ -31,6 +36,26 @@ function patchIdentity(spec: string): { name: string; version: string } {
 
 function patchHash(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex')
+}
+
+/**
+ * Product plugins share the Desktop core tarballs. A registry override for a first-party package
+ * would replace these immutable local inputs, so compare their versions before generating a lockfile.
+ * @param repositoryRoot - root of the selected release.
+ * @param packageSet - verified local packages used by the generated Desktop project.
+ */
+export function verifyDesktopPluginPeers(repositoryRoot: string, packageSet: DesktopCorePackageSet): void {
+  const source = yaml.load(readFileSync(join(repositoryRoot, 'pnpm-workspace.yaml'), 'utf8')) as {
+    overrides: Record<string, string>
+  }
+  const versions = new Map(packageSet.packages.map(record => [record.name, record.version]))
+  for (const [edge, expected] of Object.entries(source.overrides)) {
+    const [plugin, name] = edge.split('>')
+    if (plugin === undefined || name === undefined || !name.startsWith('@deepseek-ai/')
+      || DESKTOP_RUNTIME_PATCHES[plugin]?.scope !== 'shared') continue
+    const resolved = expected === '-' ? DESKTOP_RUNTIME_DEPENDENCY_OVERRIDES[edge] : versions.get(name)
+    if (resolved !== expected) throw new Error('desktop patches: runtime peer differs from the workspace: ' + edge)
+  }
 }
 
 /**
@@ -87,8 +112,10 @@ export function prepareRuntimePatches(
   for (const entry of selected) writeFileSync(join(projectRoot, entry.path), entry.bytes)
   writeFileSync(targetPath, yaml.dump({ ...target, overrides: { ...target.overrides, ...overrides },
     patchedDependencies: Object.fromEntries(selected.map(entry => [entry.spec, entry.path])), allowUnusedPatches: false }))
+  const selectedNames = new Set(selected.map(entry => entry.name))
   return { patches: selected.map(({ bytes: _bytes, ...entry }) => entry),
-    workspaceOnly: Object.entries(policy).filter(([, rule]) => rule.scope === 'workspace-only').map(([spec]) => patchIdentity(spec).name) }
+    workspaceOnly: Object.entries(policy).filter(([, rule]) => rule.scope === 'workspace-only')
+      .map(([spec]) => patchIdentity(spec).name).filter(name => !selectedNames.has(name)) }
 }
 
 /**

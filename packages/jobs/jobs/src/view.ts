@@ -9,7 +9,7 @@
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 // Type-only: the Workspace registry's archive-admission family map this seam merges `job` into.
 import type {} from '@deepseek-ai/dsh-workspace/types'
-import type { JobId } from './brand.ts'
+import type { JobId } from './types.ts'
 
 /**
  * Job lifecycle: `running`, optionally `stopping`, then exactly one terminal
@@ -72,7 +72,7 @@ export interface JobChunk {
  * stream all consume this one shape.
  */
 export interface JobView {
-  /** The registry-issued id (`<kind>-N`). */
+  /** The registry-issued id (`<kind>-<short-uuid>`). */
   readonly id: JobId
   /**
    * The producer kind the job was registered with: a Host-registered
@@ -96,6 +96,8 @@ export interface JobView {
   readonly detail?: string
   /** Failed outcome needing user action; completion must not automatically wake the model. */
   readonly actionRequired?: JobActionRequired
+  /** Exit code of the process the job ran, once settled, for a producer that reports one. */
+  readonly exitCode?: number
   /** Epoch ms when the job was registered. */
   readonly startedAt: number
   /** Epoch ms when the job settled; absent while live. */

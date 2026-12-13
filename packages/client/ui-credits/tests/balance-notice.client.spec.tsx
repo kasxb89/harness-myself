@@ -2,7 +2,7 @@
 /** The product funding notice uses the existing recharge action and stops on identity changes. */
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, responsiveHooks, themeHooks, contextMenuHook, bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { BalanceNotice } from '../src/client/BalanceNotice.tsx'
 import type { CreditsSnapshot } from '../src/client/session-store.ts'
@@ -53,7 +53,8 @@ it('does not offer another login scope a recharge action, even for the same acco
   const dismiss = vi.fn(), openRecharge = vi.fn()
   const matched = { code: 'INSUFFICIENT_BALANCE' as const, scope: 'old-login',
     message: 'safe', dismiss, keepOpen: () => () => {} }
-  const view = render(<BalanceNotice {...matched} matched={matched} openRecharge={openRecharge}
+  const view = render(<BalanceNotice {...matched} {...allowAllAccess} useContextMenu={contextMenuHook()}
+    {...responsiveHooks()} {...themeHooks()} matched={matched} openRecharge={openRecharge}
     useCreditsSession={bindSnapshotSelector(identity)} t={makeTranslate(zh)} usePanelInfo={unusedStandard}
     useSessions={unusedStandard} useSessionStatus={unusedStandard} useSessionRetainInfo={unusedStandard}
     useWorkspaces={unusedStandard} useResource={unusedStandard} />)

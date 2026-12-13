@@ -1,4 +1,9 @@
 /** Real Loader, authenticated HTTP and live Sessions for exact chat billing reads. */
+import { chatReceiptProjection } from '../src/chat-usage-projection.ts'
+import { mountOwner } from './fixtures/owner.ts'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -11,7 +16,8 @@ import Include from '@deepseek-ai/cordis-plugin-include'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import LocalCredentials from '@deepseek-ai/dsh-credentials-local'
-import Sessions, { SessionId, type Session } from '@deepseek-ai/dsh-session'
+import Sessions from '@deepseek-ai/dsh-session-store'
+import { SessionId, type Session } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import { BlockAssembler, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -140,7 +146,9 @@ async function boot(options: { sessions?: boolean; projections?: boolean; concur
   await writeFile(configPath, [
     "- name: '@deepseek-ai/dsh-credentials-local'", '  config:', `    path: '${join(root, 'credentials.yml')}'`, '    watch: false',
     "- name: '@deepseek-ai/dsh-host-webserver'", '  config:', "    host: '127.0.0.1'", '    port: 0',
-    "- name: '@deepseek-ai/dsh-client-connection'", "- name: '@deepseek-ai/dsh-system-prompt'", "- name: '@deepseek-ai/dsh-tools'",
+    "- name: '@deepseek-ai/dsh-client-connection'",
+    ...options.projections === false ? [] : ["- name: '@deepseek-ai/dsh-system-prompt'"],
+    "- name: '@deepseek-ai/dsh-tools'",
     ...options.sessions === false ? [] : ["- name: '@deepseek-ai/dsh-session'"],
     ...options.projections === false ? [] : ["- name: '@deepseek-ai/dsh-session-projection'"],
     "- name: '@deepseek-ai/dsh-credits-index'", '  config:', `    stateDir: '${stateDir}'`,
@@ -149,6 +157,16 @@ async function boot(options: { sessions?: boolean; projections?: boolean; concur
   ].join('\n'))
   context = new Context()
   context.baseUrl = pathToFileURL(root).href + '/'
+  await context.plugin(PersistedSessionDataService)
+  if (options.projections === false) {
+    // The prompt service itself now requires projections. Keep its registry
+    // private so neither Credits nor its billing reader can see that registry.
+    const prompt = context.isolate('sessionProjections')
+    await prompt.plugin(SessionProjections)
+    await prompt.plugin(SystemPrompt)
+    expect(context.get('sessionProjections')).toBeUndefined()
+  }
+  await context.plugin(NativeToolRegistry)
   await context.plugin(Loader)
   context.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
@@ -166,12 +184,7 @@ async function boot(options: { sessions?: boolean; projections?: boolean; concur
   await context.loader.await()
   expect([...context.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
   const base = `http://127.0.0.1:${String(context.webServer.port)}`
-  const loginUrl = new URL(context.connection.authenticatedUrl(base))
-  const headers: Record<string, string> = {}
-  context.connection.authorizeIndex({ method: 'GET', url: loginUrl.pathname + loginUrl.search, headers: { host: loginUrl.host } }, {
-    writeHead(_status, value) { Object.assign(headers, value) }, end() {},
-  })
-  const cookie = headers['set-cookie']?.split(';')[0]
+  const cookie = await mountOwner(context, root)
   if (cookie === undefined) throw new Error('missing browser authorization')
   const fetchUsage = (query = 'session_id=chat-one&account_id=7', init: RequestInit = {}) => {
     const headers = new Headers(init.headers)
@@ -224,7 +237,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
     const app = await boot()
     app.enableBatch()
     app.rejectAccess()
-    const session = app.context.sessions.create(SessionId('chat-one'))
+    const session = await createLiveSession(app.context, { id: SessionId('chat-one') })
     for (let turn = 1; turn <= 105; turn++) app.appendTurn(session, turn, `batch-receipt-${String(turn)}`)
     expect(await (await app.fetchUsage()).json()).toMatchObject({ ok: true, payload: { status: 'settled',
       settledRequests: 105, amountBasis: 'consumption-logs', refundStatus: 'unknown', settlementStatus: 'unknown' } })
@@ -241,7 +254,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
   it('keeps a batch not-found result unknown without presenting a pending or zero charge', async () => {
     const app = await boot()
     app.enableBatch()
-    app.appendTurn(app.context.sessions.create(SessionId('chat-one')), 1, 'unqueryable-receipt')
+    app.appendTurn(await createLiveSession(app.context, { id: SessionId('chat-one') }), 1, 'unqueryable-receipt')
     app.pending('unqueryable-receipt')
     const outcome: unknown = await (await app.fetchUsage()).json()
     expect(outcome).toMatchObject({ ok: true, payload: { status: 'unavailable', totalRequests: 1, settledRequests: 0,
@@ -254,7 +267,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
     const app = await boot()
     app.enableBatch()
     app.failBatch()
-    app.appendTurn(app.context.sessions.create(SessionId('chat-one')), 1, 'batch-limited')
+    app.appendTurn(await createLiveSession(app.context, { id: SessionId('chat-one') }), 1, 'batch-limited')
     expect(await (await app.fetchUsage()).json()).toMatchObject({ ok: false,
       code: 'CHAT_USAGE_RATE_LIMITED', httpStatus: 429, retryAfterSeconds: 45 })
     const before = app.calls.length
@@ -270,7 +283,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
     { retryAfter: 'Mon, 26 Oct 2026 10:00:45 GMT', date: 'Mon, 26 Oct 2026 10:00:00 GMT' },
   ])('shares an empty receipt 429 with balance, session and usage without losing login: $retryAfter', async (failure) => {
     const app = await boot()
-    app.appendTurn(app.context.sessions.create(SessionId('chat-one')), 1, 'limited-receipt')
+    app.appendTurn(await createLiveSession(app.context, { id: SessionId('chat-one') }), 1, 'limited-receipt')
     app.failLedger(failure.retryAfter, failure.date)
     expect(await (await app.fetchUsage()).json()).toMatchObject({ ok: false,
       code: 'CHAT_USAGE_RATE_LIMITED', httpStatus: 429, retryAfterSeconds: 45 })
@@ -290,7 +303,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
 
   it('renews an explicitly rejected account GET once through the shared owner for all four read routes', async () => {
     const app = await boot()
-    app.appendTurn(app.context.sessions.create(SessionId('chat-one')), 1, 'renewed-receipt')
+    app.appendTurn(await createLiveSession(app.context, { id: SessionId('chat-one') }), 1, 'renewed-receipt')
     app.rejectAccess()
     for (const route of ['/usage?start=1792000800&end=1792087199', '/summary', '/session']) {
       expect(await (await fetch(`${app.base}/credits/api${route}`, { headers: { cookie: app.cookie } })).json())
@@ -306,7 +319,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
 
   it('retains a renewal 429 across all account read routes without treating the valid stored login as signed out', async () => {
     const app = await boot()
-    app.appendTurn(app.context.sessions.create(SessionId('chat-one')), 1, 'renewal-limited')
+    app.appendTurn(await createLiveSession(app.context, { id: SessionId('chat-one') }), 1, 'renewal-limited')
     app.failRefresh()
     for (const [route, code] of [
       ['/usage?start=1792000800&end=1792087199', 'USAGE_RATE_LIMITED'],
@@ -354,7 +367,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
 
   it('rejects anonymous and injected selectors, reads actual attached history and cleans up its route', async () => {
     const app = await boot()
-    const session = app.context.sessions.create(SessionId('chat-one'))
+    const session = await createLiveSession(app.context, { id: SessionId('chat-one') })
     app.appendTurn(session, 1, 'own-receipt')
     expect((await fetch(`${app.base}/credits/api/chat-usage?session_id=chat-one`)).status).toBe(401)
     for (const query of [
@@ -382,7 +395,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
 
   it('keeps an open turn pending and unknown or detached sessions unavailable', async () => {
     const app = await boot()
-    const session = app.context.sessions.create(SessionId('chat-one'))
+    const session = await createLiveSession(app.context, { id: SessionId('chat-one') })
     app.appendTurn(session, 1, 'ongoing', false)
     expect(await (await app.fetchUsage()).json()).toMatchObject({ ok: true, payload: { status: 'pending' } })
     expect(await (await app.fetchUsage('session_id=not-attached')).json()).toMatchObject({ ok: true, payload: { status: 'unavailable' } })
@@ -400,7 +413,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
 
   it('fails safely when the Host projection registry is absent', async () => {
     const app = await boot({ projections: false })
-    const session = app.context.sessions.create(SessionId('chat-one'))
+    const session = await createLiveSession(app.context, { id: SessionId('chat-one') })
     app.appendTurn(session, 1, 'unprojected-receipt')
     expect(await (await app.fetchUsage()).json()).toMatchObject({ ok: true, payload: { status: 'unavailable' } })
     expect(app.calls).toHaveLength(0)
@@ -408,11 +421,11 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
 
   it('restores receipt projection state from committed history without retaining message content', async () => {
     const app = await boot()
-    const original = app.context.sessions.create(SessionId('chat-one'))
+    const original = await createLiveSession(app.context, { id: SessionId('chat-one') })
     app.appendTurn(original, 1, 'restored-receipt')
-    const restored = app.context.sessions.create(SessionId('restored-chat'), { seed: original.snapshotEvents() })
+    const restored = await createLiveSession(app.context, { id: SessionId('restored-chat'), seed: original.snapshotEvents() })
     expect(await (await app.fetchUsage('session_id=restored-chat&turn=1')).json()).toMatchObject({ ok: true, payload: { status: 'settled', points: 1.46 } })
-    const state = app.context.sessionProjections.stateOf(restored, 'chatReceipts')
+    const state = (await app.context.sessionProjections.register(chatReceiptProjection)).stateOf(restored)
     expect(state?.turns['1']?.requests).toHaveLength(1)
     expect(JSON.stringify(state)).not.toContain('done')
     expect(app.ledgerCalls().map(call => call.requestId)).toEqual(['restored-receipt'])
@@ -420,7 +433,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
 
   it('shares flights and receipt cache without letting one cancelled browser stop another', async () => {
     const app = await boot()
-    const session = app.context.sessions.create(SessionId('chat-one'))
+    const session = await createLiveSession(app.context, { id: SessionId('chat-one') })
     app.appendTurn(session, 1, 'shared-receipt')
     app.holdLedger()
     const cancel = new AbortController()
@@ -446,7 +459,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
 
   it('briefly caches a missing receipt then observes later settlement', async () => {
     const app = await boot()
-    const session = app.context.sessions.create(SessionId('chat-one'))
+    const session = await createLiveSession(app.context, { id: SessionId('chat-one') })
     app.appendTurn(session, 1, 'late-receipt')
     app.pending('late-receipt')
     expect(await (await app.fetchUsage()).json()).toMatchObject({ ok: true, payload: { status: 'pending' } })
@@ -460,7 +473,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
 
   it('aborts shared ledger work and removes the route on plugin disposal', async () => {
     const app = await boot()
-    const session = app.context.sessions.create(SessionId('chat-one'))
+    const session = await createLiveSession(app.context, { id: SessionId('chat-one') })
     app.appendTurn(session, 1, 'stopping-receipt')
     app.holdLedger()
     const result = app.fetchUsage()
@@ -473,7 +486,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
 
   it('bounds the shared exact-receipt read concurrency', async () => {
     const app = await boot({ concurrency: 2 })
-    const session = app.context.sessions.create(SessionId('chat-one'))
+    const session = await createLiveSession(app.context, { id: SessionId('chat-one') })
     for (let turn = 1; turn <= 6; turn++) app.appendTurn(session, turn, `receipt-${String(turn)}`)
     app.holdLedger()
     const result = app.fetchUsage()
@@ -486,7 +499,7 @@ describe('authenticated chat billing through real Loader and live Sessions', () 
 
   it('drops an old-account result and cache when another login completes', async () => {
     const app = await boot()
-    const session = app.context.sessions.create(SessionId('chat-one'))
+    const session = await createLiveSession(app.context, { id: SessionId('chat-one') })
     app.appendTurn(session, 1, 'first-account-receipt')
     app.holdLedger()
     const oldRead = app.fetchUsage()

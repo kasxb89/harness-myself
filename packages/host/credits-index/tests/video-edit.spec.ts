@@ -1,5 +1,7 @@
 /** Local editor safety and keyless real-binary assembly checks. */
 
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { mediaSession } from './fixtures/session.ts'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
@@ -11,7 +13,7 @@ import LocalSandbox from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { SandboxProvider } from '@deepseek-ai/dsh-sandbox'
 import type { ConfinedArgv, SandboxMode, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
@@ -26,6 +28,7 @@ async function fixture(mode: SandboxMode, finish: (callback: () => Promise<void>
   const workspace = join(directory, 'workspace')
   await mkdir(workspace)
   const ctx = new Context()
+  await ctx.plugin(PersistedSessionDataService)
   const fibers: Awaited<ReturnType<Context['plugin']>>[] = []
   finish(async () => {
     for (const fiber of fibers.reverse()) await fiber.dispose()
@@ -35,7 +38,7 @@ async function fixture(mode: SandboxMode, finish: (callback: () => Promise<void>
   fibers.push(await ctx.plugin(SandboxPolicyService, { mode, workspaceRoot: workspace }))
   fibers.push(await ctx.plugin(LocalFileSystem, { cwd: workspace }))
   fibers.push(await ctx.plugin(LocalSubprocessRuntime))
-  const options: VideoEditorOptions = { session: Session.create(SessionId('video-edit-fixture')), workspaceRoot: workspace,
+  const options: VideoEditorOptions = { session: mediaSession(SessionId('video-edit-fixture')), workspaceRoot: workspace,
     runtimeRoot, width: 320, height: 180, fps: 10, timeoutMs: 60_000, singlePassMaxInputs: 3 }
   return { directory, workspace, ctx, options, editor: createVideoEditor(ctx, options) }
 }
@@ -47,7 +50,7 @@ it('validates the configured single-pass input bound before acquiring media serv
   for (const limit of [0, 33, 1.5, Number.NaN]) {
     expect(() => Config({ videoEditSinglePassMaxInputs: limit })).toThrow()
     expect(() => createVideoEditor(ctx, {
-      session: Session.create(SessionId('invalid-edit-config')), workspaceRoot: '/unused-fixture',
+      session: mediaSession(SessionId('invalid-edit-config')), workspaceRoot: '/unused-fixture',
       fps: 30, timeoutMs: 1000, singlePassMaxInputs: limit,
     })).toThrow(expect.objectContaining({ code: 'VIDEO_EDIT_INVALID_INPUT' }))
   }

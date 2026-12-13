@@ -1,8 +1,8 @@
 /** Permanent Desktop update checks in General Settings and above Mobile in the sidebar. */
 import clsx from 'clsx'
-import { IconDownloadOutlineRegular, IconLoadingOutlineRegular, IconRefreshOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconDownloadOutlineRegular, IconLoadingOutlineRegular, IconRefreshOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DesktopUpdateView } from '../types.ts'
 import { updateCopy } from './DesktopUpdateIndicator.tsx'
 import { hasDesktopUpdate } from './desktop-update-source.ts'
@@ -31,7 +31,7 @@ export function DesktopUpdateCheck({ desktopUpdateAvailable, activateDesktopUpda
   const canReopenProgress = phase === 'downloading' || phase === 'verifying'
   const hasUpdate = hasDesktopUpdate(view.presentation)
   const checking = phase === 'checking' || (view.opening && (phase === undefined || phase === 'idle' || (phase === 'error' && !hasUpdate)))
-  const disabled = (view.opening && !canReopenProgress) || checking || phase === 'installing'
+  const disabled = canReopenProgress ? view.openingProgress === true : view.opening || checking || phase === 'installing'
   const detail = checking ? t('desktop.update.checking')
     : view.failed ? t('desktop.update.checkFailed')
       : view.presentation === undefined ? t('desktop.update.loading')

@@ -5,11 +5,18 @@
  * Fixture Sessions have no retained Host terminals to restore.
  */
 
+import { Buffer } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { ok, RemoteMock } from '@deepseek-ai/dsh-remote-mock'
 import { remoteDefaultResponses } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/remote-default-responses.ts'
+
+// Mirrored from packages/client/ui-settings-models/src/onboarding-copy.ts, which this app does not depend on.
+// Drift makes `welcomeAcknowledged` stop suppressing the Preview Notice, and the cases that set it fail.
+const WELCOME_NOTICE_SETTINGS_NAMESPACE = 'ui-settings-general'
+const WELCOME_NOTICE_ACK_FIELD = 'welcomeNoticeVersion'
+const WELCOME_NOTICE_VERSION = '2026-09-28.1'
 
 interface SessionSummary {
   readonly sessionId: string
@@ -102,10 +109,17 @@ export interface AssembledRemoteOptions {
   readonly developerTools?: boolean
   /** Return the fixture's image-dimension admission error from Session prompt. */
   readonly rejectPrompt?: boolean
+  /**
+   * Start with the first-run Preview Notice acknowledged. The notice is a modal dialog, and an open modal
+   * keeps file drags from the composer behind it, so a case that drops files on the page sets this.
+   */
+  readonly welcomeAcknowledged?: boolean
 }
 
 export interface AssembledRemote {
   readonly mock: RemoteMock
+  /** Page-owned upload carrier: stages an image upload as the Host would and answers its receipt. */
+  readonly fileUpload: (input: string | URL, init: RequestInit) => Promise<Response>
 }
 
 const fixtureSource = readFileSync(
@@ -132,6 +146,7 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
     return [sessionId, next] as const
   }))
   const attachments = new Map<string, unknown>([['fixture:image', structuredClone(fixture.attachment)]])
+  const stagedImages = new Map<string, Record<string, unknown>>()
   const blankSessionProjections = fixture.control.value.projections['fx-gamma']
   if (blankSessionProjections === undefined) {
     throw new Error('assembled fixture: blank Session projections missing')
@@ -147,18 +162,24 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
           ns: 'ui-settings',
           schema: { type: 'object', dict: { enabled: { type: 'boolean' } } },
           value: { enabled: options.developerTools ?? true }, autoGenerate: false, applies: 'live', secrets: [], revision: 0,
-        }],
+        }, ...options.welcomeAcknowledged === true
+          ? [{
+            ns: WELCOME_NOTICE_SETTINGS_NAMESPACE,
+            schema: { type: 'object', dict: { [WELCOME_NOTICE_ACK_FIELD]: { type: 'string' } } },
+            value: { [WELCOME_NOTICE_ACK_FIELD]: WELCOME_NOTICE_VERSION },
+            autoGenerate: false, applies: 'live', secrets: [], revision: 0,
+          }]
+          : []],
       }),
       'credentials/describe': structuredClone(fixture.credentialsDescribe),
-      'session/modelCatalog': structuredClone(fixture.modelCatalog),
+      'models/catalog': structuredClone(fixture.modelCatalog),
       'agentPresets/list': structuredClone(fixture.agentPresets),
       'commands/list': structuredClone(fixture.commands),
       'settings/openSettingsDocument': ok({ opened: true }),
-      'subagents/list': ok({ entries: [], parentAvailable: true }),
       'terminal/list': ok([]),
       'skills/list': ok({ skills: [] }),
-      'session/canOpenWorkspacePath': ok(true),
-      'session/openWorkspacePath': ok({ opened: true }),
+      'desktopFiles/canOpen': ok(true),
+      'desktopFiles/open': ok({ opened: true }),
       'session/updateQueue': {
         ok: false,
         error: {
@@ -224,9 +245,8 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
   })
   mock.unary('session/list', () => ok({ items: structuredClone(sessions) }))
   // The shipped composition mounts the `ui-schedule` row, so the Schedule
-  // client reads the catalog and the per-Session list over this mock.
+  // client reads the catalog over this mock.
   mock.unary('schedule/catalog', () => ok([]))
-  mock.unary('schedule/list', () => ok([]))
   mock.unary('session/projections', (request: unknown) => {
     const sessionId = recordString(recordValue(request, 'request'), 'sessionId')
     const summary = sessions.find(candidate => candidate.sessionId === sessionId)
@@ -284,8 +304,11 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
   })
   mock.unary('session/attachment', (request: unknown) => {
     request = recordValue(request, 'request')
-    const attachmentId = recordString(request, 'attachmentId')
-    return attachments.get(attachmentId) ?? {
+    const attachment = recordValue(request, 'attachment')
+    const attachmentId = recordString(attachment, 'attachmentId')
+    const stored = attachments.get(attachmentId)
+    if (stored !== undefined) return ok({ attachment, data: recordString(recordValue(stored, 'value'), 'data') })
+    return {
       ok: false,
       error: {
         code: 'session/attachment-invalid',
@@ -312,6 +335,10 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
     const summary = sessions.find(candidate => candidate.sessionId === sessionId)
     if (summary === undefined) throw new Error(`assembled fixture: no Session ${sessionId}`)
     const content = recordArray(request, 'content').map((part) => {
+      if (isRecord(part) && part.type === 'file') {
+        const image = stagedImages.get(recordString(part, 'receiptId'))
+        return image === undefined ? part : { type: 'image', attachment: image }
+      }
       if (!isRecord(part) || part.type !== 'image') return part
       const attachmentId = `assembled:${randomUUID()}`
       const data = recordString(part, 'data')
@@ -364,7 +391,28 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
     })
   })
 
-  return { mock }
+  const fileUpload = async (input: string | URL, init: RequestInit): Promise<Response> => {
+    const url = new URL(String(input), 'http://assembled.test/')
+    const mediaType = url.searchParams.get('mediaType')
+    if (!url.pathname.endsWith('/api/session/uploadFileBinary') || mediaType === null || !(init.body instanceof Blob)) {
+      throw new Error(`assembled fixture: unexpected upload ${url.pathname}${url.search}`)
+    }
+    const bytes = new Uint8Array(await init.body.arrayBuffer())
+    const name = url.searchParams.get('name')
+    const image = {
+      attachmentId: `assembled:${randomUUID()}`,
+      mediaType,
+      bytes: bytes.byteLength,
+      width: 160,
+      height: 90,
+      ...name === null ? {} : { name },
+    }
+    attachments.set(image.attachmentId, ok({ attachment: image, data: Buffer.from(bytes).toString('base64') }))
+    const receiptId = `assembled-receipt:${randomUUID()}`
+    stagedImages.set(receiptId, image)
+    return new Response(JSON.stringify({ ok: true, value: { receiptId, image } }), { status: 200 })
+  }
+  return { mock, fileUpload }
 }
 
 function eventOf(

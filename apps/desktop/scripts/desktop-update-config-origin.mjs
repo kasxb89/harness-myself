@@ -1,6 +1,6 @@
 /** Validate the fixed backend authority embedded in Desktop packages. */
 
-import { resolveDesktopAutoUpdateTarget } from './desktop-auto-update-environment.mjs'
+import { resolveDesktopAutoUpdateTarget } from '@deepseek-ai/dsh-desktop-publisher/desktop-auto-update-environment.mjs'
 
 /**
  * Read an explicit release input without supplying a production deployment default.
@@ -30,7 +30,7 @@ export function resolvePackagedDesktopUpdateConfigOrigin(environment) {
  * @param {NodeJS.ProcessEnv} environment - File-owned packaging settings.
  * @param {NodeJS.Platform} platform - Target Node.js platform.
  * @param {string} arch - Target Node.js architecture.
- * @returns {{ authority: string, publicUrl: string }} Validated backend and inert generic bootstrap directory; runtime replaces the feed from backend status before checking.
+ * @returns {{ authority: string, channel: 'nightly', publicUrl: string }} Validated backend and inert generic bootstrap directory; runtime replaces the feed from backend status before checking.
  */
 export function resolveUnsignedDesktopUpdateConfig(environment, platform, arch) {
   const authority = resolvePackagedDesktopUpdateConfigOrigin({
@@ -38,5 +38,5 @@ export function resolveUnsignedDesktopUpdateConfig(environment, platform, arch) 
     DSH_DESKTOP_UPDATE_CONFIG_ORIGIN: environment.DSH_DESKTOP_UPDATE_CONFIG_ORIGIN || 'https://8.133.202.230/harness',
   })
   const target = resolveDesktopAutoUpdateTarget(platform, arch)
-  return { authority, publicUrl: `${authority}/desktop-updates/${target}/` }
+  return { authority, channel: 'nightly', publicUrl: `${authority}/desktop-updates/${target}/` }
 }

@@ -6,7 +6,9 @@ import {
 import type { LlmResolvedModelInfo, RequestMessage } from '@deepseek-ai/dsh-llm'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { buildModelCatalog } from './catalog.ts'
-import type { ModelSelection, PromptContentPart } from './types.ts'
+import type { AttachmentAdmissionPart } from '@deepseek-ai/dsh-attachment'
+import type { SessionPromptRequest } from './types.ts'
+import type { ModelSelection } from './types.ts'
 
 /**
  * Stop awaiting metadata when its admission is cancelled; late results retain no commit permission.
@@ -36,7 +38,7 @@ export function awaitPromptModel<T>(operation: Promise<T>, signal?: AbortSignal)
 async function validatePromptModel(
   ctx: Context,
   selection: ModelSelection,
-  content: readonly PromptContentPart[],
+  content: readonly AttachmentAdmissionPart[] | SessionPromptRequest['content'],
   history: readonly RequestMessage[],
   signal: AbortSignal | undefined,
   recovering = false,
@@ -162,7 +164,7 @@ function incompatible(error: unknown): boolean {
 export async function recoverPromptModel(
   ctx: Context,
   current: ModelSelection,
-  content: readonly PromptContentPart[],
+  content: readonly AttachmentAdmissionPart[] | SessionPromptRequest['content'],
   history: readonly RequestMessage[],
   signal: AbortSignal | undefined,
   assertCurrent: () => void,

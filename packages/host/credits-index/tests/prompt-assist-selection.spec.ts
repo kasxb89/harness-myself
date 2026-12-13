@@ -1,3 +1,4 @@
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it, vi } from 'vitest'
 import type { ModelCatalog, ModelSelection, SessionProjectionsValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -9,7 +10,7 @@ const sessionId = 'session-one' as SessionId
 function projection(next: ModelSelection | null): SessionProjectionsValue {
   const value = next === null ? null : {
     provider: next.provider, model: next.model,
-    ...next.reasoningEffort === undefined ? {} : { reasoningEffort: next.reasoningEffort },
+    ...next.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(next.reasoningEffort) },
   }
   return { kind: 'sequenced', asOfSeq: 0, values: { modelSelection: { lastUsed: value, next: value } } }
 }

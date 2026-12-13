@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { MemorySessionDataService, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { expandAssistantStream, type LlmFailure } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId, SessionLogOffset, SESSION_FORMAT_VERSION, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionLogOffset, SESSION_FORMAT_VERSION, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
 import { openTurnClosers } from '../../../core/session/src/repair.ts'
 import { isSessionFormatJsonObject, type SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '../src/index.ts'
@@ -15,7 +17,7 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/text-reselection-v4.
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('optional text-reselection metadata in V4 failure records', () => {
-  it.each(['legacy', 'zeroSend'] as const)('restores %s records without truncation, message changes, synthetic retry, or network I/O', (kind) => {
+  it.each(['legacy', 'zeroSend'] as const)('restores %s records without truncation, message changes, synthetic retry, or network I/O', async (kind) => {
     const network = vi.fn(() => { throw new Error('Restoration must not dispatch a request') })
     vi.stubGlobal('fetch', network)
     const events = fixture[kind]
@@ -31,7 +33,13 @@ describe('optional text-reselection metadata in V4 failure records', () => {
       isSeeded: false,
       delegationDepth: 0,
     }
-    const session = Session.fromRestore(header.id, artifact.events as SessionEvent[], header, SessionLogOffset(0), 'detached')
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    const session = replaySessionFixture(ctx, {
+      id: header.id, events: artifact.events as SessionEvent[], header,
+      inheritedEventCount: SessionLogOffset(artifact.inheritedEventCount), eventState: 'detached',
+    })
     const restored = session.snapshotEvents()
     expect(restored.slice(0, events.length)).toEqual(events)
     expect(restored[events.length]?.time).toEqual(expect.any(Number))

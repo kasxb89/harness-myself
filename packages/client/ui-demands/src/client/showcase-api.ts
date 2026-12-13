@@ -1,5 +1,5 @@
 /** One-shot public case reads stay under the current Host, with no login or supplier mutation. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 /** Bounded public read result; server diagnostics and credentials never enter this face. */
 export type ShowcaseResult = { readonly ok: true; readonly payload: unknown }
   | { readonly ok: false; readonly code: string; readonly httpStatus: number }

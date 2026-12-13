@@ -1,5 +1,5 @@
 /** Adapt framework-owned current-session and workspace sources to plain page data. */
-import type { HostObservable, PropsHooks, PropsRenderSlots, PropsRuntime, StandardSourceBinding } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable, PropsHooks, PropsRenderSlots, PropsRuntime, StandardSourceBinding } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { ArtifactsPage, type ArtifactsInjected } from './ArtifactsPage.tsx'

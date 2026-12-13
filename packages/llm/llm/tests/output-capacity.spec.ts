@@ -86,7 +86,7 @@ describe('exact-model output capacity before logging and dispatch', () => {
     const { ctx, adapter } = await fixture()
     const chunks: StreamChunk[] = []
     for await (const chunk of ctx.llm.stream({ provider: 'capacity', model: 'small', messages: [] }, () => {
-      throw new LlmError('Observation failed', 'OBSERVER_FAILED')
+      throw LlmError.fromFailure({ message: 'Observation failed', code: 'OBSERVER_FAILED' })
     })) chunks.push(chunk)
     expect(chunks).toMatchObject([{ type: 'finish', reason: { kind: 'error', failure: { code: 'OBSERVER_FAILED' } } }])
     expect(adapter.requests).toEqual([])

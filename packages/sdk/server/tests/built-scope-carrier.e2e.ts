@@ -29,9 +29,9 @@ const [
   { default: AgentLoop },
   { mountAgentLoopTestDependencies },
   { default: SubagentRuntime },
-  { default: JsonlSessionPersistence },
+  JsonlSessionPersistence,
   { HarnessSdkJsonRpcServer },
-  { SessionId },
+  { brandString },
 ] = await Promise.all([
   load("vendor/cordis/lib/index.js"),
   load("packages/core/agent-loop/lib/index.js"),
@@ -39,14 +39,14 @@ const [
   load("packages/subagent/subagent/lib/index.js"),
   load("packages/session/session-persistence-jsonl/lib/index.js"),
   load("packages/sdk/server/lib/index.js"),
-  load("packages/core/session/lib/index.js"),
+  load("packages/util/brand/lib/index.js"),
 ]);
 
 const storageRoot = await mkdtemp(join(tmpdir(), "jsonrpc-built-scope-"));
 const ctx = new Context();
 try {
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true });
-  await ctx.plugin(AgentLoop, { agents: [] });
+  await ctx.plugin(AgentLoop, {});
   await ctx.plugin(SubagentRuntime);
   await ctx.plugin(JsonlSessionPersistence, { root: storageRoot });
   await new Promise((ready) => setTimeout(ready, 50));
@@ -57,22 +57,22 @@ try {
     notify(method, params) { notifications.push({ method, params }); },
   });
   const parent = await ctx.agents.create({
-    sessionId: SessionId("built-parent"),
+    sessionId: brandString("built-parent"),
     meta: { cwd: storageRoot },
-    agentOptions: { model: "test" },
+    agentOptions: { provider: "test", model: "test" },
   });
   const unregister = ctx.subagents.registerProvider({
     name: "built-local",
-    capabilities: { agentOptions: false, outputSchema: false, depthLimit: false, toolFilter: false, persona: false },
+    capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: false },
     inheritsParentContext: false,
-    prepareContinuable() { return Promise.resolve({}); },
+    continuable: true,
   });
   const run = await ctx.subagents.startActivation({
     provider: "built-local",
-    childId: SessionId("built-child"),
+    childId: brandString("built-child"),
     label: "built scope carrier",
     delivery: "caller",
-    request: { parent: parent.agent, prompt: [{ type: "text", text: "Use the unavailable test model." }] },
+    parent: parent.agent, prompt: [{ type: "text", text: "Use the unavailable test model." }],
     signal: new AbortController().signal,
   });
   await run.result;

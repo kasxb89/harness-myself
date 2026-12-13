@@ -44,13 +44,13 @@ function fixture(test: TestContext, hostSource = 'export const value = 42') {
     workspaces.set(name, target)
   }
   return {
-    config: "- id: host\n  name: '@deepseek-ai/dsh-image-store-host'\n",
+    roster: ['@deepseek-ai/dsh-image-store-host'],
     profile: 'store-dependency-check', workspaces, resolveFrom: root, entries: [],
   }
 }
 
 it('keeps the static Page engine out of automatic Worker roots while the Host remains executable', async (test) => {
-  const pagePackages = await staticPagePackages(repoRoot)
+  const pagePackages = staticPagePackages(repoRoot)
   expect(pagePackages.has(SUBJECT)).toBe(true)
   const packed = packVfsImage({ ...fixture(test), pagePackages })
   expect(packed.missing).toEqual([])
@@ -78,6 +78,6 @@ it('still refuses a Page engine explicitly requested by the Worker assembly', (t
 })
 
 it('refuses mounting a static Page library as a Worker plugin row', (test) => {
-  expect(() => packVfsImage({ ...fixture(test), config: `- name: '${SUBJECT}'\n`, pagePackages: new Set([SUBJECT]) }))
+  expect(() => packVfsImage({ ...fixture(test), roster: [SUBJECT], pagePackages: new Set([SUBJECT]) }))
     .toThrow(`static Page package ${SUBJECT} cannot be a Worker plugin row`)
 })

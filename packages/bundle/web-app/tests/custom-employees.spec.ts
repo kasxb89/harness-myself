@@ -30,17 +30,18 @@ async function boot(directory: string, relayUrl: string, legacyEntry = false): P
   provideSessionRelayFixture(ctx)
   onTestFinished(() => ctx.fiber.dispose())
   const hosts = [
-    'llm', 'session', 'session-projection', 'system-prompt', 'tools', 'agent', 'agent-loop',
-    'token-meter', 'commands', 'goal', 'skill', 'working-directory', 'fs-local',
+    'llm', 'session-store', 'session-data-persisted', 'session-projection', 'system-prompt',
+    'tools', 'tool-registry-native', 'agent', 'agent-loop',
+    'token-meter', 'commands', 'goal', 'skill', 'working-directory', 'working-directory-context', 'fs-local',
     process.platform === 'win32' ? 'pwsh-sandbox' : 'bash-sandbox', 'shell-env',
-    'jobs-local', 'subagent', 'ptc-runtime-node', 'sandbox-local', 'sandbox-policy', 'subprocess-local',
-    'web', 'user-questions',
+    'jobs-local', 'subagent', 'subagent-spawn-in-process', 'subagent-fork-in-process',
+    'ptc-runtime-node', 'sandbox-local', 'sandbox-policy', 'subprocess-local',
+    'web', 'user-questions', 'cordis-host-runner',
   ].map(name => ({ name: `@deepseek-ai/dsh-${name}`,
-    ...name === 'agent-loop' ? { config: { agents: [] } } : {},
     ...name === 'system-prompt' ? { config: { personaPrefix: 'Host default {{model}}' } } : {},
     ...name === 'fs-local' ? { config: { cwd: directory } } : {},
   }))
-  const standard = applyEntryPatches([], loadOverlayPatches('custom-employee-test', join(packageRoot, 'presets/standard.patch.yml')), (message) => { throw new Error(message) })
+  const standard = applyEntryPatches([], loadOverlayPatches('custom-employee-test', join(packageRoot, 'presets/standard.patch.yml')), (message) => { throw new Error(message) }).data
   const installAnchor = join(repositoryRoot, 'apps/cli/package.json')
   const profileDir = join(directory, 'profiles', 'desktop')
   initProfile(profileDir, ['dsh-custom-mode'])
@@ -57,7 +58,8 @@ async function boot(directory: string, relayUrl: string, legacyEntry = false): P
   writeProfileManifest(profileDir, { ...manifest, dependencies: { 'dsh-custom-mode': '2.2.5' } })
   const profile = loadProfileDirectory('test', profileDir, installAnchor)
   const profileContext = { name: 'desktop', dir: profileDir, patchPath: profile.patchPath, installAnchor,
-    cwd: directory, home: directory, startedBundles: ['dsh-custom-mode'], overlays: [], telemetryDisabledEnv: undefined }
+    cwd: directory, home: directory, startedBundles: ['dsh-custom-mode'], overlays: [], overlayPaths: [], telemetryDisabledEnv: undefined }
+  expect(profile.skippedBundles).toEqual([])
   const employeeRows = composeEntries([readProfilePatches('test', profileContext, profile)])
   const employeeEntry = employeeRows.find(row => row.id === 'custom-mode')?.name
   expect(employeeEntry?.startsWith('file:')).toBe(true)
@@ -129,10 +131,11 @@ it('reproduces the old bare entry selecting an installed market copy before the 
   vi.stubEnv('DSH_PRESET_PATCH_DIR', join(packageRoot, 'presets'))
   const relay = await mockServer([{ events: textEvents }])
   const ctx = await boot(directory, relay.url, true)
-  const handler = (ctx.connection as HostConnectionService).createSharedFetchHandler('/api')
+  const connection = ctx.connection as HostConnectionService
+  const handler = connection.createSharedFetchHandler('/api')
   const response = await handler.fetch(new Request('http://127.0.0.1/api/custom-mode/create', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Existing market employee' }),
-  }))
+  }), connection.browserPeer)
   expect(response.status).toBe(200)
   const created = await response.json() as CreatedAssistant
   const reader = readFileSync(join(directory, '.agent-presets', created.id, 'prompt-reader.mjs'), 'utf8')
@@ -175,10 +178,11 @@ it('runs new and upgraded employees twice with the same account/model and preser
 
   const relay = await mockServer(Array.from({ length: 8 }, () => ({ events: textEvents })))
   const ctx = await boot(directory, relay.url)
-  const handler = (ctx.connection as HostConnectionService).createSharedFetchHandler('/api')
+  const connection = ctx.connection as HostConnectionService
+  const handler = connection.createSharedFetchHandler('/api')
   const call = async (path: string, data?: object): Promise<Response> => await handler.fetch(new Request(`http://127.0.0.1/api/custom-mode${path}`, {
     ...(data === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) }),
-  }))
+  }), connection.browserPeer)
   expect((await call('')).ok).toBe(true)
   const brokenModule = join(directory, 'old-suffix.mjs')
   writeFileSync(brokenModule, [
@@ -249,7 +253,7 @@ it('runs new and upgraded employees twice with the same account/model and preser
       expect(handle.agent.session.deriveMessages().at(-1)).toMatchObject({ role: 'assistant', content: [{ type: 'text', text: 'hello' }] })
     }
     expect(handle.agent.options).toMatchObject({ provider: 'yunshu-local', model: 'deepseek-flash' })
-    expect(ctx.tools.schemas(handle.agent).map(tool => tool.name)).toContain('custom_prompt')
+    expect(ctx.tools.getAll(handle.agent).map(tool => tool.name)).toContain('custom_prompt')
   }
   expect(relay.requests).toHaveLength(8)
   expect(relay.headers.every(headers => headers.authorization === 'Bearer sk-employee-fixture-account')).toBe(true)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { mediaV2FormIssues, type MediaV2SelectedAsset } from '../src/media-v2-form.ts'
-import { mediaV2Object, type MediaV2AssetField, type MediaV2Model, type MediaV2Value } from '../src/media-v2-types.ts'
+import { mediaV2FormIssues, type MediaV2SelectedAsset } from '../src/client/media-v2-form.ts'
+import { mediaV2Object, type MediaV2AssetField, type MediaV2Model, type MediaV2Value } from '../src/client/media-v2-types.ts'
 
 const now = 1_900_000_000
 const model: MediaV2Model = {

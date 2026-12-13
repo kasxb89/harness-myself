@@ -1,3 +1,7 @@
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { mountOwner, ownerFetch } from './fixtures/owner.ts'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -76,6 +80,9 @@ describe('published creation HTTP routes through the real Loader', () => {
     ].join('\n'))
     context = new Context()
     context.baseUrl = pathToFileURL(root).href + '/'
+    await context.plugin(PersistedSessionDataService)
+    await context.plugin(SessionProjectionRegistry)
+    await context.plugin(NativeToolRegistry)
     await context.plugin(Loader)
     context.loader.builtins.include = Include
     const modules = new Map<string, unknown>([
@@ -90,18 +97,19 @@ describe('published creation HTTP routes through the real Loader', () => {
     } as NonNullable<typeof context.loader.internal>
     await context.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
     await context.loader.await()
+    await mountOwner(context, root)
     const base = `http://127.0.0.1:${String(context.webServer.port)}`
     const route = base + '/credits/api/creation/content'
-    const content = await fetch(route)
+    const content = await ownerFetch(context!, route)
     expect(content.headers.get('cache-control')).toBe('no-store')
     expect(await content.json()).toMatchObject({ ok: true, payload: { revision: 'publication-one' } })
     const assetRoute = base + '/credits/api/creation/assets/' + assetId
-    const media = await fetch(assetRoute, { headers: { range: 'bytes=0-3' } })
+    const media = await ownerFetch(context!, assetRoute, { headers: { range: 'bytes=0-3' } })
     expect(media.status).toBe(206)
     expect(media.headers.get('content-range')).toBe('bytes 0-3/12')
     expect(media.headers.get('x-content-type-options')).toBe('nosniff')
     expect([...new Uint8Array(await media.arrayBuffer())]).toEqual([0, 1, 2, 3])
-    const head = await fetch(assetRoute, { method: 'HEAD' })
+    const head = await ownerFetch(context!, assetRoute, { method: 'HEAD' })
     expect(head.status).toBe(200)
     expect(head.headers.get('content-length')).toBe('4')
     expect(await head.text()).toBe('')
@@ -109,22 +117,22 @@ describe('published creation HTTP routes through the real Loader', () => {
     expect(calls.every(call => call.path.startsWith('/harness/'))).toBe(true)
     expect(calls[1]?.range).toBe('bytes=0-3')
     mode = 'large-content'
-    const largePublication = await fetch(route)
+    const largePublication = await ownerFetch(context!, route)
     expect(largePublication.status).toBe(200)
     expect((await largePublication.arrayBuffer()).byteLength).toBeGreaterThan(2 * 1024 * 1024)
-    expect((await fetch(route, { headers: { origin: 'https://untrusted.example' } })).status).toBe(403)
-    expect((await fetch(base + '/credits/api/creation/assets/invalid')).status).toBe(400)
-    expect((await fetch(assetRoute, { headers: { range: 'bytes=-' } })).status).toBe(400)
+    expect((await ownerFetch(context!, route, { headers: { origin: 'https://untrusted.example' } })).status).toBe(403)
+    expect((await ownerFetch(context!, base + '/credits/api/creation/assets/invalid')).status).toBe(400)
+    expect((await ownerFetch(context!, assetRoute, { headers: { range: 'bytes=-' } })).status).toBe(400)
     mode = 'range-error'
-    const unsatisfiable = await fetch(assetRoute, { headers: { range: 'bytes=20-' } })
+    const unsatisfiable = await ownerFetch(context!, assetRoute, { headers: { range: 'bytes=20-' } })
     expect(unsatisfiable.status).toBe(416)
     expect(unsatisfiable.headers.get('content-range')).toBe('bytes */12')
     mode = 'error'
-    expect(await (await fetch(route)).json()).toEqual({ ok: false, code: 'CREATION_CONTENT_UNAVAILABLE' })
+    expect(await (await ownerFetch(context!, route)).json()).toEqual({ ok: false, code: 'CREATION_CONTENT_UNAVAILABLE' })
     mode = 'redirect'
-    expect((await fetch(route)).status).toBe(502)
+    expect((await ownerFetch(context!, route)).status).toBe(502)
     const fiber = [...context.loader.entries()].find(entry => entry.options.name === '@deepseek-ai/dsh-credits-index')?.fiber
     await fiber?.dispose()
-    expect((await fetch(route)).status).toBe(404)
+    expect((await ownerFetch(context!, route)).status).toBe(404)
   })
 })

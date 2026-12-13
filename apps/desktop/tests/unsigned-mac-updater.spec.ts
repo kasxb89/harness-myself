@@ -6,9 +6,13 @@ import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AppAdapter } from 'electron-updater/out/AppAdapter.js'
 import { UnsignedMacUpdater, usesUnsignedMacUpdates } from '../src/unsigned-mac-updater.ts'
-import { DesktopUpdateHttpExecutor } from '../src/update-http-executor.ts'
+import { DesktopUpdateHttpExecutor } from '../src/updates/electron-updater/http-executor.ts'
 import { DesktopUpdateCoordinator } from '../src/update-coordinator.ts'
 import type { prepareUnsignedMacInstall, UnsignedMacInstallRequest } from '../src/unsigned-mac-install.ts'
+
+// The Node package lazily downloads Electron when imported in an unprepared workspace.
+// The adapter below owns the application lifecycle, so this test never needs a binary.
+vi.mock('electron', () => ({ app: { isPackaged: false } }))
 
 /** Only Electron networking is replaced: actual updater provider, metadata, cache, digest and events run. */
 class NodeQualificationExecutor extends DesktopUpdateHttpExecutor {

@@ -132,23 +132,17 @@ describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
         lifetime.signal.throwIfAborted()
         launch++
         stage = `Host ${String(launch)} startup`
-        host = new DesktopHostProcess(process.execPath, project, paths.profile)
-        const { url } = await host.start()
-        let cookie = ''
+        host = new DesktopHostProcess(process.execPath, project, paths.profile, {
+          primaryRuntime: runtime, environment: process.env,
+        })
+        const { url, authenticationCookie } = await host.start()
         const send: typeof fetch = async (input, init) => {
           stage = `Host ${String(launch)} HTTP ${new URL(typeof input === 'string' || input instanceof URL ? input : input.url).pathname}`
-          const headers = new Headers(init?.headers)
-          if (cookie !== '') headers.set('cookie', cookie)
-          const response = await fetch(input, { ...init, headers, redirect: 'manual',
+          return fetch(input, { ...init, redirect: 'error',
             signal: init?.signal === undefined || init.signal === null ? lifetime.signal : AbortSignal.any([init.signal, lifetime.signal]),
           })
-          if (response.status !== 303) return response
-          cookie = response.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
-          await response.body?.cancel()
-          return fetch(new URL(response.headers.get('location')!, url), { headers: { cookie }, signal: lifetime.signal })
         }
-        stage = `Host ${String(launch)} welcome authentication`
-        backend = await connectDesktopWelcome(url, send, () => Promise.resolve(cookie))
+        backend = connectDesktopWelcome(url, authenticationCookie, send)
       }
       const status = async () => {
         stage = `Host ${String(launch)} product session read`

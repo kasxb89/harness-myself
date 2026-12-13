@@ -1,4 +1,8 @@
 /** Real Loader and loopback API fixtures for safe phone login failure and recovery. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { mountOwner, ownerFetch } from './fixtures/owner.ts'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -71,6 +75,9 @@ async function boot(handle: PhoneHandler) {
   const start = async (): Promise<string> => {
     context = new Context()
     context.baseUrl = pathToFileURL(fixtureRoot).href + '/'
+    await context.plugin(PersistedSessionDataService)
+    await context.plugin(SessionProjectionRegistry)
+    await context.plugin(NativeToolRegistry)
     await context.plugin(Loader)
     context.loader.builtins.include = Include
     const modules = new Map<string, unknown>([
@@ -83,11 +90,12 @@ async function boot(handle: PhoneHandler) {
     } } as NonNullable<typeof context.loader.internal>
     await context.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
     await context.loader.await()
+    await mountOwner(context, fixtureRoot)
     expect([...context.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
     return `http://127.0.0.1:${String(context.webServer.port)}/credits`
   }
   let base = await start()
-  const post = async (path: string, body: Record<string, unknown>) => await (await fetch(base + '/api/session/' + path, {
+  const post = async (path: string, body: Record<string, unknown>) => await (await ownerFetch(context!, base + '/api/session/' + path, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   })).json() as Record<string, unknown>
   return { post, file, stored,
@@ -96,7 +104,7 @@ async function boot(handle: PhoneHandler) {
       if (names.length !== 1) throw new Error('Expected one backend-bound phone recovery file')
       return await readFile(join(stateDir, names[0]!), 'utf8')
     },
-    readRecovery: async () => await (await fetch(base + '/api/session/phone-recovery')).json() as Record<string, unknown>,
+    readRecovery: async () => await (await ownerFetch(context!, base + '/api/session/phone-recovery')).json() as Record<string, unknown>,
     restart: async () => { await context?.fiber.dispose(); base = await start() },
   }
 }

@@ -1,6 +1,6 @@
 /** The sidebar glyph for the Plaza column. */
 import type { ReactNode } from 'react'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 export function PlazaPanelIcon(_props: PropsRuntime<'sidebar.panellist'>): ReactNode {
   return (

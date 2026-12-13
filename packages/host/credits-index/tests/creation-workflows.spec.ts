@@ -11,7 +11,7 @@ afterEach(async () => { await ctx?.fiber.dispose() })
 it('publishes four lazy creation skills and removes them with their owner', async () => {
   ctx = new Context()
   await ctx.plugin(SkillRegistry)
-  const fiber = ctx.plugin((owner) => { registerCreationWorkflows(owner) })
+  const fiber = ctx.plugin(registerCreationWorkflows)
   await fiber.await()
   const summaries = (await ctx.skills.snapshot()).skills
   expect(summaries.map(skill => skill.name).toSorted()).toEqual(['yunshu-media-agent', 'yunshu-minimax-h3', 'yunshu-reference-replica', 'yunshu-video-director'])
@@ -52,7 +52,7 @@ it('publishes four lazy creation skills and removes them with their owner', asyn
 
 it('registers when the shared skill registry becomes available after the credits workflow', async () => {
   ctx = new Context()
-  const fiber = ctx.plugin((owner) => { registerCreationWorkflows(owner) })
+  const fiber = ctx.plugin(registerCreationWorkflows)
   await ctx.plugin(SkillRegistry)
   await fiber.await()
   expect((await ctx.skills.snapshot()).skills.map(skill => skill.name).toSorted())
@@ -62,7 +62,7 @@ it('registers when the shared skill registry becomes available after the credits
 it('loads native media orchestration only on demand with real plan links and retained operation recovery', async () => {
   ctx = new Context()
   await ctx.plugin(SkillRegistry)
-  await ctx.plugin((owner) => { registerCreationWorkflows(owner) })
+  await ctx.plugin(registerCreationWorkflows)
   const summaries = (await ctx.skills.snapshot()).skills
   const summary = summaries.find(skill => skill.name === 'yunshu-media-agent')
   expect(summary).toBeDefined()
@@ -95,7 +95,7 @@ it('loads native media orchestration only on demand with real plan links and ret
 it('keeps native execution fast paths and rejects script fallbacks beyond supported post-production', async () => {
   ctx = new Context()
   await ctx.plugin(SkillRegistry)
-  await ctx.plugin((owner) => { registerCreationWorkflows(owner) })
+  await ctx.plugin(registerCreationWorkflows)
   const content = (await ctx.skills.get('yunshu-video-director'))?.content
   expect(content).toContain('For explicit timing or complex plans, call list_video_models once')
   expect(content).toContain('For every new chat video request, use generate_video_project by default, including a single short clip')

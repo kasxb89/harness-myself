@@ -9,12 +9,12 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import { CreditsPage, type CreditsPageInjected } from './CreditsPage.tsx'
 import { FooterAction, type FooterInjected } from './FooterAction.tsx'
 import { RechargePage, type RechargePageInjected } from './RechargePage.tsx'
-import { en, NS, zh, type CreditsKey } from './locales.ts'
+import { ja, es, fr, de, ru, pt, en, NS, zh, type CreditsKey } from './locales.ts'
 import { WorkspaceGuide, WorkspaceGuideToast } from './WorkspaceGuide.tsx'
 import { createWorkspaceGuide } from './workspace-guide-store.ts'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
@@ -35,7 +35,7 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Credits panel copy. */
     'credits': CreditsKey
@@ -104,7 +104,7 @@ export function apply(ctx: ClientContext, config: Config = {}): void {
     }, ChatMediaPreferences))
   })
   const t = ctx.locale.bind(NS)
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-credits: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-credits: dictionaries')
   ctx.slots.inject('shell.quota-notice', () => ctx.slots.register({
     name: 'shell.quota-notice', locale: NS,
     select: owner => owner.code === 'INSUFFICIENT_BALANCE' ? owner : null,
@@ -169,7 +169,7 @@ export function apply(ctx: ClientContext, config: Config = {}): void {
     locale: NS,
     inject: (): RechargePageInjected => face,
   }, RechargePage))
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+  ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
     name: 'sidebar.footer.action',
     id: PANEL_ID,
     order: 40,

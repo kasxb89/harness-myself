@@ -1,6 +1,6 @@
 /** Sidebar entry glyph for the Video page. */
 import type { ReactNode } from 'react'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** @param props - the sidebar.panellist entry share, naming only the glyph size. */
 export function VideoPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>): ReactNode {

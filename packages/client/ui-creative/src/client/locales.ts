@@ -435,3 +435,11 @@ export const en: Record<CreativeKey, string> = {
   'draft.character': 'Adjust character {characterId} ({title}) in creation project {projectId}:\n{changes}\nFirst call get_creation_plan with plan_id={projectId} to read the full original plan. Then call update_creation_plan with plan_id={projectId}, preserving the existing characters entry id={characterId}. Registered reference asset IDs: {referenceIds}. Keep other characters, assets and shots unchanged, including their IDs and content; adjust only this character as requested. Before regenerating images, check the model supports reference_images and the real inputs are readable. Ask me for missing input; do not invent images or references. Regeneration uses credits; identify the affected shots first.',
   'draft.asset': 'Rework asset {assetId} ({title}) in creation project {projectId}:\n{changes}\nRegistered material kind={kind}; sourcePathOrAssetId={source}. Actual saved image output IDs, newest first: {references}. First call get_creation_plan with plan_id={projectId} to read the full original plan. Then call update_creation_plan with plan_id={projectId}, preserving the existing assets entry id={assetId}. Keep other assets, characters and shots unchanged, including their IDs and content. For image generation or rework, call generate_image with plan_id={projectId} and asset_id={assetId}, without shot_id. First check real input and model-supported parameters. Use real reference_images only for an actual image source with model support. Prefer the newest saved output.id as reference_images when saved images exist, within the model input limit; never pass preview URLs. Without saved images, verify a nonempty original source is readable and supported before using that real reference. Generate first from the description only when both source and saved images are absent; do not invent an original. If an existing source is unreadable or not an image, ask for missing input or an appropriate workflow; do not promise image-to-image editing or invent references. Regeneration uses credits; review its impact first.',
 }
+
+/** Yunshu currently ships Chinese and English copy for this feature. */
+export const ja = en
+export const es = en
+export const fr = en
+export const de = en
+export const ru = en
+export const pt = en

@@ -1,8 +1,8 @@
 /** Real administrator-published profiles, with local viewing filters only. */
-import { useState, type ReactNode } from 'react'
-import { Button, Input, Pill, IconSearchOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useState, type ChangeEvent, type ReactNode } from 'react'
+import { Button, Input, IconSearchOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { DemandPageState } from './types.ts'
-import { DemandEmpty, DemandSkeleton, EngineerAvatar, EngineerPresence, engineerName, type DemandTranslate } from './DemandUI.tsx'
+import { DemandFilterPill, DemandRowButton, DemandEmpty, DemandSkeleton, EngineerAvatar, EngineerPresence, engineerName, type DemandTranslate } from './DemandUI.tsx'
 import css from './DemandPage.module.css'
 
 /**
@@ -26,22 +26,24 @@ export function EngineerDirectory(props: {
     return [engineer.displayName, engineer.introduction, ...engineer.skills, ...domains].join(' ').toLocaleLowerCase().includes(search)
   })
   const initialLoading = state.availability === 'loading' && state.engineers.length === 0
+  const searchEngineers = useCallback((event: ChangeEvent<HTMLInputElement>) => { setQuery(event.target.value) }, [])
+  const clearSearch = useCallback(() => { setQuery('') }, [])
   return <div className={css.directory}>
     <div className={css.directoryToolbar}>
       <div className={css.searchField}>
         <Input type="search" value={query} aria-label={t('searchEngineers')} placeholder={t('searchEngineers')}
-          onChange={(event) => { setQuery(event.target.value) }} icon={<IconSearchOutlineRegular size={16} />} />
-        {query === '' ? null : <Button size="sm" onClick={() => { setQuery('') }}>{t('clearSearch')}</Button>}
+          onChange={searchEngineers} icon={<IconSearchOutlineRegular size={16} />} />
+        {query === '' ? null : <Button size="sm" onClick={clearSearch}>{t('clearSearch')}</Button>}
       </div>
       {initialLoading || (state.engineers.length === 0 && state.availability !== 'ready') ? null
         : <span className={css.resultCount} aria-live="polite">{t('engineerCount', { count: visible.length })}</span>}
     </div>
     {state.categories.length === 0 ? null : <div className={css.filters}>
-      <Pill active={selectedCategory === ''} onClick={() => { setCategory('') }} aria-pressed={selectedCategory === ''}>
+      <DemandFilterPill active={selectedCategory === ''} item={''} onChoose={setCategory} aria-pressed={selectedCategory === ''}>
         {t('allCategories')}
-      </Pill>
-      {state.categories.map(row => <Pill key={row.id} active={selectedCategory === row.id}
-        aria-pressed={selectedCategory === row.id} onClick={() => { setCategory(row.id) }}>{row.label}</Pill>)}
+      </DemandFilterPill>
+      {state.categories.map(row => <DemandFilterPill key={row.id} active={selectedCategory === row.id}
+        aria-pressed={selectedCategory === row.id} item={row.id} onChoose={setCategory}>{row.label}</DemandFilterPill>)}
     </div>}
     {initialLoading ? <DemandSkeleton label={t('loading')} /> : null}
     {visible.length === 0 ? null : <ul className={css.engineerGrid}>
@@ -57,8 +59,8 @@ export function EngineerDirectory(props: {
           {skills.length === 0 ? null : <div className={css.skills}>{skills.map(skill => <span key={skill}>{skill}</span>)}</div>}
           <div className={css.engineerAction}>
             {engineer.canStart || !engineer.unavailableReason ? null : <p>{engineer.unavailableReason}</p>}
-            <Button variant="outline" disabled={!engineer.canStart} aria-label={t('startRequestNamed', { name })}
-              onClick={() => { start(engineer.id) }}>{t(engineer.canStart ? 'startRequest' : 'notAccepting')}</Button>
+            <DemandRowButton variant="outline" disabled={!engineer.canStart} aria-label={t('startRequestNamed', { name })}
+              item={engineer.id} onChoose={start}>{t(engineer.canStart ? 'startRequest' : 'notAccepting')}</DemandRowButton>
           </div>
         </li>
       })}

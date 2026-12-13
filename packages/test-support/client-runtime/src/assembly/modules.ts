@@ -13,7 +13,12 @@ import { Script } from 'node:vm'
 import * as modulesClient from '@deepseek-ai/dsh-client-modules/client'
 import { createClientModuleSystem } from '@deepseek-ai/dsh-client-modules/client'
 import type { ClientBundleRegistration, ClientModuleLoader, ClientModuleLoaderTarget, DshWindow, WebBootGraph } from '@deepseek-ai/dsh-client-modules/client'
-import { getStaticModules } from '@deepseek-ai/dsh-client-web/src/seed.ts'
+import * as Cordis from '@deepseek-ai/cordis'
+import * as Zod from 'zod'
+import * as ClientStore from '@deepseek-ai/dsh-client-store'
+import {
+  PRODUCT_REACT_ROW_ID, REACT_TEST_PROVIDER_ENTRY, REACT_TEST_PROVIDER_REGISTRATION,
+} from './react-test-provider.ts'
 import type { PublishedStyleLease } from './published-styles.ts'
 import type { AssemblyPlan, ClientPluginModule } from './roster.ts'
 
@@ -148,7 +153,26 @@ export function createInProcessModules(
     load: () => { throw new Error('client-test-runtime: module facade is not initialized') },
     create: options => createClientModuleSystem(target, { id: MODULES_PACKAGE, exports: modulesClient }, options),
   }
+  // A published classic bundle imports React through the page's module table.
+  // The test process supplies exactly one development React to all such factories.
+  const published = [...modules.values()].some(module => 'factory' in module)
+  if (published) {
+    const other = graph.entries.filter(entry => entry.id !== PRODUCT_REACT_ROW_ID)
+    graph = {
+      ...graph,
+      entries: [REACT_TEST_PROVIDER_ENTRY, ...other],
+      batches: graph.batches.map((batch, index) => ({
+        ...batch,
+        entries: [
+          ...index === 0 ? [REACT_TEST_PROVIDER_ENTRY.id] : [],
+          ...batch.entries.filter(id => id !== PRODUCT_REACT_ROW_ID),
+        ],
+      })),
+    }
+    target.pendingQueue.push(REACT_TEST_PROVIDER_REGISTRATION)
+  }
   for (const [id, namespace] of modules) {
+    if (published && id === PRODUCT_REACT_ROW_ID) continue
     if (id === MODULES_PACKAGE) continue
     target.pendingQueue.push('factory' in namespace
       ? { ...namespace, factory: require => styles === undefined
@@ -158,7 +182,13 @@ export function createInProcessModules(
   }
   return target.create({
     boot: graph,
-    staticModules: getStaticModules(),
+    // Source assemblies use the same namespace identities as the shell. Only the
+    // production shell imports the generated staticLinked package manifest.
+    staticModules: [
+      { id: '@deepseek-ai/cordis', factory: () => Cordis },
+      { id: 'zod', factory: () => Zod },
+      { id: '@deepseek-ai/dsh-client-store', factory: () => ClientStore },
+    ],
     loadBundle: url => Promise.reject(new Error(`client-test-runtime: in-process modules never load bundles (${url})`)),
   })
 }

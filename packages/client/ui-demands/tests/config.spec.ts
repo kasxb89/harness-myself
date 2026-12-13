@@ -1,9 +1,11 @@
 /** Host page bootstrap explicitly projects the feature's public settings. */
 import { Context } from '@deepseek-ai/cordis'
-import type { IndexInjection } from '@deepseek-ai/dsh-host-webserver'
+import type { IndexInjection, WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { describe, expect, it } from 'vitest'
 import * as host from '../src/index.ts'
 import { DEMANDS_CONFIG_GLOBAL, publicDemandConfig } from '../src/config.ts'
+
+const PAGE_PEER = { principal: { kind: 'owner' } } as Parameters<WebServer['renderIndex']>[1]
 
 describe('demand public bootstrap', () => {
   it('projects explicit case metadata and withdraws the page injection with its Host owner', async () => {
@@ -15,14 +17,14 @@ describe('demand public bootstrap', () => {
     try {
       await plugin.await()
       const rows: IndexInjection[] = []
-      root.emit('webserver/index-inject', rows)
+      root.emit('webserver/index-inject', rows, PAGE_PEER)
       expect(rows).toEqual([{ kind: 'global', name: DEMANDS_CONFIG_GLOBAL,
         value: { enabled: false, requestTimeoutMs: 5000, uploadTimeoutMs: 120000, foregroundPollMs: 3000,
           backgroundPollMs: 15000, listPollMs: 15000, showcaseItems: [{ ...catalogue[0],
             media: [{ ...catalogue[0]?.media[0], posterUrl: '' }] }] } }])
       await plugin.dispose()
       const after: IndexInjection[] = []
-      root.emit('webserver/index-inject', after)
+      root.emit('webserver/index-inject', after, PAGE_PEER)
       expect(after).toEqual([])
     } finally { await root.fiber.dispose() }
   })

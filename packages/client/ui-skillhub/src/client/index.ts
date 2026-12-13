@@ -8,9 +8,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-skill/client'
 import { SkillHubPage, type SkillHubInjected } from './SkillHubPage.tsx'
 import { SkillHubPanelIcon } from './SkillHubPanelIcon.tsx'
 import { installSkill, readInstalledSkills, readRecommendedSkills, searchSkills } from './api.ts'
-import { en, NS, zh, type SkillHubKey } from './locales.ts'
+import { ja, es, fr, de, ru, pt, en, NS, zh, type SkillHubKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Community skill store copy. */
     skillhub: SkillHubKey
@@ -28,7 +28,7 @@ export const inject = ['slots', 'locale']
  */
 export function apply(ctx: Context): void {
   const t = ctx.locale.bind(NS)
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-skillhub: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-skillhub: dictionaries')
   const face: SkillHubInjected = {
     readRecommendations: readRecommendedSkills,
     search: searchSkills,

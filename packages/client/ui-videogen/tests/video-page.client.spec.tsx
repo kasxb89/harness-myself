@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots'
+import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { PromptAssistOwner } from '@deepseek-ai/dsh-client-ui-prompt-assist/client'
 import { bindSnapshotSelector } from '../../ui-renderer/src/client/bind.ts'
 import { createVideoDraftStore } from '../src/client/draft-store.ts'

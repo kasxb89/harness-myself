@@ -1,10 +1,10 @@
 /** Community recommendations, explicit search and installation inside the product's main panel. */
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, type ChangeEvent, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   Button, IconCheckOutlineRegular, IconLoadingOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular,
   IconSkillOutlineRegular, IconWarningOutlineRegular, Input, LinkIconMedium, Modal, SegmentedTabs,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   InstalledSkill, SkillHubErrorCode, SkillHubInstallResponse,
   SkillHubInstalledResponse, SkillHubSearchResponse, SkillHubSkill,
@@ -43,6 +43,72 @@ function SkillIcon({ slug, name }: { slug: string; name: string }): ReactNode {
     <span className={css.skillInitials}>{initials}</span>
     <IconSkillOutlineRegular className={css.skillMark} size={12} />
   </span>
+}
+
+function Pagination({ page, pages, onChange, t }: {
+  page: number
+  pages: number
+  onChange: (page: number) => void
+  t: SkillHubPageProps['t']
+}): ReactNode {
+  const previous = useCallback(() => { onChange(page - 1) }, [onChange, page])
+  const next = useCallback(() => { onChange(page + 1) }, [onChange, page])
+  if (pages <= 1) return null
+  return <nav className={css.pagination} aria-label={t('pagination')}>
+    <Button size="sm" variant="outline" disabled={page === 1} onClick={previous}>{t('previousPage')}</Button>
+    <span aria-live="polite">{t('pageCount', { page, pages })}</span>
+    <Button size="sm" variant="outline" disabled={page === pages} onClick={next}>{t('nextPage')}</Button>
+  </nav>
+}
+
+type CardActions = { setDetails: (details: SkillDetails) => void; t: SkillHubPageProps['t'] }
+
+function CommunityCard({ skill, state, isInstalled, setDetails, runInstall, t }: CardActions & {
+  skill: SkillHubSkill
+  state: InstallState | undefined
+  isInstalled: boolean
+  runInstall: (skill: SkillHubSkill) => Promise<void>
+}): ReactNode {
+  const openDetails = useCallback(() => { setDetails({ kind: 'community', skill }) }, [setDetails, skill])
+  const installSkill = useCallback(() => { void runInstall(skill) }, [runInstall, skill])
+  return <li className={css.card}>
+    <div className={css.cardHeading}>
+      <SkillIcon slug={skill.slug} name={skillName(skill)} />
+      <div className={css.skillHeading}><h3>{skillName(skill)}</h3><code className={css.slug}>{skill.slug}</code></div>
+    </div>
+    <p className={css.description}>{skill.description}</p>
+    <div className={css.metadataRow}>
+      {skill.version !== '' && <p className={css.metadata}>{t('version', { version: skill.version })}</p>}
+      <p className={css.metadata}>{t('source', { source: skill.source })}</p>
+    </div>
+    <div className={css.cardFooter}>
+      <Button size="sm" variant="ghost" className={css.cardOpen} onClick={openDetails}>{t('details')}</Button>
+      <Button size="sm" variant={isInstalled ? 'ghost' : 'outline'}
+        disabled={isInstalled || state?.status === 'pending'} onClick={installSkill}>
+        {isInstalled && <IconCheckOutlineRegular size={14} aria-hidden="true" />}
+        {isInstalled ? t('installedState') : state?.status === 'pending' ? t('installing') : t('install')}
+      </Button>
+    </div>
+    {state?.status === 'failed' && <p className={css.error} role="alert">{t(`error.${state.code}`)}</p>}
+  </li>
+}
+
+function InstalledCard({ skill, setDetails, t }: CardActions & { skill: InstalledSkill }): ReactNode {
+  const openDetails = useCallback(() => { setDetails({ kind: 'installed', skill }) }, [setDetails, skill])
+  return <li className={`${css.card} ${css.installedCard}`}>
+    <div className={css.cardHeading}>
+      <SkillIcon slug={skill.slug} name={skillName(skill)} />
+      <div className={css.skillHeading}><h3>{skillName(skill)}</h3><code className={css.slug}>{skill.slug}</code></div>
+    </div>
+    <div className={css.metadataRow}>
+      <p className={css.metadata}>{t('version', { version: skill.version })}</p>
+      <p className={css.metadata}>{t('source', { source: t('brand') })}</p>
+    </div>
+    <div className={css.cardFooter}>
+      <Button size="sm" variant="ghost" className={css.cardOpen} onClick={openDetails}>{t('details')}</Button>
+      <span className={css.success}><IconCheckOutlineRegular size={14} aria-hidden="true" />{t('installedState')}</span>
+    </div>
+  </li>
 }
 
 function SkillListSkeleton({ label, installed = false }: { label: string; installed?: boolean }): ReactNode {
@@ -145,7 +211,7 @@ export function SkillHubPage({ t, readRecommendations, search, readInstalled, in
     }
   }, [refreshInstalled, refreshRecommendations])
 
-  const showRecommendations = (): void => {
+  const showRecommendations = useCallback((): void => {
     searchRequest.current?.abort()
     searchRequest.current = null
     setSubmitted(null)
@@ -154,9 +220,9 @@ export function SkillHubPage({ t, readRecommendations, search, readInstalled, in
     setSearching(false)
     setSearchError(null)
     setDiscoverPage(1)
-  }
+  }, [])
 
-  const runSearch = async (text: string): Promise<void> => {
+  const runSearch = useCallback(async (text: string): Promise<void> => {
     const value = text.trim()
     if (value === '') {
       setSearchError('invalid-request')
@@ -181,9 +247,9 @@ export function SkillHubPage({ t, readRecommendations, search, readInstalled, in
     } finally {
       if (mounted.current && !request.signal.aborted && searchRequest.current === request) setSearching(false)
     }
-  }
+  }, [search])
 
-  const runInstall = async (skill: SkillHubSkill): Promise<void> => {
+  const runInstall = useCallback(async (skill: SkillHubSkill): Promise<void> => {
     if (installRequests.current.has(skill.slug)) return
     const request = new AbortController()
     installRequests.current.set(skill.slug, request)
@@ -204,8 +270,13 @@ export function SkillHubPage({ t, readRecommendations, search, readInstalled, in
     } finally {
       if (installRequests.current.get(skill.slug) === request) installRequests.current.delete(skill.slug)
     }
-  }
+  }, [install, refreshInstalled])
 
+  const changeQuery = useCallback((event: ChangeEvent<HTMLInputElement>) => { setQuery(event.target.value) }, [])
+  const retryRecommendations = useCallback(() => { void refreshRecommendations(true) }, [refreshRecommendations])
+  const reloadInstalled = useCallback(() => { void refreshInstalled() }, [refreshInstalled])
+  const discover = useCallback(() => { setTab('discover') }, [])
+  const closeDetails = useCallback(() => { setDetails(null) }, [])
   const showingRecommendations = submitted === null || resultQuery === null
   const visibleSkills = showingRecommendations ? recommendations : results
   const discoverPages = Math.max(1, Math.ceil(visibleSkills.length / PAGE_SIZE))
@@ -216,12 +287,12 @@ export function SkillHubPage({ t, readRecommendations, search, readInstalled, in
   const detailInstalled = details !== null && (details.kind === 'installed'
     || installed.some(entry => entry.slug === details.skill.slug) || detailState?.status === 'installed')
 
-  const pagination = (page: number, pages: number, onChange: (page: number) => void): ReactNode => pages <= 1 ? null
-    : <nav className={css.pagination} aria-label={t('pagination')}>
-      <Button size="sm" variant="outline" disabled={page === 1} onClick={() => { onChange(page - 1) }}>{t('previousPage')}</Button>
-      <span aria-live="polite">{t('pageCount', { page, pages })}</span>
-      <Button size="sm" variant="outline" disabled={page === pages} onClick={() => { onChange(page + 1) }}>{t('nextPage')}</Button>
-    </nav>
+  const retrySearch = useCallback(() => {
+    if (submitted !== null) void runSearch(submitted)
+  }, [runSearch, submitted])
+  const installDetails = useCallback(() => {
+    if (details?.kind === 'community') void runInstall(details.skill)
+  }, [details, runInstall])
 
   return <section className={css.page} aria-label={t('panel')}>
     <div className={css.content}>
@@ -248,7 +319,7 @@ export function SkillHubPage({ t, readRecommendations, search, readInstalled, in
           <div className={css.searchInput}>
             <Input
               icon={<IconSearchOutlineRegular />} aria-label={t('searchLabel')}
-              placeholder={t('searchPlaceholder')} value={query} onChange={(event) => { setQuery(event.target.value) }}
+              placeholder={t('searchPlaceholder')} value={query} onChange={changeQuery}
             />
           </div>
           <Button type="submit" variant="primary" disabled={query.trim() === ''}>{t('search')}</Button>
@@ -256,7 +327,7 @@ export function SkillHubPage({ t, readRecommendations, search, readInstalled, in
         {searchError !== null && <div className={css.notice} role="alert">
           <IconWarningOutlineRegular size={18} aria-hidden="true" />
           <span>{t(`error.${searchError}`)}</span>
-          {submitted !== null && <Button size="sm" onClick={() => { void runSearch(submitted) }}>{t('retry')}</Button>}
+          {submitted !== null && <Button size="sm" onClick={retrySearch}>{t('retry')}</Button>}
         </div>}
         <div className={css.discoveryHeader}>
           <div className={css.sectionHeading}>
@@ -268,7 +339,7 @@ export function SkillHubPage({ t, readRecommendations, search, readInstalled, in
         {submitted === null && recommendationsError !== null && <div className={css.notice} role="alert" data-empty={recommendations.length === 0}>
           <span className={css.noticeIcon} aria-hidden="true"><IconWarningOutlineRegular size={22} /></span>
           <span>{t(`error.${recommendationsError}`)}</span>
-          <Button size="sm" onClick={() => { void refreshRecommendations(true) }}>{t('retry')}</Button>
+          <Button size="sm" onClick={retryRecommendations}>{t('retry')}</Button>
         </div>}
         {submitted === null && loadingRecommendations && (recommendations.length === 0
           ? <SkillListSkeleton label={t('recommendationsLoading')} />
@@ -287,29 +358,11 @@ export function SkillHubPage({ t, readRecommendations, search, readInstalled, in
           {visibleSkills.slice((currentDiscoverPage - 1) * PAGE_SIZE, currentDiscoverPage * PAGE_SIZE).map((skill) => {
             const state = installs[skill.slug]
             const isInstalled = installed.some(entry => entry.slug === skill.slug) || state?.status === 'installed'
-            return <li key={skill.slug} className={css.card}>
-              <div className={css.cardHeading}>
-                <SkillIcon slug={skill.slug} name={skillName(skill)} />
-                <div className={css.skillHeading}><h3>{skillName(skill)}</h3><code className={css.slug}>{skill.slug}</code></div>
-              </div>
-              <p className={css.description}>{skill.description}</p>
-              <div className={css.metadataRow}>
-                {skill.version !== '' && <p className={css.metadata}>{t('version', { version: skill.version })}</p>}
-                <p className={css.metadata}>{t('source', { source: skill.source })}</p>
-              </div>
-              <div className={css.cardFooter}>
-                <Button size="sm" variant="ghost" className={css.cardOpen} onClick={() => { setDetails({ kind: 'community', skill }) }}>{t('details')}</Button>
-                <Button size="sm" variant={isInstalled ? 'ghost' : 'outline'}
-                  disabled={isInstalled || state?.status === 'pending'} onClick={() => { void runInstall(skill) }}>
-                  {isInstalled && <IconCheckOutlineRegular size={14} aria-hidden="true" />}
-                  {isInstalled ? t('installedState') : state?.status === 'pending' ? t('installing') : t('install')}
-                </Button>
-              </div>
-              {state?.status === 'failed' && <p className={css.error} role="alert">{t(`error.${state.code}`)}</p>}
-            </li>
+            return <CommunityCard key={skill.slug} skill={skill} isInstalled={isInstalled} state={state}
+              runInstall={runInstall} setDetails={setDetails} t={t} />
           })}
         </ul>
-        {pagination(currentDiscoverPage, discoverPages, setDiscoverPage)}
+        <Pagination page={currentDiscoverPage} pages={discoverPages} onChange={setDiscoverPage} t={t} />
       </div>
       <div role="tabpanel" id={`${id}-installed-panel`} aria-labelledby={`${id}-installed`} hidden={tab !== 'installed'}>
         <div className={css.installedHeader}>
@@ -317,12 +370,12 @@ export function SkillHubPage({ t, readRecommendations, search, readInstalled, in
             <h2 className={css.sectionTitle}>{t('installedTitle')}</h2>
             <span className={css.count}>{t('catalogCount', { count: installed.length })}</span>
           </div>
-          <Button size="sm" icon={<IconRefreshOutlineRegular />} onClick={() => { void refreshInstalled() }}>{t('refreshInstalled')}</Button>
+          <Button size="sm" icon={<IconRefreshOutlineRegular />} onClick={reloadInstalled}>{t('refreshInstalled')}</Button>
         </div>
         {installedError !== null && <div className={css.notice} role="alert">
           <IconWarningOutlineRegular size={18} aria-hidden="true" />
           <span>{t(`error.${installedError}`)}</span>
-          <Button size="sm" onClick={() => { void refreshInstalled() }}>{t('retry')}</Button>
+          <Button size="sm" onClick={reloadInstalled}>{t('retry')}</Button>
         </div>}
         {loadingInstalled && (installed.length === 0
           ? <SkillListSkeleton label={t('installedLoading')} installed />
@@ -330,31 +383,19 @@ export function SkillHubPage({ t, readRecommendations, search, readInstalled, in
         {!loadingInstalled && installedError === null && installed.length === 0 && <div className={css.empty}>
           <span className={css.emptyIcon} aria-hidden="true"><IconSkillOutlineRegular size={26} /></span>
           <h2>{t('installedEmpty')}</h2><p>{t('installedHint')}</p>
-          <Button size="sm" variant="outline" onClick={() => { setTab('discover') }}>{t('discover')}</Button>
+          <Button size="sm" variant="outline" onClick={discover}>{t('discover')}</Button>
         </div>}
         <ul className={css.cards}>
-          {installed.slice((currentInstalledPage - 1) * PAGE_SIZE, currentInstalledPage * PAGE_SIZE).map(skill => <li key={skill.slug} className={`${css.card} ${css.installedCard}`}>
-            <div className={css.cardHeading}>
-              <SkillIcon slug={skill.slug} name={skillName(skill)} />
-              <div className={css.skillHeading}><h3>{skillName(skill)}</h3><code className={css.slug}>{skill.slug}</code></div>
-            </div>
-            <div className={css.metadataRow}>
-              <p className={css.metadata}>{t('version', { version: skill.version })}</p>
-              <p className={css.metadata}>{t('source', { source: t('brand') })}</p>
-            </div>
-            <div className={css.cardFooter}>
-              <Button size="sm" variant="ghost" className={css.cardOpen} onClick={() => { setDetails({ kind: 'installed', skill }) }}>{t('details')}</Button>
-              <span className={css.success}><IconCheckOutlineRegular size={14} aria-hidden="true" />{t('installedState')}</span>
-            </div>
-          </li>)}
+          {installed.slice((currentInstalledPage - 1) * PAGE_SIZE, currentInstalledPage * PAGE_SIZE).map(skill =>
+            <InstalledCard key={skill.slug} skill={skill} setDetails={setDetails} t={t} />)}
         </ul>
-        {pagination(currentInstalledPage, installedPages, setInstalledPage)}
+        <Pagination page={currentInstalledPage} pages={installedPages} onChange={setInstalledPage} t={t} />
       </div>
     </div>
-    <Modal open={details !== null} onClose={() => { setDetails(null) }} title={t('skillDetails')}
+    <Modal open={details !== null} onClose={closeDetails} title={t('skillDetails')}
       closeLabel={t('closeDetails')} className={css.detailsDialog as string} contentClassName={css.detailsContent as string}
       footer={details?.kind === 'community' && <Button variant={detailInstalled ? 'ghost' : 'primary'}
-        disabled={detailInstalled || detailState?.status === 'pending'} onClick={() => { void runInstall(details.skill) }}>
+        disabled={detailInstalled || detailState?.status === 'pending'} onClick={installDetails}>
         {detailInstalled ? t('installedState') : detailState?.status === 'pending' ? t('installing') : t('install')}
       </Button>}>
       {details !== null && <>

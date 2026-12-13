@@ -1,8 +1,8 @@
 /** One compact composer entry for the two saved media defaults. */
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, type ChangeEvent, type ComponentProps, useMemo, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Button, MediaV2Composer, IconCloseOutlineRegular, IconSettingsOutlineRegular, Input, MenuSurface, SegmentedTabs, useAnchoredPosition } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button, MediaV2Composer, IconCloseOutlineRegular, IconSettingsOutlineRegular, Input, MenuSurface, SegmentedTabs, useAnchoredPosition } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MediaPreferenceChoices, MediaPreferencesInjected } from './media-preferences-controller.ts'
 import { preferenceFields, validPreferenceSelection, type MediaSelection, type NativePreferenceSelection, type NativePreferenceValue, type PreferenceModel, type PreferenceFailure, type PreferenceFieldKey, type PreferenceKind, type PreferencePricing, type PreferenceScalar } from './media-preferences.ts'
@@ -52,6 +52,22 @@ export function ChatMediaPreferences(props: Props) {
   return <MediaPreferenceEditor key={identity} {...props} />
 }
 
+const modelChoice = (model: PreferenceModel): MediaSelection => ({ model: model.id, parameters: {},
+  ...model.native === undefined || typeof model.native.model_version !== 'string' ? {} : { native: {
+    schema_version: 1 as const, model_version: model.native.model_version, parameters: {},
+  } } })
+
+function PreferenceNumber({ fieldKey, change, ...props }: Omit<ComponentProps<typeof Input>, 'onChange'> & {
+  fieldKey: string
+  change: (key: string, value: number | undefined) => void
+}) {
+  const onChange = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const value = event.target.value
+    change(fieldKey, value === '' ? undefined : Number(value))
+  }, [change, fieldKey])
+  return <Input {...props} onChange={onChange} />
+}
+
 function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferences, t }: EditorProps) {
   const state = useMediaPreferences(value => value)
   const [open, setOpen] = useState(false)
@@ -66,7 +82,9 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
   const searchRef = useRef<HTMLInputElement>(null)
   const titleId = useId()
   const position = useAnchoredPosition({ open, anchorRef: triggerRef, panelRef, side: 'top', align: 'end', gap: 8, margin: 12 })
-  const saved: MediaPreferenceChoices = { image: state.saved?.image ?? null, video: state.saved?.video ?? null }
+  const saved = useMemo<MediaPreferenceChoices>(() => ({
+    image: state.saved?.image ?? null, video: state.saved?.video ?? null,
+  }), [state.saved?.image, state.saved?.video])
   const choices = editor?.choices ?? saved
   const changed = { image: !equalSelection(choices.image, saved.image), video: !equalSelection(choices.video, saved.video) }
   const nativeKey = (target: PreferenceKind): string => JSON.stringify([target, choices[target]])
@@ -89,7 +107,7 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
   const priceModel = selection === null ? defaultCapability : currentModel
   const currentPrice = priceLabel(mediaPreferencePrice(priceModel, selection?.parameters, selection?.native), priceModel?.pricing?.unit, t)
   const defaultPrice = priceLabel(mediaPreferencePrice(defaultCapability), defaultCapability?.pricing?.unit, t)
-  const close = (): void => { setOpen(false); setEditor(null); triggerRef.current?.focus() }
+  const close = useCallback((): void => { setOpen(false); setEditor(null); triggerRef.current?.focus() }, [])
   useEffect(() => {
     if (!open) return
     searchRef.current?.focus()
@@ -118,26 +136,31 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
       } }
     })
   }, [open, state.saved])
-  const choose = (value: MediaSelection | null): void => {
+  const choose = useCallback((value: MediaSelection | null): void => {
     const baseline = editor?.baseline ?? saved
     setEditor({ revision: editor?.revision ?? state.saved?.revision ?? '', baseline, choices: { ...choices, [kind]: value } })
-  }
-  const modelChoice = (model: PreferenceModel): MediaSelection => ({ model: model.id, parameters: {},
-    ...model.native === undefined || typeof model.native.model_version !== 'string' ? {} : { native: {
-      schema_version: 1 as const, model_version: model.native.model_version, parameters: {},
-    } } })
+  }, [choices, editor, kind, saved, state.saved?.revision])
   const nativeChange = (parameters: Readonly<Record<string, NativePreferenceValue>>, intent?: NativePreferenceSelection['intent']): void => {
     if (currentModel?.native === undefined || typeof currentModel.native.model_version !== 'string') return
     choose({ model: currentModel.id, parameters: {}, native: { schema_version: 1,
       model_version: currentModel.native.model_version, parameters, ...intent === undefined ? {} : { intent } } })
   }
-  const change = (key: string, value: PreferenceScalar | undefined): void => {
+  const change = useCallback((key: string, value: PreferenceScalar | undefined): void => {
     if (selection === null) return
     const parameters = Object.fromEntries(Object.entries(selection.parameters).filter(([name]) => name !== key))
     if (value !== undefined) parameters[key] = value
     choose({ model: selection.model, parameters })
-  }
-  const save = async (): Promise<void> => { if (await savePreferences(choices)) close() }
+  }, [choose, selection])
+  const save = useCallback(async (): Promise<void> => { if (await savePreferences(choices)) close() }, [choices, close, savePreferences])
+  const clearParameters = useCallback(() => {
+    if (currentModel !== undefined) choose(modelChoice(currentModel))
+  }, [choose, currentModel])
+  const changeSearch = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const value = event.target.value
+    setSearch(previous => ({ ...previous, [kind]: value }))
+  }, [kind])
+  const retryCatalog = useCallback(() => { void loadCatalog() }, [loadCatalog])
+  const submitPreferences = useCallback(() => { void save() }, [save])
   const tabLabel = (target: PreferenceKind) => <span className={css.tabLabel}>{t(names[target])}
     {changed[target] && <span aria-hidden="true" className={css.dirty}>•</span>}
     {state.catalog !== null && invalid[target] && <small aria-hidden="true">{t(changed[target] ? 'media.needsAdjustment' : 'media.unavailableShort')}</small>}
@@ -160,9 +183,9 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
       ]} />
       <div className={css.body} role="tabpanel" id={`${titleId}-${kind}-panel`} aria-labelledby={`${titleId}-${kind}`}>
         {state.failure !== null && <div className={css.warning} role="alert"><span>{t(errors[state.failure])}</span>
-          <Button size="sm" onClick={() => { void loadCatalog() }} disabled={state.loading || state.saving}>{t('media.retry')}</Button></div>}
+          <Button size="sm" onClick={retryCatalog} disabled={state.loading || state.saving}>{t('media.retry')}</Button></div>}
         {state.loading && <p className={css.note} role="status">{t('media.loading')}</p>}
-        <Input ref={searchRef} value={search[kind]} onChange={(event) => { setSearch({ ...search, [kind]: event.target.value }) }}
+        <Input ref={searchRef} value={search[kind]} onChange={changeSearch}
           placeholder={t('media.search')} aria-label={t('media.search')} disabled={state.saving} />
         <div className={css.models} role="group" aria-label={t('media.chooseModel')}>
           <button type="button" className={css.model} aria-pressed={selection === null} disabled={state.saving}
@@ -199,12 +222,12 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
               },
             }} /> : preferenceFields(currentModel, selection.parameters).map(field => <label key={field.key} className={css.field}>
             <span>{t(labels[field.key])}</span>
-            {field.key === 'seed' || field.key === 'count' ? <Input type="number"
+            {field.key === 'seed' || field.key === 'count' ? <PreferenceNumber fieldKey={field.key} type="number"
               min={field.key === 'count' ? 1 : Number.MIN_SAFE_INTEGER} max={field.maximum ?? Number.MAX_SAFE_INTEGER} step={1}
               value={typeof selection.parameters[field.key] === 'number' ? Number(selection.parameters[field.key]) : ''}
               aria-label={t(labels[field.key])} placeholder={field.maximum === 1 ? t('media.fixed', { value: 1 }) : t('media.unspecified')}
               disabled={state.saving || field.maximum === 1 && selection.parameters[field.key] === undefined}
-              onChange={(event) => { change(field.key, event.target.value === '' ? undefined : Number(event.target.value)) }} />
+              change={change} />
               : <select aria-label={t(labels[field.key])} value={selection.parameters[field.key] === undefined ? '' : JSON.stringify(selection.parameters[field.key])}
                 disabled={state.saving || field.values.length === 1 && selection.parameters[field.key] === undefined}
                 onChange={(event) => {
@@ -216,7 +239,7 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
                 {selection.parameters[field.key] !== undefined && !field.values.some(value => value === selection.parameters[field.key]) && <option value={JSON.stringify(selection.parameters[field.key])}>{t('media.invalidValue', { value: String(selection.parameters[field.key]) })}</option>}
               </select>}
           </label>)}
-          <Button size="sm" disabled={state.saving} onClick={() => { choose(modelChoice(currentModel)) }}>{t('media.clearParameters')}</Button>
+          <Button size="sm" disabled={state.saving} onClick={clearParameters}>{t('media.clearParameters')}</Button>
         </div>}
       </div>
       <div className={css.footer}>
@@ -224,7 +247,7 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
         <span className={css.note}>{t('media.price.note')}</span>
         <div className={css.actions}><Button size="sm" disabled={state.saving} onClick={close}>{t('media.cancel')}</Button>
           <Button size="sm" variant="primary" disabled={!dirty || blocked !== undefined || state.saving || state.loading || state.saved === null}
-            onClick={() => { void save() }}>{t(state.saving ? 'media.saving' : 'media.save')}</Button></div>
+            onClick={submitPreferences}>{t(state.saving ? 'media.saving' : 'media.save')}</Button></div>
       </div>
     </MenuSurface>, document.body)}
   </>

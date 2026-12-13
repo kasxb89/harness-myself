@@ -8,7 +8,9 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import Storage from '@deepseek-ai/dsh-storage'
@@ -173,6 +175,7 @@ describe('a stored summary outlives its Session', () => {
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(LocalSubprocessRuntime)
     await ctx.plugin(LocalFileSystem)
     await ctx.plugin(Storage)
@@ -182,7 +185,7 @@ describe('a stored summary outlives its Session', () => {
     ctx.provide('storageDomain', facility)
     await ctx.plugin(WorkspaceChanges, {} as WorkspaceChanges.Config)
 
-    const session = ctx.sessions.create(SessionId('stored'), { meta: { cwd } })
+    const session = await createLiveSession(ctx, { id: SessionId('stored'), meta: { cwd } })
     startTurn(session, 1)
     await settle(ctx, session)
     await mutate(ctx, session, 1, 'edit', { file_path: 'a.txt', old_string: 'l2', new_string: 'l2 stored' },

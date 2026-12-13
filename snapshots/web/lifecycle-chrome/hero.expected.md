@@ -2,13 +2,10 @@
 - button "Collapse sidebar"
 - button "New session": New Session
 - navigation "Global panels":
-  - button "Chat"
-  - button "Digital employees"
-  - button "Artifacts"
-  - button "Create"
-  - button "Plaza"
-  - button "Skill store"
   - button "Plugins"
+  - button "Automation tasks"
+  - button "Unpin Automation tasks from sidebar"
+  - button "More"
 - text: Workspaces
 - button "Search sessions"
 - textbox "Search session names"
@@ -17,13 +14,10 @@
 - tree "Sessions":
   - treeitem "workspace" [expanded]
   - treeitem "New Session" [selected]
-- button "Mobile"
-- button "Balance"
-- button "Top up"
-- button "Settings"
+- button "Account menu": More
 - banner:
   - button "Open right sidebar"
-- text: Make it real Preview
+- text: Into the Unknown Preview
 - button "Choose workspace": workspace
 - button "Standard mode"
 - textbox "Describe what you want to build, / commands, @ files or sessions":
@@ -31,5 +25,4 @@
 - button "Add files or run commands"
 - 'button "Access mode, current: Workspace Write"': Workspace Write
 - button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
-- button "Voice input"
 - button "Send message" [disabled]

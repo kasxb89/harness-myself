@@ -5,8 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
-import { type ContinuableCreateSpec, type SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { type SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import { onTestFinished } from 'vitest'
 
 /**
@@ -36,24 +36,29 @@ export async function startTestActivation(
   request: Omit<SubagentStartRequest, 'signal'> & { signal?: AbortSignal },
 ) {
   const { signal = new AbortController().signal, label = provider, ...task } = request
-  const activation = await ctx.get('subagents')!.startActivation({ provider, label, request: task, signal, delivery: 'caller' })
+  const activation = await ctx.get('subagents')!.startActivation({ provider, label, ...task, signal, delivery: 'caller' })
   return { ...activation, id: activation.childId, localAgent: ctx.get('agents')!.get(activation.childId)! }
 }
 
 /**
- * Supply a test-selected seed through a temporary preparation provider.
+ * Start through a temporary continuable provider.
  * @param request - child task and exact live parent.
- * @param prepared - detached local creation inputs.
+ * @param options.inheritsParentContext - whether the manager forks the parent's conversation into the child.
  * @returns The published local activation and assertion aliases.
  */
-export function startPreparedActivation(request: SubagentStartRequest, prepared: ContinuableCreateSpec = {}) {
+export function startPreparedActivation(
+  request: SubagentStartRequest,
+  { inheritsParentContext = false }: { inheritsParentContext?: boolean } = {},
+) {
   const ctx = request.parent.ctx
   const provider = `prepared-${randomUUID()}`
   const unregister = ctx.get('subagents')!.registerProvider({
     name: provider,
-    capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: true },
-    inheritsParentContext: prepared.seed !== undefined,
-    prepareContinuable: () => Promise.resolve(prepared),
+    capabilities: {
+      agentOptions: true, agentPreset: !inheritsParentContext, outputSchema: true, depthLimit: true,
+    },
+    inheritsParentContext,
+    continuable: true,
   })
   return startTestActivation(ctx, provider, request).finally(() => { unregister() })
 }

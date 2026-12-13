@@ -3,6 +3,8 @@ import type { AssistantMessageEvent, Model } from '@earendil-works/pi-ai'
 import { stream as streamAnthropic } from '@earendil-works/pi-ai/api/anthropic-messages'
 import { stream as streamCompletions } from '@earendil-works/pi-ai/api/openai-completions'
 import { stream as streamResponses } from '@earendil-works/pi-ai/api/openai-responses'
+import { BlockAssembler } from '@deepseek-ai/dsh-llm'
+import { toStreamChunks } from '../src/stream.ts'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import { anthropicFrame as frame, anthropicMessageStart, closeMockServers, mockServer } from './mock-server.ts'
 
@@ -20,27 +22,55 @@ function model<A extends 'anthropic-messages' | 'openai-completions' | 'openai-r
   }
 }
 
-/** The arguments each `toolcall_delta` partial carries, and the finalized arguments. */
-async function collect(events: AsyncIterable<AssistantMessageEvent>): Promise<{ partials: unknown[]; final: unknown }> {
-  const partials: unknown[] = []
+/** The argument text each `toolcall_delta` carries, and the finalized arguments. */
+async function collect(events: AsyncIterable<AssistantMessageEvent>): Promise<{ deltas: string[]; final: unknown }> {
+  const deltas: string[] = []
   let final: unknown
   for await (const event of events) {
     if (event.type === 'toolcall_delta' && event.delta.length > 0) {
-      const block = event.partial.content[event.contentIndex]
-      partials.push(block?.type === 'toolCall' ? block.arguments : undefined)
+      deltas.push(event.delta)
     } else if (event.type === 'toolcall_end') {
       final = event.toolCall.arguments
     } else if (event.type === 'error') {
       throw new Error(event.error.errorMessage)
     }
   }
-  return { partials, final }
+  return { deltas, final }
 }
 
 const context = normalizeContext({ messages: [{ role: 'user', content: 'hi', timestamp: 0 }] })
 
-describe('streamed tool-call arguments (patched pi-ai)', () => {
-  it('openai-completions parses arguments once, at the end of the call', async () => {
+describe('streamed tool-call arguments', () => {
+  it('preserves an empty Responses message after parallel tool calls with its replay metadata', async () => {
+    const calls = [0, 1, 2].map(index => ({ type: 'function_call', call_id: `call_${index}`, id: `item_${index}`, name: 'read', arguments: '{}' }))
+    const empty = { type: 'message', id: 'message_empty', role: 'assistant', content: [{ type: 'output_text', text: '', annotations: [] }] }
+    const server = await mockServer([{ events: [
+      '{"type":"response.created","response":{"id":"response_empty_text"}}',
+      ...[...calls, empty].flatMap((item, output_index) => [
+        JSON.stringify({ type: 'response.output_item.added', output_index, item }),
+        JSON.stringify({ type: 'response.output_item.done', output_index, item }),
+      ]),
+      JSON.stringify({ type: 'response.completed', response: {
+        id: 'response_empty_text', status: 'completed', output: [...calls, empty], usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+      } }),
+    ] }])
+    const assembler = new BlockAssembler()
+    for await (const chunk of toStreamChunks(streamResponses(model('openai-responses', server.url), context, { apiKey: 'test-key' }))) {
+      assembler.push(chunk)
+    }
+    expect(assembler.blocks()).toEqual([
+      ...calls.map(call => ({ type: 'tool-call', id: `${call.call_id}|${call.id}`, name: 'read', arguments: '{}' })),
+      { type: 'text', text: '' },
+    ])
+    expect(assembler.replayState?.blocks).toEqual([
+      ...calls.map(() => ({ type: 'tool-call' })),
+      { type: 'text', textSignature: JSON.stringify({ v: 1, id: 'message_empty' }) },
+    ])
+    expect(assembler.finish).toEqual({ kind: 'tool-calls' })
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it('openai-completions delivers each argument fragment once and the complete arguments at the end', async () => {
     const server = await mockServer([{ events: [
       JSON.stringify({ choices: [{
         delta: {
@@ -56,13 +86,12 @@ describe('streamed tool-call arguments (patched pi-ai)', () => {
       '[DONE]',
     ] }])
     const events = streamCompletions(model('openai-completions', server.url), context, { apiKey: 'test-key' })
-    const { partials, final } = await collect(events)
-    expect(partials).toHaveLength(fragments.length)
-    expect(partials.every(partial => JSON.stringify(partial) === '{}')).toBe(true)
+    const { deltas, final } = await collect(events)
+    expect(deltas).toEqual(fragments)
     expect(final).toEqual(args)
   })
 
-  it('anthropic-messages parses arguments once, at the end of the call', async () => {
+  it('anthropic-messages delivers each argument fragment once and the complete arguments at the end', async () => {
     const server = await mockServer([{ events: [
       anthropicMessageStart,
       frame({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: 'write', input: {} } }),
@@ -74,13 +103,12 @@ describe('streamed tool-call arguments (patched pi-ai)', () => {
       frame({ type: 'message_stop' }),
     ] }])
     const events = streamAnthropic(model('anthropic-messages', server.url), context, { apiKey: 'test-key' })
-    const { partials, final } = await collect(events)
-    expect(partials).toHaveLength(fragments.length)
-    expect(partials.every(partial => JSON.stringify(partial) === '{}')).toBe(true)
+    const { deltas, final } = await collect(events)
+    expect(deltas).toEqual(fragments)
     expect(final).toEqual(args)
   })
 
-  it('openai-responses parses arguments once, at the end of the call', async () => {
+  it('openai-responses delivers each argument fragment once and the complete arguments at the end', async () => {
     const item = { type: 'function_call', call_id: 'call_1', id: 'fc_1', name: 'write' }
     const server = await mockServer([{ events: [
       '{"type":"response.created","response":{"id":"resp_1"}}',
@@ -93,9 +121,8 @@ describe('streamed tool-call arguments (patched pi-ai)', () => {
       } }),
     ] }])
     const events = streamResponses(model('openai-responses', server.url), context, { apiKey: 'test-key' })
-    const { partials, final } = await collect(events)
-    expect(partials).toHaveLength(fragments.length)
-    expect(partials.every(partial => JSON.stringify(partial) === '{}')).toBe(true)
+    const { deltas, final } = await collect(events)
+    expect(deltas).toEqual(fragments)
     expect(final).toEqual(args)
   })
 })

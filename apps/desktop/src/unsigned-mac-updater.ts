@@ -6,7 +6,7 @@ import { extname, join } from 'node:path'
 import { AppUpdater } from 'electron-updater'
 import type { AppAdapter } from 'electron-updater/out/AppAdapter.js'
 import type { DownloadUpdateOptions } from 'electron-updater/out/AppUpdater.js'
-import { DesktopUpdateHttpExecutor } from './update-http-executor.ts'
+import { DesktopUpdateHttpExecutor } from './updates/electron-updater/http-executor.ts'
 import { DesktopUpdateInstallerHandoffError, DesktopUpdateInstallerIntegrityError } from './update-error.ts'
 import { prepareUnsignedMacInstall, type PreparedUnsignedMacInstall } from './unsigned-mac-install.ts'
 

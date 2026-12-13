@@ -49,6 +49,12 @@
     },
     {
       "path": "../../session/working-directory"
+    },
+    {
+      "path": "../../subprocess/subprocess"
+    },
+    {
+      "path": "../../experimental/exec-host"
     }
   ]
 }

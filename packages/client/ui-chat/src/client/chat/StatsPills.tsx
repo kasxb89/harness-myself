@@ -1,16 +1,22 @@
-/** Composer activity counts and response/tool timing; billing belongs to account settlement. */
+// Composer statistics pills, each its own 'conversation.composer.dock' list
+// entry (activity, usage) so a plugin can replace or add one pill by id.
+// Compact keeps speed and cache hit as plain readings; Detailed adds counts,
+// token totals, and click-open dialogs. Settled-node identity prevents
+// stream-delta updates from rerendering the pills.
 
 import { memo, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { IconGaugeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconDatabaseOutlineRegular, IconGaugeOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { InjectFace, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: merges the sessionStats key into SessionProjectionMap for useProjection.
 import type {} from '@deepseek-ai/dsh-session-stats/client'
+import type { TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
 import type { ChatViewSlotProps, PerformanceUsageInjected } from '../contract/slots.ts'
 import type { ChatSnapshot } from '../contract/snapshot.ts'
 import { assistantStepReading } from '../contract/turn-metrics.ts'
-import { MEASURE_STYLE, useStatDialog } from './stat-dialog.ts'
+import { formatCacheHitPercent, formatExactTokens, formatTokens } from './token-format.ts'
+import { useStatDialog } from './stat-dialog.ts'
 import css from './StatsPills.module.css'
 import dialogCss from './stat-dialog.module.css'
 
@@ -91,6 +97,27 @@ export function formatDuration(ms: number, t: ChatViewSlotProps['t']): string {
   })
 }
 
+/**
+ * Display-ready cache-hit share of prompt-side input over the whole durable log.
+ * @param usage - the session's token-usage projection value.
+ * @returns integer text when integer rounding stays below 100, otherwise the
+ * minimum decimal precision that still rounds below 100; a full hit returns
+ * 100, and no billed input returns null.
+ */
+export function cacheHitPercent(usage: TokenUsageProjection): string | null {
+  const denominator = billedInputTokens(usage)
+  return formatCacheHitPercent(usage.cacheReadTokens, denominator)
+}
+
+/**
+ * Sum the three disjoint prompt-side billing buckets.
+ * @param usage - the session's token-usage projection value.
+ * @returns billed input tokens.
+ */
+export function billedInputTokens(usage: TokenUsageProjection): number {
+  return usage.uncachedInputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
+}
+
 type Translate = ChatViewSlotProps['t']
 
 /** Props shared by every composer stats pill: the conversation-snapshot selector plus the projection read seat. */
@@ -102,12 +129,33 @@ export interface StatPillProps extends InjectFace<PerformanceUsageInjected> {
 }
 
 /** Dock entry id carried as `data-composer-stat` on each pill. */
-type StatId = 'activity'
+type StatId = 'activity' | 'usage'
 
 interface PillContent {
   stat: StatId
   icon: ReactNode
   label: ReactNode
+  /** The full reading as plain text: the accessible name and the tooltip shown while the label is cut off. */
+  text: string
+}
+
+function exactCount(value: number, t: Translate): string {
+  return t('message.turnUsage.count', { count: formatExactTokens(value, t) })
+}
+
+/** One or two reading segments, visually joined by a separator glyph. */
+function reading(first: string, second: string | null): Pick<PillContent, 'label' | 'text'> {
+  if (second === null) return { label: first, text: first }
+  return {
+    label: (
+      <>
+        {first}
+        <span className={css.sep} aria-hidden>·</span>
+        {second}
+      </>
+    ),
+    text: `${first} · ${second}`,
+  }
 }
 
 // Every figure rides the durable sessionStats projection, so paging and
@@ -120,14 +168,21 @@ function useSessionStats(useChat: StatPillProps['useChat'], useProjection: UsePr
   return useMemo(() => projected ?? deriveStats(settledNodes), [projected, settledNodes])
 }
 
+
+/** The full reading above a pill, only while an ellipsis cuts its label; the delay matches the dock's context meter. */
+const FULL_READING_TOOLTIP = { side: 'top', portal: true, delayMs: 200, onlyWhenClipped: true } as const
+
 /** A static reading: used when the pill has no dialog rows or the mode is Compact. */
-function PlainPill({ stat, icon, label }: PillContent) {
+function PlainPill({ stat, icon, label, text }: PillContent) {
   return (
     <span className={css.anchor} data-composer-stat={stat}>
-      <span className={css.pill}>
-        {icon}
-        <span className={css.label}>{label}</span>
-      </span>
+      {/* No dialog carries a static reading, so a tap also pins the full text. */}
+      <Tooltip label={text} {...FULL_READING_TOOLTIP} openOnClick>
+        <span className={css.pill}>
+          {icon}
+          <span className={css.label}>{label}</span>
+        </span>
+      </Tooltip>
     </span>
   )
 }
@@ -137,38 +192,42 @@ function PlainPill({ stat, icon, label }: PillContent) {
  * state; useStatDialog closes it on Escape or an outside pointerdown or click,
  * so at most one dialog is open across the dock.
  */
-function DialogPill({ stat, icon, label, ariaLabel, title, children }: PillContent & {
-  ariaLabel: string
+function DialogPill({ stat, icon, label, text, title, titleValue, children }: PillContent & {
   title: string
+  titleValue?: string
   children: ReactNode
 }) {
-  const { open, setOpen, rootRef, panelRef, pos } = useStatDialog()
+  const { open, setOpen, rootRef, panelRef, anchorName } = useStatDialog()
   return (
-    <span ref={rootRef} className={css.anchor} data-composer-stat={stat}>
-      <button
-        type="button"
-        className={css.pill}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={ariaLabel}
-        onClick={() => { setOpen(!open) }}
-      >
-        {icon}
-        <span className={css.label}>{label}</span>
-      </button>
+    <span ref={rootRef} style={{ anchorName }} className={css.anchor} data-composer-stat={stat}>
+      {/* The open dialog already shows every figure; a tooltip would cover it. */}
+      <Tooltip label={text} {...FULL_READING_TOOLTIP} disabled={open}>
+        <button
+          type="button"
+          className={css.pill}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={text}
+          onClick={() => { setOpen(!open) }}
+        >
+          {icon}
+          <span className={css.label}>{label}</span>
+        </button>
+      </Tooltip>
       {open && createPortal(
         <div
           ref={panelRef}
           className={dialogCss.panel}
           role="dialog"
           aria-label={title}
-          style={pos ?? MEASURE_STYLE}
+          style={{ positionAnchor: anchorName }}
         >
           <div className={dialogCss.title}>
             <span className={dialogCss.titleLabel}>
               {icon}
               {title}
             </span>
+            {titleValue !== undefined && <span className={dialogCss.titleValue}>{titleValue}</span>}
           </div>
           <div className={dialogCss.titleRule} aria-hidden />
           {children}
@@ -179,21 +238,92 @@ function DialogPill({ stat, icon, label, ariaLabel, title, children }: PillConte
   )
 }
 
-/** Turn and step counts; Detailed adds a dialog for observed response and tool timing. */
+/**
+ * The product dock shows only counts and, in detailed mode, observed timings.
+ */
 export const ActivityPill = memo(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }: StatPillProps) {
   const mode = usePerformanceUsage(value => value)
   const stats = useSessionStats(useChat, useProjection)
   if (stats.steps === 0) return null
   const counts = t('stats.counts', { turns: stats.turns, steps: stats.steps })
-  const content: PillContent = { stat: 'activity', icon: <IconGaugeOutlineRegular />, label: counts }
+  const content: PillContent = { stat: 'activity', icon: <IconGaugeOutlineRegular />, ...reading(counts, null) }
   if (mode === 'compact' || stats.llmMs <= 0 && stats.toolMs <= 0 && stats.ttftSteps <= 0) return <PlainPill {...content} />
   return (
-    <DialogPill {...content} ariaLabel={counts} title={t('stats.dialog.title')}>
+    <DialogPill {...content} title={t('stats.dialog.title')} titleValue={counts}>
       <dl className={dialogCss.details} data-session-stats-details>
-        {stats.llmMs > 0 && <><dt>{t('stats.dialog.llmTime')}</dt><dd>{formatDuration(stats.llmMs, t)}</dd></>}
-        {stats.toolMs > 0 && <><dt>{t('stats.dialog.toolTime')}</dt><dd>{formatDuration(stats.toolMs, t)}</dd></>}
-        {stats.ttftSteps > 0 && <><dt>{t('stats.dialog.ttft')}</dt><dd>{formatDuration(stats.ttftMs / stats.ttftSteps, t)}</dd></>}
+        {stats.llmMs > 0 && (
+          <>
+            <dt>{t('stats.dialog.llmTime')}</dt>
+            <dd>{formatDuration(stats.llmMs, t)}</dd>
+          </>
+        )}
+        {stats.toolMs > 0 && (
+          <>
+            <dt>{t('stats.dialog.toolTime')}</dt>
+            <dd>{formatDuration(stats.toolMs, t)}</dd>
+          </>
+        )}
+        {stats.ttftSteps > 0 && (
+          <>
+            <dt>{t('stats.dialog.ttft')}</dt>
+            <dd>{formatDuration(stats.ttftMs / stats.ttftSteps, t)}</dd>
+          </>
+        )}
       </dl>
+    </DialogPill>
+  )
+})
+
+/** Whole-log token total and cache hit; Compact keeps only the cache hit. */
+export const UsagePill = memo(function UsagePill({ useProjection, usePerformanceUsage, t }: StatPillProps) {
+  const mode = usePerformanceUsage(value => value)
+  const usage = useProjection('tokenUsage')
+  // Gated on actual token activity: a session whose steps all settled without
+  // billing (e.g. every request failed) shows no usage pill.
+  if (usage === undefined || (billedInputTokens(usage) === 0 && usage.outputTokens === 0)) return null
+  const cacheHit = cacheHitPercent(usage)
+  const cacheHitText = cacheHit !== null ? t('stats.cacheHit', { percent: cacheHit }) : null
+  const icon = <IconDatabaseOutlineRegular />
+  if (mode === 'compact') {
+    return cacheHitText === null ? null : <PlainPill stat="usage" icon={icon} {...reading(cacheHitText, null)} />
+  }
+  // Same aggregate as the Turn pill's totalTokens: every prompt-side billing bucket plus output.
+  const total = billedInputTokens(usage) + usage.outputTokens
+  const totalText = t('message.turnUsage.count', { count: formatTokens(total, t) })
+  return (
+    <DialogPill
+      stat="usage"
+      icon={icon}
+      {...reading(totalText, cacheHitText)}
+      title={t('stats.dialog.usageTitle')}
+      titleValue={exactCount(total, t)}
+    >
+      {/* jscpd:ignore-start -- the session-total bucket rows deliberately mirror
+          TurnUsagePanel's per-turn dl: same skin, different data contract (the
+          buckets are always present here; per-turn fields are optional). A
+          session that never wrote cache drops the row, as the per-turn panel
+          drops its absent fields. */}
+      <dl className={dialogCss.details} data-session-stats-usage>
+        {cacheHit !== null && (
+          <>
+            <dt>{t('message.turnUsage.cacheHit')}</dt>
+            <dd>{`${cacheHit}%`}</dd>
+          </>
+        )}
+        <dt>{t('message.turnUsage.input')}</dt>
+        <dd>{exactCount(usage.uncachedInputTokens, t)}</dd>
+        <dt>{t('message.turnUsage.cacheRead')}</dt>
+        <dd>{exactCount(usage.cacheReadTokens, t)}</dd>
+        {usage.cacheWriteTokens !== 0 && (
+          <>
+            <dt>{t('message.turnUsage.cacheWrite')}</dt>
+            <dd>{exactCount(usage.cacheWriteTokens, t)}</dd>
+          </>
+        )}
+        <dt>{t('message.turnUsage.output')}</dt>
+        <dd>{exactCount(usage.outputTokens, t)}</dd>
+      </dl>
+      {/* jscpd:ignore-end */}
     </DialogPill>
   )
 })

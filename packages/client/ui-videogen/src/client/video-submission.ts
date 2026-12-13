@@ -1,5 +1,5 @@
 /** Retained video-task coordinates used to prevent blind paid resubmission. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** Original video task coordinates and query eligibility retained for one account and conversation. */
 export interface VideoSubmission {

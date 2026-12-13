@@ -2,9 +2,9 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { mediaV2Choices, mediaV2Defaults, mediaV2Fields, mediaV2FormIssues, type MediaV2SelectedAsset } from '../src/media-v2-form.ts'
-import { isMediaV2Value, mediaV2Object, parseMediaV2Catalog } from '../src/media-v2-types.ts'
-import type { MediaV2Intent, MediaV2Kind, MediaV2Model, MediaV2Value } from '../src/media-v2-types.ts'
+import { mediaV2Choices, mediaV2Defaults, mediaV2Fields, mediaV2FormIssues, type MediaV2SelectedAsset } from '../src/client/media-v2-form.ts'
+import { isMediaV2Value, mediaV2Object, parseMediaV2Catalog } from '../src/client/media-v2-types.ts'
+import type { MediaV2Intent, MediaV2Kind, MediaV2Model, MediaV2Value } from '../src/client/media-v2-types.ts'
 
 const bytes = readFileSync(new URL('./fixtures/native-six-20261128/actual-go-six-models.json', import.meta.url))
 const raw: unknown = JSON.parse(bytes.toString('utf8'))

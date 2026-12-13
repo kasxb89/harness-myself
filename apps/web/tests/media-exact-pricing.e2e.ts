@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type Browser, type Page } from 'playwright'
 import { expect, it, onTestFinished } from 'vitest'
-import type { MediaV2Record, MediaV2Request } from '../../../packages/client/ui-primitives/src/media-v2-types.ts'
+import type { MediaV2Record, MediaV2Request } from '../../../packages/client/ui-primitives/src/client/media-v2-types.ts'
 import { launchWebScaffold, watchConsole, type WebScaffold } from './scaffold.ts'
 import { connectFreshWorkspace, newEnglishPage } from './support.ts'
 

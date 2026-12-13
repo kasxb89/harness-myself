@@ -9,8 +9,8 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
-import { prepareReplicaDraft } from '@deepseek-ai/dsh-client-ui-primitives'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
+import { prepareReplicaDraft } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -18,7 +18,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-credits/client'
 import { ImagePage, type ImagegenInjected } from './ImagePage.tsx'
 import { ImagePanelIcon } from './ImagePanelIcon.tsx'
-import { en, NS, zh, type ImagegenKey } from './locales.ts'
+import { ja, es, fr, de, ru, pt, en, NS, zh, type ImagegenKey } from './locales.ts'
 import { createImageDraftStore } from './draft-store.ts'
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
@@ -28,7 +28,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
   }
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** AI image panel copy. */
     'imagegen': ImagegenKey
@@ -50,7 +50,7 @@ export const inject = ['slots', 'locale', 'layout', 'creationContent', 'uiSessio
  */
 export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-imagegen: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-imagegen: dictionaries')
   const previewUrls = new Set<string>()
   ctx.effect(() => () => { for (const url of previewUrls) URL.revokeObjectURL(url) })
   const face: Omit<ImagegenInjected, 'readDraft'> = {

@@ -1,10 +1,10 @@
 /** The forum owns public discussion state independently of private requirements and chat. */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import type { ForumPostDraft } from './forum-view.ts'
 import { ForumCenter } from './ForumCenter.tsx'
 import { forumAccountTools, forumCenterView, forumImageComposer, forumIssueText, forumOperationView, forumPublicAuthorName } from './forum-adapter.ts'
 import type { ForumFace, ForumState } from './forum-types.ts'
-import type { DemandTranslate } from './DemandUI.tsx'
+import { DemandRowButton, type DemandTranslate } from './DemandUI.tsx'
 import css from './DemandPage.module.css'
 
 /**
@@ -81,11 +81,51 @@ export function ForumWorkspace({ state, commands, t }: {
       setComposerOpen(false)
     }
   }, [composerOpen, draft?.postId, state.activePostDraftScope, state.postDrafts])
+  const openComposer = useCallback(() => { openedScope.current = null; setComposerOpen(true) }, [])
+  const closeComposer = useCallback(() => { openedScope.current = null; setComposerOpen(false) }, [])
+  const loadMore = useCallback(() => {
+    if (state.activity?.scope === 'mine') commands.loadMoreOwnPosts?.()
+    else if (state.activity?.scope === 'comments') commands.loadMoreOwnComments?.()
+    else commands.loadMorePosts()
+  }, [state.activity?.scope, commands.loadMoreOwnPosts, commands.loadMoreOwnComments, commands.loadMorePosts])
+  const loadMoreReplies = useCallback(() => {
+    if (state.selectedPostId !== null) commands.loadMoreComments(state.selectedPostId)
+  }, [state.selectedPostId, commands.loadMoreComments])
+  const changePost = useCallback((patch: Partial<ForumPostDraft>) => {
+    if (draft !== undefined) commands.updatePostDraft(draft.scopeKey, patch)
+  }, [draft?.scopeKey, commands.updatePostDraft])
+  const submitPost = useCallback(() => {
+    if (draft !== undefined) commands.publishPost(draft.scopeKey)
+  }, [draft?.scopeKey, commands.publishPost])
+  const checkPost = useCallback(() => {
+    if (publication !== undefined) commands.retryOperation(publication.operationId)
+  }, [publication?.operationId, commands.retryOperation])
+  const changeReply = useCallback((body: string) => {
+    if (state.selectedPostId !== null) commands.updateCommentDraft(state.selectedPostId, body)
+  }, [state.selectedPostId, commands.updateCommentDraft])
+  const submitReply = useCallback(() => {
+    if (state.selectedPostId !== null) commands.sendComment(state.selectedPostId)
+  }, [state.selectedPostId, commands.sendComment])
+  const checkReply = useCallback(() => {
+    if (reply !== undefined) commands.retryOperation(reply.operationId)
+  }, [reply?.operationId, commands.retryOperation])
+  const toggleLike = useCallback((id: string) => {
+    if (state.selectedPost?.id === id) commands.setLiked(id, !state.selectedPost.liked)
+  }, [state.selectedPost?.id, state.selectedPost?.liked, commands.setLiked])
+  const checkLike = useCallback((id: string) => {
+    const operation = state.pending.find(row => row.kind === 'like' && row.postId === id)
+    if (operation !== undefined) commands.retryOperation(operation.operationId)
+  }, [state.pending, commands.retryOperation])
+  const openDraft = useCallback((scopeKey: string) => {
+    commands.openPostDraft(scopeKey)
+    openedScope.current = scopeKey
+    setComposerOpen(true)
+  }, [commands.openPostDraft])
   return <div className={css.forumWorkspace}>
     {otherDrafts.length === 0 ? null : <div className={css.forumDrafts} role="group" aria-label={t('forumSavedDrafts')}>
-      {otherDrafts.map(row => <Button key={row.scopeKey} size="sm" variant="ghost"
-        onClick={() => { commands.openPostDraft(row.scopeKey); openedScope.current = row.scopeKey; setComposerOpen(true) }}>
-        {t('forumResumeNamed', { title: row.title || t('forumUnnamedDraft') })}</Button>)}
+      {otherDrafts.map(row => <DemandRowButton key={row.scopeKey} size="sm" variant="ghost"
+        item={row.scopeKey} onChoose={openDraft}>
+        {t('forumResumeNamed', { title: row.title || t('forumUnnamedDraft') })}</DemandRowButton>)}
     </div>}
     <ForumCenter view={forumCenterView(state, t, commands.contentUrl)} postDraft={{ title: draft?.title ?? '', body: draft?.body ?? '' }}
       replyDraft={state.commentDraft} postLocked={draft?.locked === true} replyLocked={reply !== undefined}
@@ -104,25 +144,18 @@ export function ForumWorkspace({ state, commands, t }: {
       {...(state.config?.capabilities.my_activity !== true || commands.openHistoryComment === undefined ? {} : {
         onOpenHistoryComment: (postId: string, commentId: string) => { commands.openHistoryComment?.(postId, commentId) },
       })}
-      onOpenPostComposer={() => { openedScope.current = null; setComposerOpen(true) }}
-      onClosePostComposer={() => { openedScope.current = null; setComposerOpen(false) }}
+      onOpenPostComposer={openComposer}
+      onClosePostComposer={closeComposer}
       onStartPost={commands.startPost} onOpenPost={commands.openPost} onBack={commands.closePost}
-      onRefresh={commands.refresh} onLoadMore={() => {
-        if (state.activity?.scope === 'mine') commands.loadMoreOwnPosts?.()
-        else if (state.activity?.scope === 'comments') commands.loadMoreOwnComments?.()
-        else commands.loadMorePosts()
-      }}
-      onLoadMoreReplies={() => { if (state.selectedPostId !== null) commands.loadMoreComments(state.selectedPostId) }}
-      onChangePost={(patch) => { if (draft !== undefined) commands.updatePostDraft(draft.scopeKey, patch) }}
-      onSubmitPost={() => { if (draft !== undefined) commands.publishPost(draft.scopeKey) }}
-      onCheckPost={() => { if (publication !== undefined) commands.retryOperation(publication.operationId) }}
-      onChangeReply={(body) => { if (state.selectedPostId !== null) commands.updateCommentDraft(state.selectedPostId, body) }}
-      onSubmitReply={() => { if (state.selectedPostId !== null) commands.sendComment(state.selectedPostId) }}
-      onCheckReply={() => { if (reply !== undefined) commands.retryOperation(reply.operationId) }}
-      onToggleLike={(id) => { if (state.selectedPost?.id === id) commands.setLiked(id, !state.selectedPost.liked) }}
-      onCheckLike={(id) => {
-        const operation = state.pending.find(row => row.kind === 'like' && row.postId === id)
-        if (operation !== undefined) commands.retryOperation(operation.operationId)
-      }} t={t} />
+      onRefresh={commands.refresh} onLoadMore={loadMore}
+      onLoadMoreReplies={loadMoreReplies}
+      onChangePost={changePost}
+      onSubmitPost={submitPost}
+      onCheckPost={checkPost}
+      onChangeReply={changeReply}
+      onSubmitReply={submitReply}
+      onCheckReply={checkReply}
+      onToggleLike={toggleLike}
+      onCheckLike={checkLike} t={t} />
   </div>
 }

@@ -1,6 +1,6 @@
 /** The sidebar footer row that opens the Mobile page. */
 import type { ReactNode } from 'react'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { MobilePanelIcon } from './MobilePanelIcon.tsx'
 import css from './FooterAction.module.css'
 

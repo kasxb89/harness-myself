@@ -3,7 +3,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { LayoutController } from '../../ui-layout/src/client/service.ts'
 import { createLayoutStore } from '../../ui-layout/src/client/stores.ts'

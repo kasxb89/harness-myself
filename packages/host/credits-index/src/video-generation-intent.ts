@@ -1,8 +1,10 @@
 /** Real human execution sources and optional video parameter hints from existing Session events. @module */
-import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-subagent'
+import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
+import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolExecution, ToolExecutionToken } from '@deepseek-ai/dsh-tools'
-import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
+import type { ProjectionDefinition, ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { z } from 'zod'
 
 const NUMBER = '(?:[1-9]\\d*|[一二两三四五六七八九十]+)'
@@ -374,13 +376,16 @@ function isExternalNotice(kind: string): boolean { return kind === 'agent-messag
 
 /** Existing-event fold; it adds no Session vocabulary or model-supplied authorization. */
 export const videoGenerationIntentProjection = {
-  key: 'videoGenerationIntent', stateVersion: 13, stateSchema,
+  key: 'videoGenerationIntent', stateVersion: 14, stateSchema,
   init: (header, inherited) => ({ inherited, delegated: header.origin === 'subagent', turn: 0,
     nativeHeads: [], requests: [], calls: [], evidence: [], continuedQuestions: [] }),
   apply(state, event) {
     if (event.seq < state.inherited || state.delegated) return state
     if (event.type === 'turn/start') return { ...state, turn: event.data.turn, activeMessageId: undefined, activeHumanRevision: undefined }
     if (event.type === 'user/message' && event.data.source.kind === 'user') {
+      if ('principal' in event.data.source && event.data.source.principal !== undefined) {
+        return { ...state, activeMessageId: undefined, activeHumanRevision: undefined, continuationMessageId: undefined }
+      }
       const text = event.data.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
       const prior = state.requests.findLast(request => request.messageId === state.continuationMessageId)
       const followup = prior === undefined ? undefined : humanVideoFollowup(text)
@@ -467,13 +472,6 @@ export const videoGenerationIntentProjection = {
   },
 } satisfies ProjectionDefinition<'videoGenerationIntent', VideoIntentState>
 
-declare module '@deepseek-ai/dsh-session-projection/types' {
-  interface SessionProjectionStateMap {
-    /** Real human execution sources, optional video hints and exact logged tool attribution. */
-    videoGenerationIntent: VideoIntentState
-  }
-}
-
 /**
  * Check whether this execution was captured under a logged human request.
  * @param exec - Native execution or nested PTC execution with its opaque parent token.
@@ -482,9 +480,9 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
 export function hasCurrentHumanRequest(exec: ToolExecution): boolean {
   const agent = exec.agent
   if (agent === undefined || delegatedAgent(agent)) return false
-  const identity = executionOwners.get(agent.ctx.root)?.get(exec.token)
+  const identity = executionOwners.get(agent.ctx[Context.root])?.get(exec.token)
   if (identity === undefined) return false
-  const state = agent.ctx.get('sessionProjections')?.stateOf(agent.session, 'videoGenerationIntent')
+  const state = identity.agent === agent ? identity.projection.stateOf(agent.session) : undefined
   return state?.requests.some(request => request.messageId === identity.messageId) === true
 }
 
@@ -496,9 +494,9 @@ export function hasCurrentHumanRequest(exec: ToolExecution): boolean {
 export function videoGenerationIntentOf(exec: ToolExecution): VideoGenerationIntent | undefined {
   const agent = exec.agent
   if (agent === undefined || delegatedAgent(agent)) return undefined
-  const identity = executionOwners.get(agent.ctx.root)?.get(exec.token)
+  const identity = executionOwners.get(agent.ctx[Context.root])?.get(exec.token)
   if (identity === undefined) return undefined
-  const state = agent.ctx.get('sessionProjections')?.stateOf(agent.session, 'videoGenerationIntent')
+  const state = identity.agent === agent ? identity.projection.stateOf(agent.session) : undefined
   const request = state?.requests.find(request => request.messageId === identity.messageId)
   if (state === undefined || request === undefined) return undefined
   const requestedResolution = request.requestedResolution
@@ -518,21 +516,24 @@ export function videoGenerationIntentOf(exec: ToolExecution): VideoGenerationInt
 export function videoModelChoiceCancelled(exec: ToolExecution): boolean {
   const agent = exec.agent
   if (agent === undefined || delegatedAgent(agent)) return false
-  const identity = executionOwners.get(agent.ctx.root)?.get(exec.token)
+  const identity = executionOwners.get(agent.ctx[Context.root])?.get(exec.token)
   if (identity === undefined) return false
-  const state = agent.ctx.get('sessionProjections')?.stateOf(agent.session, 'videoGenerationIntent')
+  const state = identity.agent === agent ? identity.projection.stateOf(agent.session) : undefined
   return state?.calls.some(call => call.callId === exec.callId && call.rootCallSeq === identity.rootCallSeq
     && call.cancelled === true) === true
 }
 
 function delegatedAgent(agent: Agent): boolean {
   if (agent.session.header.origin === 'subagent') return true
-  const registry = agent.ctx.get('agents')
-  if (registry === undefined) return false
-  return registry.list().some(parent => registry.isOwnedBy(agent.id, parent))
+  const tree = agent.ctx.get('subagents')
+  if (tree === undefined) return false
+  try { return tree.rootOf(agent) !== agent }
+  catch { return true } // An unregistered or retired activation has no authority.
 }
 
 interface ExecutionOwner {
+  readonly agent: Agent
+  readonly projection: ProjectionHandle<VideoIntentState>
   readonly messageId: string
   readonly rootCallSeq: number
   readonly humanRevision?: { readonly messageId: string; readonly seq: number }
@@ -542,31 +543,32 @@ const executionOwners = new WeakMap<Context, Map<ToolExecutionToken, ExecutionOw
 /**
  * Register durable request attribution and execution-token capture until each final result.
  * @param ctx - Owning credits-plugin context.
+ * @returns Readiness of ownership capture for the active session projections.
  */
-export function registerVideoGenerationIntent(ctx: Context): void {
-  ctx.inject(['sessionProjections'], (owner) => {
-    owner.sessionProjections.register(videoGenerationIntentProjection)
+export async function registerVideoGenerationIntent(ctx: Context): Promise<void> {
+  await ctx.inject(['sessionProjections'], async (owner) => {
+    const projection = await owner.sessionProjections.register(videoGenerationIntentProjection)
     const owners = new Map<ToolExecutionToken, ExecutionOwner>()
     owner.effect(() => {
-      executionOwners.set(owner.root, owners)
+      executionOwners.set(owner[Context.root], owners)
       return () => {
         owners.clear()
-        if (executionOwners.get(owner.root) === owners) executionOwners.delete(owner.root)
+        if (executionOwners.get(owner[Context.root]) === owners) executionOwners.delete(owner[Context.root])
       }
     })
     owner.on('tools/pre-execute', async (exec, next) => {
       const state = exec.agent === undefined || delegatedAgent(exec.agent) ? undefined
-        : owner.sessionProjections.stateOf(exec.agent.session, 'videoGenerationIntent')
+        : projection.stateOf(exec.agent.session)
       const logged = exec.parent === undefined ? state?.nativeHeads.findLast(head =>
         head.callId === exec.rootCallId && head.name === exec.name) : undefined
       const call = logged === undefined ? undefined : state?.calls.findLast(call => call.rootCallSeq === logged.seq)
       const humanRevision = state?.activeMessageId === call?.messageId ? state?.activeHumanRevision : undefined
       const identity = exec.parent === undefined
-        ? call?.rootCallSeq === undefined || call.turn !== state?.turn ? undefined
-          : { messageId: call.messageId, rootCallSeq: call.rootCallSeq,
+        ? exec.agent === undefined || call?.rootCallSeq === undefined || call.turn !== state?.turn ? undefined
+          : { agent: exec.agent, projection, messageId: call.messageId, rootCallSeq: call.rootCallSeq,
             ...humanRevision === undefined ? {} : { humanRevision: { ...humanRevision } } }
-        : exec.agent === undefined || delegatedAgent(exec.agent) ? undefined : owners.get(exec.parent)
-      if (identity !== undefined) owners.set(exec.token, identity)
+        : exec.agent === undefined || delegatedAgent(exec.agent) ? undefined : owners.get(exec.parent.token)
+      if (identity !== undefined && identity.agent === exec.agent) owners.set(exec.token, identity)
       try { return await next() } catch (error) { owners.delete(exec.token); throw error }
     }, { prepend: true })
     owner.on('tools/result', (exec) => { owners.delete(exec.token) })

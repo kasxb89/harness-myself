@@ -1,4 +1,9 @@
 /** Personal media choices through the production Loader and authenticated HTTP carrier. */
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import { mountOwner } from './fixtures/owner.ts'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { join } from 'node:path'
@@ -10,7 +15,6 @@ import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
-import type { CredentialProvider, CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import Tools from '@deepseek-ai/dsh-tools'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -117,25 +121,20 @@ it.each([
       account: { id: '7', phone: 'fixture' }, relay: { key: 'sk-private-relay' }, upstream: { token: 'private-access',
         expiresAt: '9999-01-01T00:00:00.000Z' } }), { mode: 0o600 })
     const configPath = join(root, 'cordis.yml')
-    await writeFile(configPath, ["- name: 'fixture:credentials'", "- name: '@deepseek-ai/dsh-host-webserver'", '  config:',
+    await writeFile(configPath, ["- name: '@deepseek-ai/dsh-host-webserver'", '  config:',
       "    host: '127.0.0.1'", '    port: 0', "- name: '@deepseek-ai/dsh-client-connection'", "- name: '@deepseek-ai/dsh-system-prompt'",
       "- name: '@deepseek-ai/dsh-tools'", "- name: '@deepseek-ai/dsh-credits-index'", '  config:', `    stateDir: '${stateDir}'`,
       `    newApiBaseUrl: 'http://127.0.0.1:${String(address.port)}/harness'`, '    timeoutMs: 1000', '    creditsPerYuan: 1250', '    accountReadMinIntervalMs: 0', ''].join('\n'))
     context = new Context()
     context.baseUrl = pathToFileURL(root).href + '/'
+    await context.plugin(NativeToolRegistry)
+    await context.plugin(PersistedSessionDataService)
+    await context.plugin(SessionProjectionRegistry)
     await context.plugin(Loader)
     context.loader.builtins.include = Include
-    let credential: CredentialRecord | undefined
     const modules = new Map<string, unknown>([
       ['@deepseek-ai/dsh-host-webserver', WebServer], ['@deepseek-ai/dsh-client-connection', Connection],
       ['@deepseek-ai/dsh-system-prompt', SystemPrompt], ['@deepseek-ai/dsh-tools', Tools], ['@deepseek-ai/dsh-credits-index', Credits],
-      ['fixture:credentials', { apply(ctx: Context) { ctx.provide('credentials', {
-        resolve: async () => undefined, set: async () => {}, unset: async () => {},
-        modifyRecord: async (...[_key, modify]: Parameters<CredentialProvider['modifyRecord']>) => {
-          credential = await modify(credential) ?? credential
-          return credential
-        },
-      }) } }],
     ])
     context.loader.internal = { version: 'v2', async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {
       if (!modules.has(specifier)) throw new Error(`Unexpected fixture module ${specifier}`)
@@ -144,12 +143,7 @@ it.each([
     await context.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
     await context.loader.await()
     const base = `http://127.0.0.1:${String(context.webServer.port)}`
-    const login = new URL(context.connection.authenticatedUrl(base))
-    const headers: Record<string, string> = {}
-    context.connection.authorizeIndex({ method: 'GET', url: login.pathname + login.search, headers: { host: login.host } }, {
-      writeHead(_status, value) { Object.assign(headers, value) }, end() {},
-    })
-    const cookie = headers['set-cookie']?.split(';')[0]
+    const cookie = await mountOwner(context, root)
     if (cookie === undefined) throw new Error('Expected authenticated fixture cookie')
     const read = async <T>(path = ''): Promise<Success<T>> => (await fetch(`${base}/credits/api/media/preferences${path}`,
       { headers: { cookie } })).json() as Promise<Success<T>>
@@ -157,7 +151,7 @@ it.each([
     const initial = await read<MediaPreferences>()
     expect(initial.ok).toBe(true)
     expect(calls).toHaveLength(0)
-    const listed = await context.tools.execute({ name: directoryTool, callId: ToolCallId('cold-directory'),
+    const listed = await executeToolFixture(context, { name: directoryTool, callId: ToolCallId('cold-directory'),
       arguments: {}, signal: new AbortController().signal })
     expect(listed.isError).toBe(false)
     const catalog = await read<MediaPreferencesCatalog>('/catalog')

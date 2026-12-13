@@ -9,8 +9,8 @@
   en: 5a39322836f06cd9
   zh: 7a7ab48fe38a5788
 /agent-note-package-and-update-the-electron-desktop-application/decision:
-  en: b4d04297a7abae71
-  zh: 9b770c81c2267869
+  en: 39ba384f2df52828
+  zh: 06b9c61964a99537
 /agent-note-package-and-update-the-electron-desktop-application/ownership:
   en: 50e16f318c5d0e1a
   zh: 84b2ba8f1a6932b0
@@ -18,23 +18,23 @@
   en: 4990a8ba137e28f0
   zh: b12f68d30a5d18fa
 /agent-note-package-and-update-the-electron-desktop-application/installation-and-resolution:
-  en: 29def175ab33b7d6
-  zh: 87e55ec28c20c7c1
+  en: 22cae5f50a2cc3ed
+  zh: e99e7e61351e983e
 /agent-note-package-and-update-the-electron-desktop-application/updates-and-recovery:
-  en: 7cca8e6280537602
-  zh: 259733283a51f385
+  en: 17f2f218c45e1cee
+  zh: 475ebe84d9a60adc
 /agent-note-package-and-update-the-electron-desktop-application/security-and-release-policy:
-  en: 97ee608e96fc3602
-  zh: 932b98e7d344cd87
+  en: ba7fb817b2fc3afe
+  zh: 71df839476e70450
 /agent-note-package-and-update-the-electron-desktop-application/implementation:
-  en: 041a6d35ed61b149
-  zh: 617c6b90a6f4fa4d
+  en: 9d435fecbb539d57
+  zh: 35e24ba36e3dfca9
 /agent-note-package-and-update-the-electron-desktop-application/alternatives-considered:
   en: 10b1b0a8afe38def
   zh: 0a4df988f72b8d11
 /agent-note-package-and-update-the-electron-desktop-application/consequences:
-  en: 44dc044cfcd6ec17
-  zh: 5e978dec54783b4e
+  en: 53bf361c4d463c7f
+  zh: 9c16e428a627797b
 /agent-note-package-and-update-the-electron-desktop-application/review-decisions:
   en: 54c4c2a4bcdfa834
   zh: c280351bb3bf085f

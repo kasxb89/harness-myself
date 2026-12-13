@@ -1,6 +1,6 @@
 /** Localized model guidance for the two model pickers, independent of selection. */
-import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-remotes/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** One model row's display-only guidance. */
 export interface ModelGuidance {

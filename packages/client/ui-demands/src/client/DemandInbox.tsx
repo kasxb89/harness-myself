@@ -1,11 +1,13 @@
 /** Existing private requests, their server stages and unread counts. */
-import { useState, type ReactNode } from 'react'
-import { Button, Input, Menu, Tooltip, IconPlusOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useState, type ChangeEvent, type ReactNode } from 'react'
+import { Button, Input, Menu, Tooltip, IconPlusOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { DemandDraftSummary, DemandPageState, DemandStatus } from './types.ts'
 import {
   DemandEmpty, DemandSkeleton, DemandStatusTag, EngineerAvatar, ServiceProfileAvatar, demandTime, engineerName, type DemandTranslate,
 } from './DemandUI.tsx'
 import css from './DemandPage.module.css'
+
+const statusFilters: readonly DemandStatus[] = ['pending', 'communicating', 'in_progress', 'awaiting_acceptance', 'completed']
 
 /**
  * Keep saved drafts and requests selectable independently of the current send.
@@ -29,7 +31,6 @@ export function DemandInbox(props: {
   const rows = state.requests.filter(request => (status === '' || request.status === status)
     && [request.title, request.number, request.preview, request.engineer?.displayName ?? '', request.serviceProfileName ?? '']
       .join(' ').toLocaleLowerCase().includes(search))
-  const statusFilters: readonly DemandStatus[] = ['pending', 'communicating', 'in_progress', 'awaiting_acceptance', 'completed']
   const current = state.conversation
   const draftScopes: readonly DemandDraftSummary[] = current !== null && current.requestId === null
     && !state.drafts.some(row => row.scopeKey === current.scopeKey) ? [...state.drafts, {
@@ -45,21 +46,27 @@ export function DemandInbox(props: {
   const preview = (title: string, heading: string, text: string, fallback: string) =>
     [title.trim() !== heading && title.trim() !== text.trim() ? title.trim() : '', text.trim()]
       .filter(Boolean).join(' · ') || fallback
+  const searchRequests = useCallback((event: ChangeEvent<HTMLInputElement>) => { setQuery(event.target.value) }, [])
+  const closeFilters = useCallback(() => { setFilterOpen(false) }, [])
+  const selectFilter = useCallback((id: string) => {
+    setStatus(statusFilters.find(value => value === id) ?? ''); setFilterOpen(false)
+  }, [])
+  const toggleFilters = useCallback(() => { setFilterOpen(value => !value) }, [])
   return <aside className={css.inbox} aria-label={t('myRequests')}>
     <div className={css.inboxHeading}><h2>{t('myRequests')}</h2>
       <Button size="sm" variant="outline" onClick={create} icon={<IconPlusOutlineRegular size={14} />}>{t('newRequest')}</Button>
     </div>
     <div className={css.inboxSearch}>
       <Input type="search" aria-label={t('searchRequests')} placeholder={t('searchRequests')} value={query}
-        icon={<IconSearchOutlineRegular size={15} />} onChange={(event) => { setQuery(event.target.value) }} />
+        icon={<IconSearchOutlineRegular size={15} />} onChange={searchRequests} />
       <Menu open={filterOpen} portal align="end" selectedId={status || 'all'}
-        onClose={() => { setFilterOpen(false) }} items={[
+        onClose={closeFilters} items={[
           { id: 'all', label: t('allRequests') },
           ...statusFilters.map(value => ({ id: value, label: <DemandStatusTag status={value} t={t} /> })),
-        ]} onSelect={(id) => { setStatus(statusFilters.find(value => value === id) ?? ''); setFilterOpen(false) }}
+        ]} onSelect={selectFilter}
         anchor={<Tooltip label={t(status === '' ? 'filterRequests' : 'filterRequestsActive')} portal>
           <Button size="sm" className={css.inboxFilter} aria-label={t('filterRequests')} aria-haspopup="menu" aria-expanded={filterOpen}
-            aria-pressed={status !== ''} data-active={status !== ''} onClick={() => { setFilterOpen(value => !value) }}
+            aria-pressed={status !== ''} data-active={status !== ''} onClick={toggleFilters}
             icon={<IconSlidersTwoOutlineRegular size={16} />} />
         </Tooltip>} />
     </div>

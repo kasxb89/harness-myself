@@ -5,9 +5,9 @@ import { readFileSync } from 'node:fs'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { PropsRenderSlots, StandardSourceBinding } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRenderSlots, StandardSourceBinding } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { ArtifactsMain } from '../src/client/ArtifactsMain.tsx'
 import { ArtifactsPage, type ArtifactEntry, type ArtifactsInjected, type ArtifactsPageProps } from '../src/client/ArtifactsPage.tsx'
@@ -365,9 +365,11 @@ describe('Artifacts page file management', () => {
     expect(trash).toHaveBeenCalledOnce()
     expect(within(dialog).getByRole('button', { name: '删除' }).hasAttribute('disabled')).toBe(true)
     fireEvent.click(within(dialog).getByRole('button', { name: '刷新' }))
-    await waitFor(() => { expect(within(dialog).getByRole('button', { name: '删除' }).hasAttribute('disabled')).toBe(false) })
+    await waitFor(() => {
+      expect(within(dialog).getByRole('button', { name: '删除' }).hasAttribute('disabled')).toBe(false)
+      expect(within(dialog).queryByText(zh['error.ARTIFACT_OPERATION_UNKNOWN'])).toBeNull()
+    })
     expect(trash).toHaveBeenCalledOnce()
-    expect(within(dialog).queryByText(zh['error.ARTIFACT_OPERATION_UNKNOWN'])).toBeNull()
   })
 
   it('keeps a recovery conflict visible and restores a persisted deletion only after an explicit click', async () => {
@@ -800,7 +802,7 @@ describe('unified artifact library', () => {
     const workspaces = createSnapshotStore(snapshot)
     const sessionId = brandString<WorkspaceSnapshot['items'][number]['sessionIds'][number]>('session-one')
     const statuses = createSnapshotStore<SessionStatusSnapshot>(new Map([[sessionId, {
-      running: true, pendingInteraction: undefined, completionUnread: false,
+      running: true, pendingInteraction: undefined, completionUnread: false, completionFailed: false,
     }]]))
     render(<ArtifactsMain {...face} useArtifactSession={bindSnapshotSelector(binding)} useWorkspaces={bindSnapshotSelector(workspaces)}
       usePanelInfo={selector => selector({ activePanelId: brandString<MainPanelId>('artifacts') })}
@@ -813,7 +815,11 @@ describe('unified artifact library', () => {
       url: `/artifacts/api/raw?path=${encodeURIComponent(document.path)}`, name: document.name,
     }, expect.objectContaining({ entryKey: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/artifact-pdf' }))
     expect(readListing).toHaveBeenCalledOnce()
-    act(() => { statuses.set(new Map([[sessionId, { running: false, pendingInteraction: undefined, completionUnread: true }]])) })
+    act(() => {
+      statuses.set(new Map([[sessionId, {
+        running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false,
+      }]]))
+    })
     await waitFor(() => { expect(readListing).toHaveBeenCalledTimes(2) })
     act(() => { binding.set({ ...binding.getSnapshot(), key: 'session-two' }) })
     await waitFor(() => { expect(readListing).toHaveBeenCalledTimes(3) })

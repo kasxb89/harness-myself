@@ -1,8 +1,8 @@
 /** Permanent Session-record deletion, separate from recoverable archival. */
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import {
   Button, IconTrashOutlineRegular, MenuItemButton, Modal,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   DeleteSessionInjected, SessionDeleteDialogProps, SessionDeleteTarget, SessionMenuItemProps,
 } from '../contract/slots.ts'
@@ -17,15 +17,16 @@ export function DeleteSessionMenuItem({
   sessionId, displayTitle, useMenuOpenState, requestSessionDelete, t,
 }: SessionMenuItemProps<DeleteSessionInjected>) {
   const [, setMenuOpen] = useMenuOpenState()
+  const requestDelete = useCallback(() => {
+    setMenuOpen(false)
+    requestSessionDelete(sessionId, displayTitle)
+  }, [setMenuOpen, requestSessionDelete, sessionId, displayTitle])
   return (
     <MenuItemButton
       danger
       separatorBefore
       icon={<IconTrashOutlineRegular size={14} />}
-      onSelect={() => {
-        setMenuOpen(false)
-        requestSessionDelete(sessionId, displayTitle)
-      }}
+      onSelect={requestDelete}
     >
       {t('menu.deleteSession')}
     </MenuItemButton>
@@ -52,8 +53,8 @@ function DeleteConfirmForm({ request, onSettle, deleteSession, t }: {
 }) {
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const close = () => { if (!deleting) onSettle() }
-  const confirm = () => {
+  const close = useCallback(() => { if (!deleting) onSettle() }, [deleting, onSettle])
+  const confirm = useCallback(() => {
     if (deleting || request.cwd === undefined) return
     setDeleting(true)
     setError(null)
@@ -63,7 +64,7 @@ function DeleteConfirmForm({ request, onSettle, deleteSession, t }: {
       setDeleting(false)
       setError(reason instanceof Error ? reason.message : t('delete.session.unknown'))
     })
-  }
+  }, [deleting, request, deleteSession, onSettle, t])
   return (
     <Modal
       open

@@ -1,8 +1,8 @@
 /** Private request cards use only the customer's received summaries and local draft scopes. */
-import { useState, type ReactNode } from 'react'
-import { Button, Input, IconPlusOutlineRegular, IconSearchOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useState, type ChangeEvent, type ReactNode } from 'react'
+import { Button, Input, IconPlusOutlineRegular, IconSearchOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { DemandDraftSummary, DemandPageState } from './types.ts'
-import { DemandEmpty, DemandSkeleton, demandTime, type DemandTranslate } from './DemandUI.tsx'
+import { DemandRowButton, DemandEmpty, DemandSkeleton, demandTime, type DemandTranslate } from './DemandUI.tsx'
 import css from './DemandPage.module.css'
 
 /**
@@ -38,11 +38,12 @@ export function PersonalDemandCards(props: {
     row.engineer?.displayName ?? '', row.budget ?? ''].join(' ').toLocaleLowerCase().includes(search))
   const count = drafts.length + requests.length
   const initialLoading = state.requestsStatus === 'loading' && state.requests.length === 0 && draftScopes.length === 0
+  const searchRequests = useCallback((event: ChangeEvent<HTMLInputElement>) => { setQuery(event.target.value) }, [])
   return <div className={css.directory}>
     <div className={css.cardsToolbar}>
       <div className={css.searchField}>
         <Input type="search" value={query} aria-label={t('searchRequests')} placeholder={t('searchRequests')}
-          icon={<IconSearchOutlineRegular size={16} />} onChange={(event) => { setQuery(event.target.value) }} />
+          icon={<IconSearchOutlineRegular size={16} />} onChange={searchRequests} />
       </div>
       <div className={css.cardsToolbarActions}>
         <Button size="sm" onClick={conversations}>{t('viewConversations')}</Button>
@@ -68,8 +69,8 @@ export function PersonalDemandCards(props: {
             {feedback === '' ? null : <p className={css.personalCardFeedback} role="status">{feedback}</p>}
           </div>
           <div className={css.personalCardAction}>
-            <Button variant="primary" aria-label={t(row.pending ? 'checkDraftNamed' : 'continueDraftNamed', { title })}
-              onClick={() => { openDraft(row.scopeKey) }}>{t(row.pending ? 'confirmPublication' : 'continueDraft')}</Button>
+            <DemandRowButton variant="primary" aria-label={t(row.pending ? 'checkDraftNamed' : 'continueDraftNamed', { title })}
+              item={row.scopeKey} onChoose={openDraft}>{t(row.pending ? 'confirmPublication' : 'continueDraft')}</DemandRowButton>
           </div>
         </li>
       })}
@@ -83,8 +84,8 @@ export function PersonalDemandCards(props: {
             <time dateTime={row.updatedAt}>{demandTime(row.updatedAt, t)}</time>
           </div>
           <div className={css.personalCardAction}>
-            <Button variant="primary" aria-label={t('communicateRequestNamed', { title, number: row.number })}
-              onClick={() => { open(row.id) }}>{t('communicate')}</Button>
+            <DemandRowButton variant="primary" aria-label={t('communicateRequestNamed', { title, number: row.number })}
+              item={row.id} onChoose={open}>{t('communicate')}</DemandRowButton>
           </div>
         </li>
       })}

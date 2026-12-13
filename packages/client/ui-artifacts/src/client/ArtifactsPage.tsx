@@ -6,8 +6,8 @@
  * Cancellable reads keep previous data visible and discard stale responses.
  * The list and preview remain separate scrollable panes.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, type ChangeEvent, type FocusEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import {
   appPath,
   Button,
@@ -22,7 +22,7 @@ import {
   Modal,
   Pill,
   TextShimmer,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ArtifactErrorCode, ArtifactListing, ArtifactOrigin, ArtifactResult, ArtifactStorage, ArtifactWorkspace, RootDirectoryListing, TrashedArtifact, WorkspaceListing } from './api.ts'
 import { ArtifactFinder } from './ArtifactFinder.tsx'
 import { ArtifactChatLink } from './ArtifactChatLink.tsx'
@@ -147,6 +147,33 @@ function Placeholder({ icon, text }: { icon: ReactNode; text: string }): ReactNo
   )
 }
 
+function FilterPill({ kind, active, count, setFilter, t }: {
+  kind: ArtifactFilter
+  active: boolean
+  count: number
+  setFilter: (filter: ArtifactFilter) => void
+  t: ArtifactsInjected['t']
+}): ReactNode {
+  const select = useCallback(() => { setFilter(kind) }, [kind, setFilter])
+  return <Pill active={active} onClick={select}>
+    {t(`kind.${kind}`)}<span className={css.filterCount}>{count}</span>
+  </Pill>
+}
+
+function TrashRow({ item, disabled, restore, t }: {
+  item: TrashedArtifact
+  disabled: boolean
+  restore: (entry: TrashedArtifact) => Promise<void>
+  t: ArtifactsInjected['t']
+}): ReactNode {
+  const restoreItem = useCallback(() => { void restore(item) }, [item, restore])
+  return <li className={css.trashRow}>
+    <div className={css.storageInfo}><span className={css.rowName}>{item.name}</span>
+      <code className={css.trashPath}>{item.originalPath}</code></div>
+    <Button variant="outline" size="sm" disabled={disabled} onClick={restoreItem}>{t('trash.restore')}</Button>
+  </li>
+}
+
 /** A filename, deletion, or future-output preference confirmed in one focused dialog. */
 function ArtifactDialog({ request, storage, pending, uncertain, pickDirectory, submit, refresh, close, t }: {
   request: FileDialog
@@ -173,13 +200,13 @@ function ArtifactDialog({ request, storage, pending, uncertain, pickDirectory, s
   useEffect(() => { if (!uncertain && error === 'ARTIFACT_OPERATION_UNKNOWN') setError(null) }, [uncertain, error])
   const busy = pending || picking
   const invalid = request.kind !== 'trash' && draft.trim() === ''
-  const confirm = (): void => {
+  const confirm = useCallback((): void => {
     if (busy || submitting.current || uncertain || invalid) return
     submitting.current = true
     setError(null)
     void submit(draft.trim()).then((code) => { if (alive.current) setError(code) }).finally(() => { submitting.current = false })
-  }
-  const pick = (): void => {
+  }, [busy, draft, invalid, submit, uncertain])
+  const pick = useCallback((): void => {
     if (pickDirectory === undefined || busy || pickingRef.current) return
     pickingRef.current = true
     setPicking(true)
@@ -190,10 +217,26 @@ function ArtifactDialog({ request, storage, pending, uncertain, pickDirectory, s
       pickingRef.current = false
       if (alive.current) setPicking(false)
     })
-  }
+  }, [busy, pickDirectory])
+  const resetStorage = useCallback(() => {
+    if (storage === null) return
+    setDraft(storage.defaultDirectory)
+    setError(null)
+  }, [storage])
+  const dismiss = useCallback(() => { if (!busy && !submitting.current) close() }, [busy, close])
+  const selectDraft = useCallback((event: FocusEvent<HTMLInputElement>) => { event.target.select() }, [])
+  const changeDraft = useCallback((event: ChangeEvent<HTMLInputElement>) => { setDraft(event.currentTarget.value); setError(null) }, [])
+  const startComposition = useCallback(() => { composing.current = true }, [])
+  const endComposition = useCallback(() => { composing.current = false }, [])
+  const onKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter' && !composing.current && !event.nativeEvent.isComposing
+      && Reflect.get(event.nativeEvent, 'keyCode') !== 229) {
+      event.preventDefault(); confirm()
+    }
+  }, [confirm])
   const title = t(request.kind === 'storage' ? 'storage.title' : request.kind === 'rename' ? 'rename.title' : 'trash.title')
   return (
-    <Modal open title={title} closeLabel={t('close')} onClose={() => { if (!busy && !submitting.current) close() }}
+    <Modal open title={title} closeLabel={t('close')} onClose={dismiss}
       {...request.kind === 'storage' ? { description: t('storage.hint') }
         : request.kind === 'trash' ? { description: t('trash.confirm', { name: request.entry.name }) } : {}}
       footer={(
@@ -210,20 +253,15 @@ function ArtifactDialog({ request, storage, pending, uncertain, pickDirectory, s
         <div className={css.form}>
           {request.kind === 'storage' && <p className={css.scopeLabel}>{t('storage.global')}</p>}
           <Input value={draft} aria-label={t(request.kind === 'storage' ? 'storage.path' : 'rename.name')}
-            data-modal-autofocus disabled={busy} onFocus={(event) => { event.target.select() }}
-            onChange={(event) => { setDraft(event.currentTarget.value); setError(null) }}
-            onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !composing.current && !event.nativeEvent.isComposing
-                && Reflect.get(event.nativeEvent, 'keyCode') !== 229) {
-                event.preventDefault(); confirm()
-              }
-            }} />
+            data-modal-autofocus disabled={busy} onFocus={selectDraft}
+            onChange={changeDraft}
+            onCompositionStart={startComposition} onCompositionEnd={endComposition}
+            onKeyDown={onKeyDown} />
           {request.kind === 'storage' && (
             <>
               <div className={css.formActions}>
                 {pickDirectory !== undefined && <Button variant="outline" size="sm" disabled={busy} onClick={pick}>{t('storage.choose')}</Button>}
-                {storage !== null && <Button size="sm" disabled={busy} onClick={() => { setDraft(storage.defaultDirectory); setError(null) }}>{t('storage.reset')}</Button>}
+                {storage !== null && <Button size="sm" disabled={busy} onClick={resetStorage}>{t('storage.reset')}</Button>}
               </div>
               {storage !== null && <p className={css.hint}>{t('storage.original', { path: storage.defaultDirectory })}</p>}
             </>
@@ -262,7 +300,7 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
   const [canReveal, setCanReveal] = useState(false)
   const [opening, setOpening] = useState(false)
   const alive = useRef(false)
-  const isMounted = (): boolean => alive.current
+  const isMounted = useCallback((): boolean => alive.current, [])
   const request = useRef<AbortController | null>(null)
   const operation = useRef(false)
   const openingRequest = useRef(false)
@@ -275,7 +313,7 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
   }, [props.videoPosterTimeoutMs])
   useEffect(() => () => { posters.current?.dispose(); posters.current = null }, [props.videoPosterTimeoutMs])
   const discoveredNow = useRef<readonly ArtifactEntry[]>([])
-  const roots = listing?.roots ?? []
+  const roots = useMemo(() => listing?.roots ?? [], [listing?.roots])
   const retainedDiscovered = discovered.filter(item => item.entry.workspaceId === undefined
     ? item.root !== undefined && roots.includes(item.root)
     : props.workspaces.some(workspace => workspace.id === item.entry.workspaceId))
@@ -399,7 +437,7 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
   }, [refresh, props.active, props.pollIntervalMs])
 
   /** Serialize mutations; a lost receipt requires an explicit successful library refresh. */
-  const mutate = async <T,>(run: () => Promise<ArtifactResult<T>>): Promise<ArtifactResult<T>> => {
+  const mutate = useCallback(async <T,>(run: () => Promise<ArtifactResult<T>>): Promise<ArtifactResult<T>> => {
     if (operation.current || uncertain) return { ok: false, code: 'ARTIFACT_OPERATION_UNKNOWN' }
     operation.current = true
     setPending(true)
@@ -414,23 +452,23 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
       operation.current = false
       if (alive.current) { setPending(false); setLoading(false) }
     }
-  }
+  }, [uncertain])
 
   const visibleFiles = [...new Map([...discoveredNow.current, ...(listing?.items ?? [])].map(entry => [entryKey(entry), entry])).values()]
     .filter(entry => entry.workspaceId === undefined || props.workspaces.some(workspace => workspace.id === entry.workspaceId))
-  const remember = (entry: ArtifactEntry, root?: string): void => {
+  const remember = useCallback((entry: ArtifactEntry, root?: string): void => {
     setDiscoveredReset(false)
     setDiscovered(previous => [...previous.filter(item => entryKey(item.entry) !== entryKey(entry)),
       { entry, ...root === undefined ? {} : { root } }])
-  }
-  const replaceDiscovered = (before: ArtifactEntry, after: ArtifactEntry | null): void => {
+  }, [])
+  const replaceDiscovered = useCallback((before: ArtifactEntry, after: ArtifactEntry | null): void => {
     setDiscovered(previous => previous.flatMap(item => entryKey(item.entry) !== entryKey(before) ? [item]
       : after === null ? [] : [{ ...item, entry: after }]))
-  }
-  const updateFiles = (replace: (items: readonly ArtifactEntry[]) => readonly ArtifactEntry[]): void => {
+  }, [])
+  const updateFiles = useCallback((replace: (items: readonly ArtifactEntry[]) => readonly ArtifactEntry[]): void => {
     setListing(previous => previous === null ? null : { ...previous, items: replace(previous.items) })
-  }
-  const submitDialog = async (value: string): Promise<ArtifactErrorCode | null> => {
+  }, [])
+  const submitDialog = useCallback(async (value: string): Promise<ArtifactErrorCode | null> => {
     const current = dialog
     if (current === null) return 'ARTIFACT_OPERATION_FAILED'
     if (current.kind === 'storage') {
@@ -457,9 +495,9 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
     setDialog(null)
     void refresh()
     return null
-  }
+  }, [dialog, mutate, props.rename, props.saveStorage, props.trash, refresh, replaceDiscovered, storage, updateFiles])
 
-  const restore = async (item: TrashedArtifact): Promise<void> => {
+  const restore = useCallback(async (item: TrashedArtifact): Promise<void> => {
     if (operation.current || uncertain) return
     setRestoreError(null)
     const result = await mutate(() => props.restore(item.id))
@@ -476,15 +514,15 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
       remember(restored, root)
       setSelection(entryKey(restored))
     }
-  }
+  }, [isMounted, mutate, props.restore, refresh, remember, roots, uncertain])
 
-  const reveal = async (entry: ArtifactEntry): Promise<void> => {
+  const reveal = useCallback(async (entry: ArtifactEntry): Promise<void> => {
     if (openingRequest.current || pending) return
     openingRequest.current = true
     setOpening(true)
     try { await props.reveal(entry.path) }
     finally { openingRequest.current = false; if (alive.current) setOpening(false) }
-  }
+  }, [pending, props.reveal])
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const items = useMemo(() => visibleFiles.filter(entry => matchesFilter(entry, filter)
     && (normalizedQuery === '' || `${entry.name}\n${entry.path}`.toLocaleLowerCase().includes(normalizedQuery))), [visibleFiles, filter, normalizedQuery])
@@ -495,6 +533,22 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
   }, [visibleFiles])
   const selected = visibleFiles.find(entry => entryKey(entry) === selection) ?? null
   useEffect(() => { posters.current?.retain(visibleFiles) }, [visibleFiles])
+  const revealSelected = useCallback(() => { if (selected !== null) void reveal(selected) }, [reveal, selected])
+  const renameSelected = useCallback(() => {
+    if (selected !== null) setDialog({ kind: 'rename', entry: selected })
+  }, [selected])
+  const trashSelected = useCallback(() => {
+    if (selected !== null) setDialog({ kind: 'trash', entry: selected })
+  }, [selected])
+  const selectFound = useCallback((entry: ArtifactEntry, root?: string) => {
+    remember(entry, root); setSelection(entryKey(entry)); setQuery(''); setFilter('all'); setFinderOpen(false)
+  }, [remember])
+  const showFinder = useCallback(() => { setFinderOpen(true) }, [])
+  const closeFinder = useCallback(() => { setFinderOpen(false) }, [])
+  const openStorage = useCallback(() => { setDialog({ kind: 'storage' }) }, [])
+  const closeDialog = useCallback(() => { setDialog(null) }, [])
+  const requestRefresh = useCallback(() => { void refresh(true) }, [refresh])
+  const changeQuery = useCallback((event: ChangeEvent<HTMLInputElement>) => { setQuery(event.currentTarget.value) }, [])
   const loaded = listing !== null
   const truncated = listing?.truncated === true
 
@@ -505,12 +559,12 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
         {loaded && <span className={css.count}>{t('count', { count: String(visibleFiles.length) })}</span>}
         <div className={css.headerActions}>
           {(truncated || discoveredReset) && <Button size="sm" variant="ghost" icon={<IconSearchOutlineRegular />} disabled={pending}
-            aria-haspopup="dialog" aria-expanded={finderOpen} onClick={() => { setFinderOpen(true) }}>{t('finder.title')}</Button>}
+            aria-haspopup="dialog" aria-expanded={finderOpen} onClick={showFinder}>{t('finder.title')}</Button>}
           <Button size="sm" variant="ghost" icon={<IconFolderOpenRegular />} disabled={pending || uncertain || storage === null}
             aria-haspopup="dialog" aria-expanded={dialog?.kind === 'storage'}
-            onClick={() => { setDialog({ kind: 'storage' }) }}>{t('storage.title')}</Button>
+            onClick={openStorage}>{t('storage.title')}</Button>
           <Button size="sm" variant="ghost" icon={<IconRefreshOutlineRegular />}
-            onClick={() => { void refresh(true) }} disabled={loading || pending}>{t('refresh')}</Button>
+            onClick={requestRefresh} disabled={loading || pending}>{t('refresh')}</Button>
         </div>
       </header>
       {[...new Set(Object.values(errors))].map(code => <p key={code} className={css.banner} data-tone="error" role="alert">{t(`error.${code}`)}</p>)}
@@ -524,16 +578,14 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
       {discoveredReset && <p className={css.banner} role="status">{t('finder.refreshNotice')}</p>}
       <Input className={css.search ?? ''} icon={<IconSearchOutlineRegular />} type="search"
         aria-label={t('search')} placeholder={t('search')}
-        value={query} onChange={(event) => { setQuery(event.currentTarget.value) }} />
+        value={query} onChange={changeQuery} />
       <nav className={css.filters} aria-label={t('filter')}>
         {FILTERS.map((kind) => {
           const count = counts.get(kind) ?? 0
           if (kind !== 'all' && kind !== filter && count === 0
             && (!['final-video', 'storyboard'].includes(kind) || (counts.get('video') ?? 0) === 0)
             && (!['final-image', 'storyboard-image'].includes(kind) || (counts.get('image') ?? 0) === 0)) return null
-          return <Pill key={kind} active={kind === filter} onClick={() => { setFilter(kind) }}>
-            {t(`kind.${kind}`)}<span className={css.filterCount}>{count}</span>
-          </Pill>
+          return <FilterPill key={kind} kind={kind} active={kind === filter} count={count} setFilter={setFilter} t={t} />
         })}
       </nav>
       {(filter === 'final-video' || filter === 'storyboard') && <p className={css.hint}>{t('videoRole.hint')}</p>}
@@ -573,11 +625,11 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
               <div className={css.fileActions}>
                 <ArtifactChatLink key={entryKey(selected)} entry={selected}
                   readOrigin={props.readOrigin} returnToChat={props.returnToChat} t={t} />
-                {canReveal && <Button size="sm" disabled={pending || opening} onClick={() => { void reveal(selected) }}>{t('workspace.reveal')}</Button>}
+                {canReveal && <Button size="sm" disabled={pending || opening} onClick={revealSelected}>{t('workspace.reveal')}</Button>}
                 <Button size="sm" icon={<IconEditOutlineRegular />} disabled={pending || uncertain}
-                  onClick={() => { setDialog({ kind: 'rename', entry: selected }) }}>{t('rename.action')}</Button>
+                  onClick={renameSelected}>{t('rename.action')}</Button>
                 <Button size="sm" icon={<IconTrashOutlineRegular />} disabled={pending || uncertain}
-                  onClick={() => { setDialog({ kind: 'trash', entry: selected }) }}>{t('trash.action')}</Button>
+                  onClick={trashSelected}>{t('trash.action')}</Button>
               </div>
             </header>
             <div className={css.previewBody}><ArtifactPreview
@@ -590,19 +642,14 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
         <summary>{t('trash.section', { count: String(trash.length) })}</summary>
         {trash.length === 0 && !loading && <p className={css.hint}>{t('trash.empty')}</p>}
         {restoreError !== null && <p className={css.formError} role="alert">{t(`error.${restoreError}`)}</p>}
-        {trash.length > 0 && <ul className={css.trashRows}>{trash.map(item => <li key={item.id} className={css.trashRow}>
-          <div className={css.storageInfo}><span className={css.rowName}>{item.name}</span>
-            <code className={css.trashPath}>{item.originalPath}</code></div>
-          <Button variant="outline" size="sm" disabled={pending || uncertain} onClick={() => { void restore(item) }}>{t('trash.restore')}</Button>
-        </li>)}</ul>}
+        {trash.length > 0 && <ul className={css.trashRows}>{trash.map(item =>
+          <TrashRow key={item.id} item={item} disabled={pending || uncertain} restore={restore} t={t} />)}</ul>}
       </details>
       {finderOpen && <ArtifactFinder roots={roots} workspaces={props.workspaces} readWorkspace={props.readWorkspace}
-        readRootDirectory={props.readRootDirectory} t={t} close={() => { setFinderOpen(false) }} select={(entry, root) => {
-          remember(entry, root); setSelection(entryKey(entry)); setQuery(''); setFilter('all'); setFinderOpen(false)
-        }} />}
+        readRootDirectory={props.readRootDirectory} t={t} close={closeFinder} select={selectFound} />}
       {dialog !== null && <ArtifactDialog key={dialog.kind === 'storage' ? 'storage' : `${dialog.kind}:${dialog.entry.path}`}
         request={dialog} storage={storage} pending={pending} uncertain={uncertain} pickDirectory={props.pickDirectory}
-        submit={submitDialog} refresh={() => { void refresh(true) }} close={() => { setDialog(null) }} t={t} />}
+        submit={submitDialog} refresh={requestRefresh} close={closeDialog} t={t} />}
     </div>
   )
 }

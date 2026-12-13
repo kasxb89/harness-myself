@@ -40,6 +40,7 @@ it('keeps raw diagnostics out of error tooltips in both locales', () => {
     expect(desktopUpdateErrorSummary({ phase: 'error', failedOperation: 'install', preparationFailure: 'stop-failed',
       message: 'translated or changed copy', technicalDetails: 'private diagnostic' }, messages)).toBe(messages.updateStopFailed)
     for (const [preparationFailure, expected] of [
+      ['fullscreen-timeout', messages.updateFullscreenTimeout],
       ['tasks-changed', messages.updateTasksChanged], ['tasks-unavailable', messages.updateTasksUnavailable],
     ] as const) {
       expect(desktopUpdateErrorSummary({ phase: 'error', failedOperation: 'install', preparationFailure,
@@ -60,4 +61,19 @@ it('localizes backend discovery failures without treating them as an up-to-date 
     return { presentation: presentDesktopUpdate(state), en: desktopUpdateErrorSummary(state, en), zh: desktopUpdateErrorSummary(state, zh) }
   })
   await expect(JSON.stringify(output, null, 2) + '\n').toMatchFileSnapshot('./expected/update-source-failures.json')
+})
+
+it('offers actionable filesystem recovery without exposing paths in the indicator', () => {
+  for (const messages of [en, zh]) {
+    for (const [downloadFailure, expected] of [
+      ['space', messages.updateDownloadSpaceFailed],
+      ['permission', messages.updateDownloadPermissionFailed],
+      ['busy', messages.updateDownloadBusyFailed],
+    ] as const) {
+      const state: DesktopUpdateState = { phase: 'error', failedOperation: 'download', downloadFailure,
+        technicalDetails: '/private/cache/new.zip', message: 'write failed' }
+      expect(desktopUpdateErrorSummary(state, messages)).toBe(expected)
+      expect(presentDesktopUpdate(state)).toEqual({ phase: 'error', failure: `download-${downloadFailure}` })
+    }
+  }
 })

@@ -150,9 +150,9 @@ def test_stage_runtime_copies_platform_payload(
     office_asset.parent.mkdir(parents=True)
     office_asset.write_bytes(b"office data")
     resources = executable.with_name(executable.name.removeprefix("deepseek-harness-sdk-runtime-").removesuffix(".exe"))
-    resource = resources / "office-skills/scripts/check_office.py"
+    resource = resources / "downloads.json"
     resource.parent.mkdir(parents=True)
-    resource.write_text("checker")
+    resource.write_text("{}\n")
     destination = tmp_path / "staging"
 
     build_python_release.stage_runtime(destination, "1.2.3", executable, executable.name)
@@ -164,7 +164,7 @@ def test_stage_runtime_copies_platform_payload(
         if path.is_file()
     } == expected
     assert not (runtime_dir / office.name).exists()
-    assert (runtime_dir / resources.name / resource.relative_to(resources)).read_text() == "checker"
+    assert (runtime_dir / resources.name / resource.relative_to(resources)).read_text() == "{}\n"
     pyproject = (destination / "pyproject.toml").read_text()
     assert 'license = "MIT"' in pyproject
     assert 'license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]' in pyproject
@@ -191,9 +191,22 @@ def test_stage_runtime_rejects_a_noncanonical_executable_name(tmp_path: Path) ->
         )
 
 
-def test_wheel_verification_rejects_oversized_artifacts(tmp_path: Path) -> None:
-    wheel = tmp_path / "oversized.whl"
+@pytest.mark.parametrize(
+    ("package", "distribution", "platform", "limit"),
+    [
+        ("sdk", "deepseek-harness-sdk", None, 104_857_600),
+        ("runtime", "deepseek-harness-runtime-bin", ("win_amd64", "runtime.exe"), 209_715_200),
+    ],
+)
+def test_wheel_verification_enforces_pypi_file_size_limit(
+    tmp_path: Path, package: str, distribution: str, platform: tuple[str, str] | None, limit: int
+) -> None:
+    wheel = tmp_path / "wheel.whl"
     with wheel.open("wb") as output:
-        output.truncate(100_000_001)
-    with pytest.raises(RuntimeError, match="PyPI single-file limit"):
-        build_python_release.verify_wheel(wheel, "runtime", "1.2.3", ("win_amd64", "runtime.exe"))
+        output.truncate(limit)
+    build_python_release.verify_wheel_size(wheel, distribution)
+
+    with wheel.open("r+b") as output:
+        output.truncate(limit + 1)
+    with pytest.raises(RuntimeError, match=f"PyPI single-file limit of {limit} bytes"):
+        build_python_release.verify_wheel(wheel, package, "1.2.3", platform)

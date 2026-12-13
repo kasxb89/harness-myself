@@ -1,11 +1,11 @@
 - dialog "设置":
+  - text: 设置
   - navigation:
-    - text: 设置
     - button "通用设置"
     - button "模型"
-    - button "内置插件"
     - button "Agent 预设"
     - button "IM机器人"
+    - button "远程连接"
     - button "插件市场"
     - button "皮肤市场"
   - button "打开配置文件"
@@ -19,8 +19,8 @@
     - alert:
       - paragraph: 云枢 的模型列表暂时无法读取，请重试
     - searchbox "搜索模型名称或 ID"
-    - region "DeepSeek":
-      - heading "DeepSeek" [level=4]
+    - region "DeepSeek API":
+      - heading "DeepSeek API" [level=4]
       - list:
         - listitem:
           - text: Configured Flash
@@ -30,47 +30,45 @@
           - code: deepseek-v4-pro
   - list:
     - listitem:
-      - text: DeepSeek
+      - text: DeepSeek API deepseek-official
       - img "API 密钥已配置"
-      - button "编辑 DeepSeek (deepseek-official)": 编辑
-      - text: DeepSeek deepseek-official API 密钥
-      - textbox "API 密钥":
-        - /placeholder: 已配置——输入新值可替换
-      - group:
-        - text: 自定义设置 API 地址
-        - textbox "API 地址":
-          - /placeholder: https://api.deepseek.com/anthropic
-        - text: 请填写兼容 Anthropic Messages 协议的 API 地址。
-        - region "模型目录":
-          - text: 模型目录 已自定义模型目录
-          - button "恢复默认模型"
-          - textbox "模型 ID 1":
-            - /placeholder: 模型 ID
-            - text: private-preview
-          - textbox "显示名称 1":
-            - /placeholder: 显示名称
-            - text: Private Preview
-          - button "模型选项 1" [expanded]
-          - button "删除模型 1"
-          - text: 上下文窗口
-          - textbox "上下文窗口 1":
-            - /placeholder: 1M
-            - text: "131072"
-          - text: 最大输出 token 数
-          - textbox "最大输出 token 数 1":
-            - /placeholder: 256K
-            - text: 64K
-          - group "输入类型 1":
-            - text: 输入类型
-            - checkbox "文本" [checked]
-            - text: 文本
-            - checkbox "图片" [checked]
-            - text: 图片
-          - button "添加模型"
+      - text: API 密钥
+      - button "认证说明": "?"
+      - text: dsh_onboa•••••••••••••••••••••••••••••••test
+      - button "更换 API 密钥"
+      - button "清除 API 密钥"
+      - region "模型":
+        - button "模型" [expanded]
+        - text: 已自定义
+        - button "恢复默认"
+        - textbox "模型 ID 1":
+          - /placeholder: 模型 ID
+          - text: private-preview
+        - textbox "显示名称 1":
+          - /placeholder: 显示名称
+          - text: Private Preview
+        - button "模型选项 1" [expanded]
+        - button "删除模型 1"
+        - text: 上下文窗口
+        - textbox "上下文窗口 1":
+          - /placeholder: 1M
+          - text: "131072"
+        - text: 最大输出 token 数
+        - textbox "最大输出 token 数 1":
+          - /placeholder: 256K
+          - text: 64K
+        - group "输入类型 1":
+          - text: 输入类型
+          - checkbox "文本" [checked]
+          - text: 文本
+          - checkbox "图片" [checked]
+          - text: 图片
+        - button "添加模型"
+      - region "高级设置":
+        - button "高级设置"
       - button "取消"
       - button "保存"
     - listitem:
-      - text: 云枢 自定义
-      - img "API 密钥缺失"
+      - text: 云枢 自定义 未配置 API 密钥
       - button "编辑 云枢 (yunshu-local)": 编辑
   - button "添加模型提供商"

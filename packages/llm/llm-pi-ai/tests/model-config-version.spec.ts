@@ -1,10 +1,13 @@
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { brandString, type Branded } from '@deepseek-ai/dsh-brand'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { createUserMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -227,13 +230,15 @@ describe('Host-owned version authority and transport confinement', () => {
       resolveRelayKey: async () => 'sk-local-fixture',
       authorizeModelConfig: async request => request.baseURL === baseURL && request.modelConfigVersion === first })
     await ctx.plugin(LlmRuntime)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(LlmRetry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     const configured = await liveConfig(ctx, PiAi, { providers: { [provider]: legacy } })
     expect(ctx.llm.providerRetryPolicy(provider)).toMatchObject({ mode: 'always' })
     // Only model rows change, just as a previously legacy backend publishes its first versioned catalog.

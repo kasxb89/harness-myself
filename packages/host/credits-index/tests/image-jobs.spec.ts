@@ -1,11 +1,17 @@
 /** Image work consumes the real registry and job_output without creating another provider submission. */
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import Tools, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import Tools from '@deepseek-ai/dsh-tools'
+import { defineContentToolFixture, executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import type { JobEvent } from '@deepseek-ai/dsh-jobs'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
@@ -28,15 +34,18 @@ function deferred<T>() {
 
 async function harness(run: (signal: AbortSignal, phase: (stage: string) => void) => Promise<ImageJobResult>, waitMs = 3000) {
   const ctx = new Context()
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(LocalJobRegistry)
   await ctx.plugin(ToolJobs)
   const scope = ctx.plugin(() => {})
   const inject = vi.fn()
-  const owner: Agent = { id: SessionId('image-owner'), ctx: scope.ctx, status: 'running', inject, options: {},
-    followup: vi.fn(), session: Session.create(SessionId('image-owner')),
+  const owner: Agent = { id: SessionId('image-owner'), ctx: scope.ctx, status: 'running', inject, options: {}, model: unsupportedModel(),
+    followup: vi.fn(), session: mediaSession(SessionId('image-owner')),
     inbox: { nextTurn: [], nextStep: [], clear: vi.fn(), append: vi.fn(), prepend: vi.fn(),
       replace: () => false, remove: () => false, splice: () => [] },
     send: vi.fn(), steer: vi.fn(), cancel: vi.fn(), whenIdle: async () => {},
@@ -53,7 +62,7 @@ async function harness(run: (signal: AbortSignal, phase: (stage: string) => void
     } }))
   let calls = 0
   async function call(name = 'test_image', args: unknown = {}, signal = new AbortController().signal) {
-    const result = await ctx.tools.execute({ signal, callId: ToolCallId(`image-test-${String(++calls)}`), name, arguments: args, agent: owner })
+    const result = await executeToolFixture(ctx, { signal, callId: ToolCallId(`image-test-${String(++calls)}`), name, arguments: args, agent: owner })
     return result.content.filter(block => block.type === 'text').map(block => block.text).join('')
   }
   return { ctx, owner, inject, images, settled, call }
@@ -83,12 +92,14 @@ describe('image background registry composition', () => {
     expect(returned).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
     const response: unknown = JSON.parse(await pending)
-    expect(response).toMatchObject({ status: 'background', job_id: 'image-generation-1', ...coordinates })
+    const jobId = fixture.ctx.jobs.list(fixture.owner.id)[0]?.id
+    expect(jobId).toMatch(/^image-generation-[0-9a-f]{16}$/u)
+    expect(response).toMatchObject({ status: 'background', job_id: jobId, ...coordinates })
     expect(fixture.ctx.jobs.list(fixture.owner.id)[0]).toMatchObject({ status: 'running', progress: '生成中' })
     completion.resolve({ status: 'succeeded', paths: ['/artifacts/original.png'] })
     await vi.advanceTimersByTimeAsync(0)
-    expect(await fixture.call('job_output', { job_id: 'image-generation-1' })).toContain('/artifacts/original.png')
-    expect(await fixture.call('job_output', { job_id: 'image-generation-1' })).not.toContain('/artifacts/original.png')
+    expect(await fixture.call('job_output', { job_id: jobId })).toContain('/artifacts/original.png')
+    expect(await fixture.call('job_output', { job_id: jobId })).not.toContain('/artifacts/original.png')
     expect(fixture.inject).toHaveBeenCalledOnce()
     expect(run).toHaveBeenCalledOnce()
   })
@@ -144,8 +155,10 @@ describe('image background registry composition', () => {
     }, 1)
     const response = fixture.call()
     await dispatched.promise
-    expect(JSON.parse(await response)).toMatchObject({ status: 'background' })
-    expect(await fixture.call('job_kill', { job_id: 'image-generation-1' })).toContain('requested cancellation')
+    const jobId = fixture.ctx.jobs.list(fixture.owner.id)[0]?.id
+    expect(jobId).toMatch(/^image-generation-[0-9a-f]{16}$/u)
+    expect(JSON.parse(await response)).toMatchObject({ status: 'background', job_id: jobId })
+    expect(await fixture.call('job_kill', { job_id: jobId })).toContain('requested cancellation')
     let disposed = false
     const teardown = fixture.images.dispose().then(() => { disposed = true })
     await abortObserved.promise
@@ -153,7 +166,7 @@ describe('image background registry composition', () => {
     cleanup.resolve(undefined)
     await teardown
     expect(submit).toHaveBeenCalledOnce()
-    const output = await fixture.call('job_output', { job_id: 'image-generation-1' })
+    const output = await fixture.call('job_output', { job_id: jobId })
     expect(output).toContain('unknown')
     expect(output).toContain('IMAGE_SUBMISSION_UNKNOWN')
     expect(output).toContain('original-operation')
@@ -181,6 +194,8 @@ describe('image background registry composition', () => {
     let returned = false
     const pending = fixture.call('test_image', {}, caller.signal).then((value) => { returned = true; return value })
     await dispatched.promise
+    const jobId = fixture.ctx.jobs.list(fixture.owner.id)[0]?.id
+    expect(jobId).toMatch(/^image-generation-[0-9a-f]{16}$/u)
     caller.abort()
     await abortObserved.promise
     expect(returned).toBe(false)
@@ -190,7 +205,7 @@ describe('image background registry composition', () => {
     expect(returned).toBe(true)
     expect(submit).toHaveBeenCalledOnce()
     expect(fixture.settled).toHaveLength(1)
-    const output = await fixture.call('job_output', { job_id: 'image-generation-1' })
+    const output = await fixture.call('job_output', { job_id: jobId })
     expect(output).toContain('unknown')
     expect(output).toContain('IMAGE_SUBMISSION_UNKNOWN')
     expect(output).toContain('original-operation')
@@ -204,11 +219,13 @@ describe('image background registry composition', () => {
     const caller = new AbortController()
     const pending = fixture.call('test_image', {}, caller.signal)
     await dispatched.promise
+    const jobId = fixture.ctx.jobs.list(fixture.owner.id)[0]?.id
+    expect(jobId).toMatch(/^image-generation-[0-9a-f]{16}$/u)
     caller.abort()
     completion.resolve({ status: 'succeeded', paths: ['/artifacts/confirmed.png'] })
     await pending
     expect(fixture.settled).toMatchObject([{ type: 'settled', job: { status: 'completed' } }])
-    expect(await fixture.call('job_output', { job_id: 'image-generation-1' })).toContain('/artifacts/confirmed.png')
+    expect(await fixture.call('job_output', { job_id: jobId })).toContain('/artifacts/confirmed.png')
     expect(run).toHaveBeenCalledOnce()
   })
 })

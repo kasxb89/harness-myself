@@ -21,9 +21,17 @@ export const en = {
   retry: 'Retry',
 } satisfies Record<MediaPreviewKey, string>
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Native media playback labels and local, actionable failures. */
     sidebarMedia: MediaPreviewKey
   }
 }
+
+/** Yunshu currently ships Chinese and English copy for this feature. */
+export const ja = en
+export const es = en
+export const fr = en
+export const de = en
+export const ru = en
+export const pt = en

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ArtifactPreview } from '../src/client/ArtifactPreview.tsx'
 import type { ArtifactEntry, ArtifactsInjected } from '../src/client/ArtifactsPage.tsx'
 import { zh } from '../src/client/locales.ts'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 type PdfRenderer = PropsRenderSlots<'artifacts.preview.pdf'>['renderSlot']
 /** The generic dispatcher narrows its concrete PDF owner before rendering the test view. */

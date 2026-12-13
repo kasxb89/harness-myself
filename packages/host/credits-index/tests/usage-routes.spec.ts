@@ -1,3 +1,7 @@
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { mountOwner, ownerFetch } from './fixtures/owner.ts'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -76,6 +80,9 @@ describe('usage HTTP routes through the real Loader', () => {
     ].join('\n'))
     context = new Context()
     context.baseUrl = pathToFileURL(root).href + '/'
+    await context.plugin(PersistedSessionDataService)
+    await context.plugin(SessionProjectionRegistry)
+    await context.plugin(NativeToolRegistry)
     await context.plugin(Loader)
     context.loader.builtins.include = Include
     const modules = new Map<string, unknown>([
@@ -91,10 +98,11 @@ describe('usage HTTP routes through the real Loader', () => {
     } as NonNullable<typeof context.loader.internal>
     await context.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
     await context.loader.await()
+    await mountOwner(context, root)
     expect([...context.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
     const base = `http://127.0.0.1:${String(context.webServer.port)}`
     const route = `${base}/credits/api/usage?start=${String(start)}&end=${String(end)}`
-    const result = await fetch(route)
+    const result = await ownerFetch(context!, route)
     expect(result.headers.get('cache-control')).toBe('no-store')
     expect(await result.json()).toMatchObject({
       ok: true,
@@ -102,11 +110,11 @@ describe('usage HTTP routes through the real Loader', () => {
       payload: { start, end, delayMinutes: 0, rows: [{ timestamp: start, model: 'chat-model', billingRecords: 1, consumedPoints: 0.146, totalTokens: 125 }] },
     })
     expect(upstreamCalls).toEqual(['/harness/api/user/self', '/harness/api/status', '/harness/api/log/self'])
-    expect(await (await fetch(`${route}&userId=8`)).json()).toMatchObject({ ok: false, code: 'INVALID_REQUEST' })
-    expect((await fetch(route, { headers: { origin: 'https://untrusted.example' } })).status).toBe(403)
+    expect(await (await ownerFetch(context!, `${route}&userId=8`)).json()).toMatchObject({ ok: false, code: 'INVALID_REQUEST' })
+    expect((await ownerFetch(context!, route, { headers: { origin: 'https://untrusted.example' } })).status).toBe(403)
     const fiber = [...context.loader.entries()].find(entry => entry.options.name === '@deepseek-ai/dsh-credits-index')?.fiber
     expect(fiber).toBeDefined()
     await fiber?.dispose()
-    expect((await fetch(route)).status).toBe(404)
+    expect((await ownerFetch(context!, route)).status).toBe(404)
   })
 })

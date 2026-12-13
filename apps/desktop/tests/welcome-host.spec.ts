@@ -10,7 +10,7 @@ function transport(preference?: string) {
     { ns: 'locale', value: preference === undefined ? {} : { preference } },
   ]
   const productSession = { ok: true, signedIn: false }
-  const send = vi.fn<Parameters<typeof connectDesktopWelcome>[1]>(async (input, init) => {
+  const send = vi.fn<NonNullable<Parameters<typeof connectDesktopWelcome>[2]>>(async (input, init) => {
     if (new URL(input).pathname === '/credits/api/session') return Response.json(productSession)
     if (init?.method !== 'POST') return new Response('index')
     const { rpcId, method, payload } = JSON.parse(init.body as string) as {
@@ -31,31 +31,49 @@ function transport(preference?: string) {
   return { send, keys, namespaces, productSession }
 }
 
-const url = 'http://127.0.0.1:19387/?token=fixture'
+const url = 'http://127.0.0.1:19387/'
+const cookie = 'dsh-auth-fixture=signed'
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('desktop welcome Web operations', () => {
+  it.each(['light', 'dark', 'system'] as const)('reads the live %s theme in the existing settings request', async (preference) => {
+    const host = transport()
+    host.namespaces.push({ ns: 'ui-theme', value: { preference } })
+    const backend = connectDesktopWelcome(url, cookie, host.send)
+    expect(await backend.read()).toMatchObject({ themePreference: preference })
+    expect(host.send.mock.calls.filter(([input]) => input.endsWith('/api/settings/describe'))).toHaveLength(1)
+    host.namespaces.find(item => item.ns === 'ui-theme')!.value.preference = 'system'
+    expect(await backend.read()).toMatchObject({ themePreference: 'system' })
+  })
+
+  it('falls back for an invalid optional theme without blocking startup metadata', async () => {
+    const host = transport()
+    host.namespaces.push({ ns: 'ui-theme', value: { preference: 'invalid' } })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await connectDesktopWelcome(url, cookie, host.send).read()).toMatchObject({ themePreference: 'system' })
+      expect(warn).toHaveBeenCalledOnce()
+    } finally { warn.mockRestore() }
+  })
+
   it('authenticates through Web and stores only through the configured credential reference', async () => {
     const host = transport()
-    const backend = await connectDesktopWelcome(url, host.send)
-    expect(host.send).toHaveBeenCalledOnce()
-    expect(host.send.mock.calls[0]![0]).toBe(url)
-    expect(host.send.mock.calls[0]![1]).toMatchObject({ credentials: 'include' })
-    expect(host.send.mock.calls[0]![1]?.signal).toBeInstanceOf(AbortSignal)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
+    expect(host.send).not.toHaveBeenCalled()
     expect(await backend.analyticsEnabled()).toBe(true)
     expect(await backend.save('sk-example')).toEqual({ ok: true })
     expect(host.keys.get('CUSTOM_DEEPSEEK_KEY')).toBe('sk-example')
-    expect(await backend.read()).toEqual({ loggedIn: false, hasApiKey: false, writable: false, localePreference: null })
-    for (const [input, init] of host.send.mock.calls.slice(1)) {
+    expect(await backend.read()).toEqual({ loggedIn: false, hasApiKey: false, writable: false, localePreference: null, themePreference: 'system' })
+    for (const [input, init] of host.send.mock.calls) {
       expect(input).toMatch(/^http:\/\/127\.0\.0\.1:19387\/(api|credits\/api)\//u)
-      expect(init).toMatchObject({ credentials: 'include', redirect: 'error' })
+      expect(init).toMatchObject({ headers: { cookie }, redirect: 'error' })
     }
   })
 
   it('reads the explicit language preference and product login independently of provider keys', async () => {
     const host = transport('zh')
     host.keys.set('EXAMPLE_API_KEY', 'sk-other')
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     expect(await backend.read()).toMatchObject({ localePreference: 'zh', hasApiKey: false, loggedIn: false })
     host.productSession.signedIn = true
     expect(await backend.read()).toMatchObject({ loggedIn: true })
@@ -66,7 +84,7 @@ describe('desktop welcome Web operations', () => {
 
   it('reads language without querying account or model providers', async () => {
     const host = transport('zh')
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     host.send.mockClear()
     expect(await backend.readLocalePreference()).toBe('zh')
     expect(host.send).toHaveBeenCalledOnce()
@@ -76,7 +94,7 @@ describe('desktop welcome Web operations', () => {
   it('uses product login in profiles without an official provider', async () => {
     const host = transport()
     host.namespaces.splice(0, 1)
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     expect(await backend.read()).toMatchObject({ hasApiKey: false, writable: false })
     host.keys.set('EXAMPLE_API_KEY', 'custom-key')
     host.productSession.signedIn = true
@@ -87,7 +105,7 @@ describe('desktop welcome Web operations', () => {
 
   it.each(['', 'bad key', 'key\n'])('rejects malformed keys without contacting a provider: %s', async (value) => {
     const host = transport()
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     host.send.mockClear()
     expect(await backend.save(value)).toEqual({ ok: false })
     expect(host.send).not.toHaveBeenCalled()
@@ -95,7 +113,7 @@ describe('desktop welcome Web operations', () => {
 
   it('keeps provider diagnostics out of failures and rejects unmatched RPC envelopes', async () => {
     const host = transport()
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     host.send.mockRejectedValueOnce(new Error('private credential sk-must-not-leak'))
     expect(await backend.save('sk-example')).toEqual({ ok: false })
     host.send.mockResolvedValueOnce(Response.json({ type: 'server-response', rpcId: 'other', result: { ok: true } }))
@@ -105,19 +123,19 @@ describe('desktop welcome Web operations', () => {
 
   it('submits native analytics through authenticated RPC with a bounded request', async () => {
     const host = transport()
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     const event = { eventName: 'desktop_app_launch' as const, timestamp: 100, attributes: {} }
     await backend.report(event)
     const [input, init] = host.send.mock.calls.at(-1)!
     expect(input).toBe('http://127.0.0.1:19387/api/productAnalytics/report')
-    expect(init?.credentials).toBe('include')
+    expect(init?.headers).toMatchObject({ cookie })
     expect(init?.signal).toBeInstanceOf(AbortSignal)
     expect(JSON.parse(init!.body as string)).toMatchObject({ payload: { args: { event } } })
   })
 
   it.each([new Response(null, { status: 401 }), Response.json({ ok: true, signedIn: 'yes' }), Response.json({ ok: false, signedIn: true })])('rejects unavailable or invalid product login facts', async (response) => {
     const host = transport()
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     host.send.mockImplementationOnce(async (_input, init) => {
       const { rpcId } = JSON.parse(init!.body as string) as { rpcId: string }
       return Response.json({ type: 'server-response', rpcId, result: { ok: true, value: { namespaces: host.namespaces } } })
@@ -128,17 +146,17 @@ describe('desktop welcome Web operations', () => {
   it.each(['network', 'timeout', 'rate_limited', 'upstream_unavailable', 'upstream_rejected', 'protocol',
     'identity_mismatch', 'renewal_unavailable', 'storage'] as const)('keeps an unverified saved session recoverable without signing out: %s', async (reason) => {
     const host = transport('zh')
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     const send = host.send.getMockImplementation()!
     let unavailable = true
     host.send.mockImplementation((input, init) => new URL(input).pathname === '/credits/api/session' && unavailable
       ? Promise.resolve(Response.json({ ok: false, code: 'ACCOUNT_UNAVAILABLE', signedIn: true, liveness: 'unknown',
         failure: { reason, stage: 'account-read', status: 503 }, message: 'private upstream response' })) : send(input, init))
-    expect(await backend.read()).toEqual({ loggedIn: false, hasApiKey: false, writable: false, localePreference: 'zh', sessionIssue: reason })
+    expect(await backend.read()).toEqual({ loggedIn: false, hasApiKey: false, writable: false, localePreference: 'zh', themePreference: 'system', sessionIssue: reason })
     expect(await backend.readLocalePreference()).toBe('zh')
     unavailable = false
     host.productSession.signedIn = true
-    expect(await backend.read()).toEqual({ loggedIn: true, hasApiKey: false, writable: false, localePreference: 'zh' })
+    expect(await backend.read()).toEqual({ loggedIn: true, hasApiKey: false, writable: false, localePreference: 'zh', themePreference: 'system' })
     expect(host.send.mock.calls.some(([, init]) => /signOut|credentials\/(?:set|delete)/u.test(typeof init?.body === 'string' ? init.body : ''))).toBe(false)
   })
 
@@ -156,7 +174,7 @@ describe('desktop welcome Web operations', () => {
     host.send.mockImplementation((input, init) => new URL(input).pathname === '/credits/api/session' && unavailable
       ? Promise.resolve(Response.json({ ok: false, code, signedIn: true, liveness: 'unknown',
         failure: { reason, stage: 'account-read', ...status === undefined ? {} : { status } } })) : send(input, init))
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     try {
       expect(await backend.read()).toMatchObject({ loggedIn: false, sessionIssue: reason, localePreference: 'zh' })
       unavailable = false
@@ -171,7 +189,7 @@ describe('desktop welcome Web operations', () => {
     const send = host.send.getMockImplementation()!
     let product: unknown = { ok: false, code: 'ACCOUNT_UNAVAILABLE', signedIn: true, liveness: 'unknown' }
     host.send.mockImplementation((input, init) => new URL(input).pathname === '/credits/api/session' ? Promise.resolve(Response.json(product)) : send(input, init))
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     expect(await backend.read()).toMatchObject({ loggedIn: false, sessionIssue: 'account_unavailable' })
     for (product of [{ ok: true, signedIn: true, liveness: 'unknown' },
       { ok: false, code: 'ACCOUNT_UNKNOWN_FAILURE', signedIn: true, liveness: 'unknown' },
@@ -187,7 +205,7 @@ describe('desktop welcome Web operations', () => {
     let fail = true
     host.send.mockImplementation((input, init) => new URL(input).pathname === '/credits/api/session' && fail
       ? Promise.reject(new Error('private transport detail')) : send(input, init))
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     expect(await backend.readLocalePreference()).toBe('en')
     expect(await backend.read()).toMatchObject({ loggedIn: false, sessionIssue: 'network', localePreference: 'en' })
     fail = false
@@ -199,8 +217,8 @@ describe('desktop welcome Web operations', () => {
 
   it('keeps the system locale and recovery actions available after initial local authentication transport failure', async () => {
     const host = transport()
-    host.send.mockRejectedValueOnce(new Error('offline'))
-    const backend = await connectDesktopWelcome(url, host.send)
+    host.send.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     expect(await backend.read()).toMatchObject({ loggedIn: false, localePreference: null, sessionIssue: 'network' })
     expect(await backend.read()).toMatchObject({ loggedIn: false })
   })
@@ -219,7 +237,7 @@ describe('desktop welcome Web operations', () => {
         }, { once: true })
       })
     })
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     const reading = backend.read()
     await started.promise
     backend.dispose()
@@ -228,7 +246,7 @@ describe('desktop welcome Web operations', () => {
 
   it('contains an interrupted settings body while keeping malformed settings fatal', async () => {
     const host = transport()
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     host.send.mockResolvedValueOnce({ ok: true, json: () => Promise.reject(new TypeError('connection reset')) } as Response)
     expect(await backend.read()).toMatchObject({ loggedIn: false, localePreference: null })
     host.send.mockResolvedValueOnce(Response.json({ type: 'server-response', result: { ok: true, value: null } }))
@@ -237,22 +255,22 @@ describe('desktop welcome Web operations', () => {
 
   it('forwards only native activity through the authenticated local Host', async () => {
     const host = transport()
-    const backend = await connectDesktopWelcome(url, host.send)
+    const backend = connectDesktopWelcome(url, cookie, host.send)
     host.send.mockResolvedValueOnce(Response.json({ ok: true }))
     const signal = AbortSignal.timeout(1000)
     const sample = { session_id: '01234567-89ab-4cde-8fab-0123456789ab', event: 'heartbeat' as const,
       foreground: false, platform: 'win32' as const, app_version: '1.2.3' }
     await backend.activity(sample, signal)
     expect(host.send.mock.lastCall).toEqual(['http://127.0.0.1:19387/credits/api/activity', {
-      method: 'POST', credentials: 'include', redirect: 'error', signal,
-      headers: { 'content-type': 'application/json' }, body: JSON.stringify(sample),
+      method: 'POST', redirect: 'error', signal: expect.any(AbortSignal),
+      headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(sample),
     }])
     host.send.mockResolvedValueOnce(new Response(null, { status: 404 }))
     await expect(backend.activity(sample, signal)).rejects.toThrow('Host unavailable')
   })
 
   it('refuses an unauthenticated Web launch', async () => {
-    const send = vi.fn<Parameters<typeof connectDesktopWelcome>[1]>(async () => new Response(null, { status: 401 }))
-    await expect(connectDesktopWelcome(url, send)).rejects.toThrow('Web authentication failed')
+    const send = vi.fn<NonNullable<Parameters<typeof connectDesktopWelcome>[2]>>(async () => new Response(null, { status: 401 }))
+    await expect(connectDesktopWelcome(url, cookie, send).read()).rejects.toThrow('Web request failed')
   })
 })

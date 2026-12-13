@@ -1,6 +1,6 @@
 /** Account-scoped usage queries, period filters and the balance page's analysis. */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Button, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Button, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { get } from './api.ts'
 import { readCreditsSnapshot, refreshCredits } from './session-store.ts'
 import { creditsReadFailure, creditsRetrySeconds, type CreditsReadFailure } from './read-failure.ts'
@@ -75,6 +75,7 @@ export function UsageOverview({ t, creditsPerYuan, accountId, accountOwner }: {
         if (!answer.ok) {
           const next = creditsReadFailure(answer, 'USAGE_UNAVAILABLE')
           retryDeadline.current = next.retryAt ?? 0
+          setRetrySeconds(creditsRetrySeconds(next))
           if (next.kind === 'accountChanged' || next.kind === 'sessionRefresh') needsSessionRefresh.current = true
           setFailure(next)
           return
@@ -113,10 +114,10 @@ export function UsageOverview({ t, creditsPerYuan, accountId, accountOwner }: {
     return () => { clearInterval(timer) }
   }, [failure])
 
-  const formatCount = (value: number): string => countFormat.format(value)
-  const formatPoints = (value: number): string => (value > 0 && value < 0.000001 || value >= 1e15)
-    ? scientificFormat.format(value) : pointFormat.format(value)
-  const formatDay = (day: string): string => dayFormat.format(new Date(`${day}T00:00:00+08:00`))
+  const formatCount = useCallback((value: number): string => countFormat.format(value), [countFormat])
+  const formatPoints = useCallback((value: number): string => (value > 0 && value < 0.000001 || value >= 1e15)
+    ? scientificFormat.format(value) : pointFormat.format(value), [scientificFormat, pointFormat])
+  const formatDay = useCallback((day: string): string => dayFormat.format(new Date(`${day}T00:00:00+08:00`)), [dayFormat])
   const equivalent = (points: number): string => {
     const amount = points / creditsPerYuan
     if (amount > 0 && amount < 0.01) return t('usage.yuanSmall')
@@ -130,7 +131,7 @@ export function UsageOverview({ t, creditsPerYuan, accountId, accountOwner }: {
     setLoading(true)
     setRange(next)
   }
-  const refresh = (): void => {
+  const refresh = useCallback((): void => {
     if (pendingRead.current || retryDeadline.current > performance.now()) return
     pendingRead.current = true
     setLoading(true)
@@ -143,6 +144,7 @@ export function UsageOverview({ t, creditsPerYuan, accountId, accountOwner }: {
         if (!verified) {
           const next = latest.readFailure ?? creditsReadFailure(undefined, 'ACCOUNT_UNAVAILABLE')
           retryDeadline.current = next.retryAt ?? 0
+          setRetrySeconds(creditsRetrySeconds(next))
           setFailure(next)
           return
         }
@@ -157,7 +159,7 @@ export function UsageOverview({ t, creditsPerYuan, accountId, accountOwner }: {
       return
     }
     setRevision(value => value + 1)
-  }
+  }, [accountId, accountOwner, accountScope])
   const modelOptions = analysis?.availableModels ?? []
   const visibleModels = selectedModel !== null && !modelOptions.includes(selectedModel)
     ? [selectedModel, ...modelOptions] : modelOptions

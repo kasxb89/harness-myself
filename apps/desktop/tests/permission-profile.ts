@@ -2,13 +2,11 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { dump } from 'js-yaml'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
-import Include, { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import Include, { stringifyEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { composeEntries, loadProfileDirectory, readProfilePatches } from '@deepseek-ai/dsh-app-boot'
-import SessionStore from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import PermissionPresets from '@deepseek-ai/dsh-permission-presets'
@@ -29,7 +27,7 @@ export async function mountPermissionProfile(
   const profileDir = join(directory, 'profiles', options.profile ?? 'desktop')
   createPluginProfile(profileDir)
   if (options.savedDefault !== undefined) {
-    await writeFile(join(profileDir, 'cordis.patch.yml'), dump([
+    await writeFile(join(profileDir, 'cordis.patch.yml'), stringifyEntryYaml([
       { id: 'permission', config: { defaultPreset: options.savedDefault } },
     ]))
   }
@@ -39,7 +37,7 @@ export async function mountPermissionProfile(
     name: options.profile ?? 'desktop', dir: profileDir, patchPath: profile.patchPath,
     installAnchor, cwd: directory, home: directory,
     startedBundles: profile.layers.map(layer => layer.packageName),
-    overlays: [], telemetryDisabledEnv: undefined,
+    overlayPaths: [], telemetryDisabledEnv: undefined,
   }
   ctx.provide('profileContext', profileContext)
   const warnings: string[] = []
@@ -53,9 +51,7 @@ export async function mountPermissionProfile(
     return { ...row, name: `cordis:${id}` }
   })
   const configPath = join(directory, 'cordis.yml')
-  await writeFile(configPath, dump([
-    { name: 'cordis:sessions' }, { name: 'cordis:projections' }, ...entries,
-  ], { schema: entryListSchema }))
+  await writeFile(configPath, stringifyEntryYaml(entries))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
   ctx.provide('shell', {
     get sandboxMode() { return ctx.sandboxPolicy.defaultMode },
@@ -63,9 +59,12 @@ export async function mountPermissionProfile(
     run() { throw new Error('permission-defaults does not execute shell commands') },
     start() { throw new Error('permission-defaults does not execute shell commands') },
   })
+  // Permission presets pin their initial facts during Agent creation.
+  await mountAgentLoopTestDependencies(ctx)
+  await mountAgentLoopTestHarness(ctx)
   await ctx.plugin(Loader)
   Object.assign(ctx.loader.builtins, {
-    include: Include, sessions: SessionStore, projections: SessionProjectionRegistry,
+    include: Include,
     'sandbox-policy': SandboxPolicy, approval: ApprovalService, permission: PermissionPresets,
   })
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })

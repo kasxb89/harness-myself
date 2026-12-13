@@ -30,6 +30,7 @@ export class DesktopUpdateSource {
   readonly store = createSnapshotStore<DesktopUpdateView>({ failed: false, opening: false })
   private live = true
   private received = false
+  private openingOperation: symbol | undefined
   private readonly unsubscribe: (() => void) | undefined
 
   /** @param bridge - Optional isolated Electron API, absent in ordinary browsers. */
@@ -37,7 +38,10 @@ export class DesktopUpdateSource {
     this.unsubscribe = bridge?.subscribe((presentation) => {
       if (!this.live) return
       this.received = true
-      this.store.set({ ...this.store.getSnapshot(), presentation, failed: false })
+      const previous = this.store.getSnapshot()
+      const startedDownload = presentation.phase === 'downloading' && previous.presentation?.phase !== 'downloading'
+      if (startedDownload) this.openingOperation = undefined
+      this.store.set({ ...previous, presentation, failed: false })
     })
     void bridge?.status().then((presentation) => {
       if (this.live && !this.received) this.store.set({ ...this.store.getSnapshot(), presentation })
@@ -71,18 +75,21 @@ export class DesktopUpdateSource {
   /** Coalesce actions while allowing the shell's download progress window to reopen. */
   private run(action: () => Promise<void>): void {
     const state = this.store.getSnapshot()
-    if (state.presentation?.phase === 'downloading' || state.presentation?.phase === 'verifying') {
-      void Promise.resolve().then(() => { if (this.live) return action() }).catch(() => {
-        if (this.live) this.store.set({ ...this.store.getSnapshot(), failed: true })
-      })
-      return
-    }
-    if (state.opening || state.presentation?.phase === 'checking' || state.presentation?.phase === 'installing') return
-    this.store.set({ ...state, opening: true })
+    // A status click can reopen progress while the original confirmation is
+    // pending. Each operation releases only its own lock, in either finish order.
+    const progress = state.presentation?.phase === 'downloading' || state.presentation?.phase === 'verifying'
+    const pending = progress ? 'openingProgress' : 'opening'
+    if (state[pending] || (state.presentation !== undefined && state.presentation.configurationError === undefined
+      && ['checking', 'installing'].includes(state.presentation.phase))) return
+    const operation = Symbol()
+    this.openingOperation = operation
+    this.store.set({ ...state, [pending]: true })
     void Promise.resolve().then(() => { if (this.live) return action() }).catch(() => {
-      if (this.live) this.store.set({ ...this.store.getSnapshot(), failed: true })
+      if (this.live && this.openingOperation === operation) this.store.set({ ...this.store.getSnapshot(), failed: true })
     }).finally(() => {
-      if (this.live) this.store.set({ ...this.store.getSnapshot(), opening: false })
+      if (!this.live) return
+      if (this.openingOperation === operation) this.openingOperation = undefined
+      this.store.set({ ...this.store.getSnapshot(), [pending]: false })
     })
   }
 

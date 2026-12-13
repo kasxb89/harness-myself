@@ -9,8 +9,8 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
-import { prepareReplicaDraft } from '@deepseek-ai/dsh-client-ui-primitives'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
+import { prepareReplicaDraft } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -18,7 +18,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-credits/client'
 import { VideoPage, type VideogenInjected } from './VideoPage.tsx'
 import { createVideoDraftStore } from './draft-store.ts'
-import { en, NS, zh, type VideogenKey } from './locales.ts'
+import { ja, es, fr, de, ru, pt, en, NS, zh, type VideogenKey } from './locales.ts'
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
   interface SessionReferenceSourceMap {
@@ -27,7 +27,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
   }
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Video panel copy. */
     'videogen': VideogenKey
@@ -49,7 +49,7 @@ export const inject = ['slots', 'locale', 'layout', 'creationContent', 'uiSessio
  */
 export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-videogen: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-videogen: dictionaries')
   const handle = createVideoDraftStore(), instance = handle.create()
   const store: typeof handle = { ...handle, create: () => instance }
   const previews = new Set<string>()

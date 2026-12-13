@@ -8,14 +8,30 @@
     "src"
   ],
   "references": [
-    { "path": "../../core/agent" },
-    { "path": "../../boot/app-boot" },
-    { "path": "../../util/atomic-write" },
-    { "path": "../../core/agent-default-model" },
-    { "path": "../../api/session-controller/tsconfig.host.json" },
-    { "path": "../../attachment/attachment" },
-    { "path": "../../skill/skill" },
-    { "path": "../../client/connection/tsconfig.host.json" },
+    {
+      "path": "../../core/agent"
+    },
+    {
+      "path": "../../boot/app-boot"
+    },
+    {
+      "path": "../../util/atomic-write"
+    },
+    {
+      "path": "../../core/agent-default-model"
+    },
+    {
+      "path": "../../api/session-controller/tsconfig.host.json"
+    },
+    {
+      "path": "../../attachment/attachment"
+    },
+    {
+      "path": "../../skill/skill"
+    },
+    {
+      "path": "../../client/connection/tsconfig.host.json"
+    },
     {
       "path": "../../../vendor/cordis"
     },
@@ -69,6 +85,15 @@
     },
     {
       "path": "../../deliverables/artifacts-index"
+    },
+    {
+      "path": "../../api/settings-controller"
+    },
+    {
+      "path": "../../core/tool-registry-ptc"
+    },
+    {
+      "path": "../../subagent/subagent"
     }
   ]
 }

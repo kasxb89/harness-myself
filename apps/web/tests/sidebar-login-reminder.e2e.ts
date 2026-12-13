@@ -100,7 +100,7 @@ it('keeps Publish request visible and guards every signed-out sidebar action bef
   expect(await browserPage.getByRole('button', { name: '检查更新', exact: true }).count()).toBe(0)
   const agents = scaffold.ctx.agents.list().map(agent => agent.id)
   const createAgent = vi.spyOn(scaffold.ctx.agents, 'create')
-  const createSession = vi.spyOn(scaffold.ctx.sessions, 'create')
+  const createSession = vi.spyOn(scaffold.ctx.sessionData, 'create')
   cleanup.spies = () => { createAgent.mockRestore(); createSession.mockRestore() }
   const reminder = browserPage.getByRole('dialog', { name: '请先登录', exact: true })
   const labels = ['聊天', '数字员工', '产物', 'AI 创作', '需求发布', '广场', '技能商店', '插件',

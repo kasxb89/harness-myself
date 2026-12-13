@@ -1,10 +1,10 @@
 /** Current-chat creation details; paid work is staged in the ordinary chat draft. */
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   appPath, Button, IconChevronDownOutlineRegular, IconRefreshOutlineRegular, IconSparkleRegular,
   Menu, Modal, SegmentedControl, StateDot, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   CreativeAssetView, CreativeCharacter, CreativePlanChange, CreativeProjectView, CreativeShotView,
 } from '@deepseek-ai/dsh-credits-index/src/creative-types.ts'
@@ -87,10 +87,15 @@ function CharacterCards({ project, edit, manage, locked, t }: {
   t: Translate
 }): ReactNode {
   const [query, setQuery] = useState('')
+  const cards = useMemo(() => project.characters.map(character => ({
+    character,
+    openPlan: () => { manage({ kind: 'character', value: character, adding: false }) },
+    revise: () => { edit(character) },
+  })), [project.characters, manage, edit])
   if (project.characters.length === 0) return <p className={css.hint}>{t('noCharacters')}</p>
   return <div className={css.cards}><input className={css.fieldInput} type="search" aria-label={t('library.search')}
     placeholder={t('library.search')} value={query} onChange={(event) => { setQuery(event.target.value) }} />
-  {project.characters.filter(item => `${item.name} ${item.appearance}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(character => <article key={character.id} className={css.card}>
+  {cards.filter(({ character: item }) => `${item.name} ${item.appearance}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(({ character, openPlan, revise }) => <article key={character.id} className={css.card}>
     <div className={css.cardContent}>
       <div className={css.cardHeader}><h3>{character.name}</h3></div>
       <p className={css.compactCaption}>{character.appearance || t('notSpecified')}</p>
@@ -101,11 +106,11 @@ function CharacterCards({ project, edit, manage, locked, t }: {
         [t('references'), ReferenceNames({ ids: character.referenceAssetIds, project, kind: 'assets' })],
       ]} /></details>
       <div className={css.actions}><Button variant="outline" size="sm" disabled={locked}
-        onClick={() => { manage({ kind: 'character', value: character, adding: false }) }}>{t('plan.uploadCharacter')}</Button>
+        onClick={openPlan}>{t('plan.uploadCharacter')}</Button>
       <Button variant="outline" size="sm" disabled={locked}
-        onClick={() => { manage({ kind: 'character', value: character, adding: false }) }}>{t('plan.edit')}</Button>
+        onClick={openPlan}>{t('plan.edit')}</Button>
       <Button variant="ghost" size="sm" disabled={locked}
-        onClick={() => { edit(character) }}>{t('character.edit')}</Button></div>
+        onClick={revise}>{t('character.edit')}</Button></div>
     </div>
     <div className={css.referenceStrip}>{project.assets.filter(asset => character.referenceAssetIds.includes(asset.id)).map((asset) => {
       const url = thumbnail(asset.outputs ?? []) ?? asset.referenceUrl
@@ -122,10 +127,15 @@ function AssetCards({ project, edit, manage, locked, visible, t }: {
   t: Translate
 }): ReactNode {
   const [query, setQuery] = useState('')
+  const cards = useMemo(() => project.assets.map(asset => ({
+    asset,
+    openPlan: () => { manage({ kind: 'asset', value: asset, adding: false }) },
+    revise: () => { edit(asset) },
+  })), [project.assets, manage, edit])
   if (project.assets.length === 0) return <p className={css.hint}>{t('noAssets')}</p>
   return <div className={css.cards}><input className={css.fieldInput} type="search" aria-label={t('library.search')}
     placeholder={t('library.search')} value={query} onChange={(event) => { setQuery(event.target.value) }} />
-  {project.assets.filter(item => `${item.name} ${item.description}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map((asset) => {
+  {cards.filter(({ asset: item }) => `${item.name} ${item.description}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(({ asset, openPlan, revise }) => {
     const preview = thumbnail(asset.outputs ?? []) ?? asset.referenceUrl
     return <article key={asset.id} className={css.card}>
       <div className={css.cardContent}><div className={css.cardHeader}><h3>{asset.name}</h3>
@@ -138,11 +148,11 @@ function AssetCards({ project, edit, manage, locked, visible, t }: {
         [t('role'), asset.role], [t('source'), asset.sourcePathOrAssetId],
       ]} /></details>
       <div className={css.actions}><Button variant="outline" size="sm" disabled={locked}
-        onClick={() => { manage({ kind: 'asset', value: asset, adding: false }) }}>{t('plan.upload')}</Button>
+        onClick={openPlan}>{t('plan.upload')}</Button>
       <Button variant="outline" size="sm" disabled={locked}
-        onClick={() => { manage({ kind: 'asset', value: asset, adding: false }) }}>{t('plan.edit')}</Button>
+        onClick={openPlan}>{t('plan.edit')}</Button>
       <Button variant="ghost" size="sm" disabled={locked}
-        onClick={() => { edit(asset) }}>{t('asset.edit')}</Button></div>
+        onClick={revise}>{t('asset.edit')}</Button></div>
       </div>
       {(asset.outputs?.length ?? 0) > 0 && <details className={css.details}><summary>{t('library.versions')}</summary>
         {(asset.outputs ?? []).map(output => <SavedMedia key={output.id} output={output} visible={visible} t={t} />)}</details>}
@@ -161,8 +171,17 @@ function ShotCards({ project, edit, manage, redo, locked, visible, t }: {
   visible: boolean
   t: Translate
 }): ReactNode {
+  const cards = useMemo(() => [...project.shots].sort((a, b) => a.order - b.order).map(shot => ({
+    shot,
+    openPlan: () => {
+      const { status: _status, outputs: _outputs, actualDurationSeconds: _actual, ...value } = shot
+      manage({ kind: 'shot', value, adding: false })
+    },
+    revise: () => { edit(shot) },
+    repeat: () => { redo(shot) },
+  })), [project.shots, edit, manage, redo])
   if (project.shots.length === 0) return <p className={css.hint}>{t('noShots')}</p>
-  return <div className={css.cards}>{[...project.shots].sort((a, b) => a.order - b.order).map(shot => <article key={shot.id}
+  return <div className={css.cards}>{cards.map(({ shot, openPlan, revise, repeat }) => <article key={shot.id}
     className={css.card} data-creative-shot={shot.id}>
     <div className={css.cardContent}>
       <div className={css.cardHeader}><h3>{t('shot', { order: shot.order })} · {shot.title}</h3><Status value={shot.status} t={t} /></div>
@@ -175,12 +194,9 @@ function ShotCards({ project, edit, manage, redo, locked, visible, t }: {
         [t('materials'), ReferenceNames({ ids: shot.assetIds, project, kind: 'assets' })],
       ]} /></details>
       <div className={css.actions}>
-        <Button variant="outline" size="sm" disabled={locked} onClick={() => {
-          const { status: _status, outputs: _outputs, actualDurationSeconds: _actual, ...value } = shot
-          manage({ kind: 'shot', value, adding: false })
-        }}>{t('plan.edit')}</Button>
-        <Button variant="outline" size="sm" disabled={locked} onClick={() => { edit(shot) }}>{t('edit')}</Button>
-        <Button variant="ghost" size="sm" disabled={locked} onClick={() => { redo(shot) }}>{t('redo')}</Button>
+        <Button variant="outline" size="sm" disabled={locked} onClick={openPlan}>{t('plan.edit')}</Button>
+        <Button variant="outline" size="sm" disabled={locked} onClick={revise}>{t('edit')}</Button>
+        <Button variant="ghost" size="sm" disabled={locked} onClick={repeat}>{t('redo')}</Button>
       </div>
     </div>
     {shot.outputs.length === 0 ? <p className={css.notice}>{t('noOutputs')}</p>
@@ -232,11 +248,11 @@ function CreativeWorkspace({ sessionId, snapshot, visible, locked, refresh, save
   }, [project?.id])
   useEffect(() => () => { operation.current?.abort() }, [])
   useEffect(() => { if (!visible) { setEditing(null); setMenu(false) } }, [visible])
-  const manage = (edit: PlanEdit): void => {
+  const manage = useCallback((edit: PlanEdit): void => {
     if (project === undefined || saving) return
     setSaveFailure(null); setPlanEdit({ edit, project })
-  }
-  const commit = async (change: CreativePlanChange, base = planEdit?.project ?? project): Promise<void> => {
+  }, [project, saving])
+  const commit = useCallback(async (change: CreativePlanChange, base = planEdit?.project ?? project): Promise<void> => {
     if (base === undefined || saving || operation.current !== null) return
     const abort = new AbortController()
     operation.current = abort
@@ -247,8 +263,8 @@ function CreativeWorkspace({ sessionId, snapshot, visible, locked, refresh, save
     setSaving(false)
     if (result.ok) { setPlanEdit(null); reportSaved() }
     else setSaveFailure(t(result.code === 'stale' ? 'plan.stale' : 'plan.failed'))
-  }
-  const move = (id: string, direction: -1 | 1): void => {
+  }, [planEdit, project, reportSaved, save, saving, t])
+  const move = useCallback((id: string, direction: -1 | 1): void => {
     if (project === undefined) return
     const ids = [...project.shots].sort((a, b) => a.order - b.order).map(item => item.id)
     const index = ids.indexOf(id)
@@ -257,10 +273,32 @@ function CreativeWorkspace({ sessionId, snapshot, visible, locked, refresh, save
     if (index < 0 || target === undefined) return
     ids[other] = id; ids[index] = target
     void commit({ kind: 'reorder', shotIds: ids }, project)
-  }
-  const redo = (value: CreativeShotView): void => {
+  }, [commit, project])
+  const redo = useCallback((value: CreativeShotView): void => {
     if (project !== undefined) append(t('draft.redo', { projectId: project.id, shotId: value.id, title: value.title }))
-  }
+  }, [append, project, t])
+  const closeMenu = useCallback(() => { setMenu(false) }, [])
+  const chooseProject = useCallback((id: string) => {
+    const chosen = snapshot.projects.find(item => item.id === id)
+    if (chosen !== undefined) selectProject(chosen.id)
+    setMenu(false)
+  }, [snapshot.projects, selectProject])
+  const toggleMenu = useCallback(() => { setMenu(current => !current) }, [])
+  const addEntry = useCallback(() => {
+    if (project === undefined) return
+    const kind = section === 'shots' ? 'shot' : section === 'characters' ? 'character' : 'asset'
+    manage(newPlanEdit(kind, project.shots.length + 1))
+  }, [manage, project, section])
+  const editCharacter = useCallback((value: CreativeCharacter) => { setEditing({ kind: 'character', value }); setChanges('') }, [])
+  const editAsset = useCallback((value: CreativeAssetView) => { setEditing({ kind: 'asset', value }); setChanges('') }, [])
+  const editShot = useCallback((value: CreativeShotView) => { setEditing({ kind: 'shot', value }); setChanges('') }, [])
+  const savePlan = useCallback((change: CreativePlanChange) => { void commit(change) }, [commit])
+  const closePlan = useCallback(() => { setPlanEdit(null); setSaveFailure(null) }, [])
+  const closeEditor = useCallback(() => { setEditing(null) }, [])
+  const applyRevision = useCallback(() => {
+    if (project === undefined || editing === null) return
+    append(revisionDraft(project, editing, changes.trim(), t)); setEditing(null)
+  }, [append, changes, editing, project, t])
   const error = snapshot.failure === 'invalid' ? 'invalid' : 'failed'
   return <div className={css.root} data-creative-session={sessionId}>
     <header className={css.header}><IconSparkleRegular className={css.headerIcon} /><h2 className={css.heading}>{t('title')}</h2>
@@ -276,14 +314,10 @@ function CreativeWorkspace({ sessionId, snapshot, visible, locked, refresh, save
         </div> : <div className={css.body}>
           {snapshot.failure !== null && <p className={css.notice} role="alert">{t(error)}</p>}
           <div className={css.projectPicker}>
-            {snapshot.projects.length > 1 ? <Menu open={menu} portal autoFocus selectedId={project.id} onClose={() => { setMenu(false) }}
+            {snapshot.projects.length > 1 ? <Menu open={menu} portal autoFocus selectedId={project.id} onClose={closeMenu}
               items={snapshot.projects.map(item => ({ id: item.id, label: item.title }))}
-              onSelect={(id) => {
-                const chosen = snapshot.projects.find(item => item.id === id)
-                if (chosen !== undefined) selectProject(chosen.id)
-                setMenu(false)
-              }}
-              anchor={<Button variant="ghost" className={css.projectButton} aria-label={t('projects')} onClick={() => { setMenu(!menu) }}>
+              onSelect={chooseProject}
+              anchor={<Button variant="ghost" className={css.projectButton} aria-label={t('projects')} onClick={toggleMenu}>
                 <span className={css.truncate}>{project.title}</span><IconChevronDownOutlineRegular /></Button>} />
               : <h3 className={css.heading}>{project.title}</h3>}
             <Status value={project.status} t={t} />
@@ -299,37 +333,32 @@ function CreativeWorkspace({ sessionId, snapshot, visible, locked, refresh, save
             {(section === 'characters' || section === 'assets') && <p className={css.libraryHint}>
               {t(section === 'characters' ? 'plan.characterGuide' : 'plan.assetGuide')}</p>}
             {section !== 'outputs' && <div className={css.libraryToolbar}><Button variant="outline" size="sm" disabled={saving}
-              onClick={() => {
-                const kind = section === 'shots' ? 'shot' : section === 'characters' ? 'character' : 'asset'
-                manage(newPlanEdit(kind, project.shots.length + 1))
-              }}>
+              onClick={addEntry}>
               {t(section === 'shots' ? 'plan.add.shot' : section === 'characters' ? 'plan.add.character' : 'plan.add.asset')}</Button></div>}
             {section === 'characters' ? <CharacterCards project={project} locked={locked || saving} visible={visible} t={t} manage={manage}
-              edit={(value) => { setEditing({ kind: 'character', value }); setChanges('') }} />
+              edit={editCharacter} />
               : section === 'assets' ? <AssetCards project={project} locked={locked || saving} visible={visible} t={t} manage={manage}
-                edit={(value) => { setEditing({ kind: 'asset', value }); setChanges('') }} />
+                edit={editAsset} />
                 : section === 'shots' ? <div className={css.cards}>
                   <StoryboardTimeline shots={project.shots} selected={shot?.id ?? null} select={selectShot}
                     move={move} busy={saving} t={t} />
                   <ShotCards project={{ ...project, shots: shot === undefined ? [] : [shot] }} locked={locked || saving}
                     visible={visible} t={t}
-                    manage={manage} edit={(value) => { setEditing({ kind: 'shot', value }); setChanges('') }} redo={redo} />
+                    manage={manage} edit={editShot} redo={redo} />
                 </div> : <CreativeTasks key={project.id} project={project} visible={visible} recover={recover} t={t} />}
           </section>
         </div>}
     {planEdit !== null && project !== undefined && <PlanEditor key={`${planEdit.project.id}:${planEdit.edit.kind}:${planEdit.edit.value.id}`}
       project={planEdit.project} edit={planEdit.edit} upload={upload} saving={saving} failure={saveFailure} t={t}
-      save={(change) => { void commit(change) }} close={() => { setPlanEdit(null); setSaveFailure(null) }} />}
+      save={savePlan} close={closePlan} />}
     {editing !== null && dialog !== null && project !== undefined && <Modal open headless title={dialog.title}
-      onClose={() => { setEditing(null) }}>
+      onClose={closeEditor}>
       <div className={css.editDialog}><h2>{dialog.title}</h2><label htmlFor={inputId}>{dialog.label}</label>
         <textarea id={inputId} data-modal-autofocus className={css.editInput} value={changes} disabled={locked}
           placeholder={dialog.placeholder} onChange={(event) => { setChanges(event.target.value) }} />
         <p className={css.hint}>{t('draft.notice')}</p><div className={css.dialogActions}>
-          <Button variant="ghost" onClick={() => { setEditing(null) }}>{t('cancel')}</Button>
-          <Button disabled={locked || changes.trim() === ''} onClick={() => {
-            append(revisionDraft(project, editing, changes.trim(), t)); setEditing(null)
-          }}>{t('edit.apply')}</Button></div>
+          <Button variant="ghost" onClick={closeEditor}>{t('cancel')}</Button>
+          <Button disabled={locked || changes.trim() === ''} onClick={applyRevision}>{t('edit.apply')}</Button></div>
       </div></Modal>}
   </div>
 }
@@ -350,7 +379,9 @@ export function CreativeBody({ sessionId, useTabInfo, useCreative, useInput, inp
   const locked = useInput(input => input.phase !== 'plain')
   useEffect(() => watch(tab.visible, tab.signal), [watch, tab.visible, tab.signal])
   useEffect(() => tab.actions.bindCommands({ refresh }), [tab.actions, refresh])
-  const append = (text: string): void => { stageDraft(text, locked, inputActions, reportDraft) }
+  const append = useCallback((text: string): void => {
+    stageDraft(text, locked, inputActions, reportDraft)
+  }, [inputActions, locked, reportDraft])
   return <CreativeWorkspace sessionId={sessionId} snapshot={snapshot} visible={tab.visible} locked={locked}
     refresh={refresh} save={save} upload={upload} recover={recover} reportSaved={reportSaved}
     selectProject={selectProject} selectShot={selectShot} append={append} t={t} />

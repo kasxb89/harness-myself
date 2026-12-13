@@ -8,10 +8,11 @@ import type { PluginLocalizedMeta } from '@deepseek-ai/dsh-package-manifest'
 import {
   barePackageName,
   installRuntimeInterception,
+  ProfileResolutionRestartRequiredError,
   registerWorkerResolution,
   type RuntimeInterception,
 } from './resolver.ts'
-import { ProfileRuntimeResolution, type RuntimeResolution } from '../profile.ts'
+import { ProfileRuntimeResolution, type LinkedRoot, type RuntimeResolution } from '../profile.ts'
 import { readPluginMeta } from '../package-meta.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -62,6 +63,7 @@ export class PluginPackages extends Service {
   private readonly interception: RuntimeInterception | undefined
   private disposeWorkerResolution: (() => void) | undefined
   private current: RuntimeResolution | undefined
+  private readonly stoppedLinks = new Map<string, LinkedRoot>()
 
   constructor(ctx: Context, config: PluginPackagesConfig = {}) {
     super(ctx, 'pluginPackages')
@@ -76,17 +78,57 @@ export class PluginPackages extends Service {
     }, 'profile package resolution')
   }
 
+  /** The published runtime resolution, or `undefined` when Node resolves packages alone. */
+  get resolution(): RuntimeResolution | undefined {
+    return this.current
+  }
+
+  /**
+   * Remember a completed managed removal. Simply losing a symlink during refresh is not proof its plugins stopped.
+   * @param link - exact previous target stopped and withdrawn by the package manager.
+   */
+  recordStoppedLink(link: LinkedRoot): void {
+    if (this.current === undefined || this.current.linkedRoots.some(item => item.name === link.name)
+      || this.current.entries.some(item => item.name === link.name)) return
+    this.stoppedLinks.set(link.name, { ...link })
+  }
+
+  /**
+   * Detect a conflicting add before HMR stops or evicts any plugins of a retained bundle.
+   * @param successor - proposed profile generation.
+   * @returns the same conflict that publication would reject, or undefined for a safe addition.
+   */
+  additionConflict(successor: RuntimeResolution): ProfileResolutionRestartRequiredError | undefined {
+    // An add can silently upgrade a different bundle's hoisted dependency in place. Its plugins are
+    // still running and never took part in the new bundle's stop/reload cycle.
+    const previous = this.current
+    if (previous !== undefined && successor.localPackageNames.some(name => !previous.localPackageNames.includes(name))) {
+      const before = new Map(previous.entries.map(entry => [entry.name, entry]))
+      for (const next of successor.entries) {
+        const current = before.get(next.name)
+        if (current?.scope === 'profile' && next.scope === 'profile' && current.version !== next.version) {
+          return new ProfileResolutionRestartRequiredError('replace-package', next.name)
+        }
+      }
+    }
+    return undefined
+  }
+
   /**
    * Publish a complete successor generation for this process and subsequently created Workers.
    * Profile mappings and local package names may be removed after their plugins stop; linked roots may also be removed.
-   * Retained profile mappings may change their declarer, but not their normalized directory, version, or scope;
+   * Retained profile mappings may change their declarer and version, but not their normalized directory or scope;
    * installation mappings must remain unchanged. Publication does not unload modules or clear Node caches.
    * @param successor - fully constructed generation accepted by {@link RuntimeInterception.replace}.
    * @throws ProfileResolutionRestartRequiredError before publication when existing Node resolutions cannot change safely.
    */
   replace(successor: RuntimeResolution): void {
     if (this.interception === undefined) throw new Error('plugin-packages: runtime resolution is not installed')
-    this.interception.replace(successor)
+    const conflict = this.additionConflict(successor)
+    if (conflict !== undefined) throw conflict
+    this.interception.replace(successor, [...this.stoppedLinks.values()])
+    for (const { name } of successor.linkedRoots) this.stoppedLinks.delete(name)
+    for (const { name } of successor.entries) this.stoppedLinks.delete(name)
     this.current = successor
     this.packages = new Map()
     this.disposeWorkerResolution?.()

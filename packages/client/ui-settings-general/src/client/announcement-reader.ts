@@ -1,5 +1,5 @@
 /** Read-only announcements from the connected Host; upstream addresses and credentials stay there. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** Public plain-text announcement selected by the Host from the deployment status. */
 export interface Announcement {

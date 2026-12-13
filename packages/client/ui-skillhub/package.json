@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-client-ui-skillhub",
   "description": "SkillHub community skill search and installation from the product sidebar",
-  "version": "0.2.1-alpha.2",
+  "version": "0.3.0-rc.1",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
@@ -16,7 +16,8 @@
       "default": "./lib/client.js"
     },
     "./src/*": "./src/*",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./assets/*": "./lib/assets/*"
   },
   "dsh": {
     "client": {
@@ -58,16 +59,20 @@
     "@deepseek-ai/dsh-client-ui-skill": "workspace:*",
     "@deepseek-ai/dsh-client-test-runtime": "workspace:*",
     "@testing-library/react": "^16.3.3",
-    "@types/react": "~18.3.1",
-    "@types/react-dom": "~18.3.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
+    "@types/react": "~19.3.2",
+    "@types/react-dom": "~19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "@deepseek-ai/dsh-skill-filesystem": "workspace:*",
     "@deepseek-ai/dsh-skill": "workspace:*"
   },
   "files": [
     "lib/index.js",
     "lib/client.js",
-    "lib/types/**/*.d.ts"
+    "lib/assets",
+    "lib/types/**/*.d.ts",
+    "lib/types/**/*.d.ts.map",
+    "lib/**/*.js.map",
+    "src"
   ]
 }

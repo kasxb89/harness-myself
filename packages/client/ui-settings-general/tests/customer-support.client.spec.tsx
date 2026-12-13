@@ -3,15 +3,17 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
-import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { allowAllAccess, responsiveHooks, themeHooks, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { CustomerSupport, type CustomerSupportProps } from '../src/client/CustomerSupport.tsx'
 import { readCustomerSupport, type CustomerSupportRead } from '../src/client/customer-support-reader.ts'
 import { en, zh } from '../src/client/locales.ts'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 const unused = (() => { throw new Error('unused standard hook') }) as never
-const kit = { useSessions: unused, useSessionStatus: unused, usePanelInfo: unused, useSessionRetainInfo: unused,
+const kit = {
+  ...allowAllAccess, ...responsiveHooks(), ...themeHooks(), useContextMenu: contextMenuHook(),
+  useSessions: unused, useSessionStatus: unused, usePanelInfo: unused, useSessionRetainInfo: unused,
   useResource: unused as GlobalStandardProps['useResource'], useWorkspaces: unused }
 const details = { enabled: true, qrCodeUrl: 'https://support.example.com/qr.png', title: '<b>Support</b>', description: '<script>window.fixture=1</script>' }
 const success: CustomerSupportRead = { ok: true, payload: details }

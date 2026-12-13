@@ -2,11 +2,13 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import { applyEntryPatches, entryListSchema, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
+import { applyEntryPatches, parseEntryYaml, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import Loader, { type EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import yaml from 'js-yaml'
 import { expect, it, vi } from 'vitest'
 import { workerProfileOverlays } from '../src/worker-profile.ts'
 
@@ -16,7 +18,7 @@ const webPatch = fileURLToPath(new URL('../../../bundle/web-app/cordis.patch.yml
 
 it('retains the shipped native row for Node/Desktop while the Worker Loader never imports its SDK or publishes its tools', async (test) => {
   const source = readFileSync(webPatch, 'utf8')
-  const patches = yaml.load(source, { schema: entryListSchema }) as PatchOptions[]
+  const patches = parseEntryYaml(source) as PatchOptions[]
   const row = patches.flatMap(patch => patch.insert ?? []).find(entry => entry.id === nativeId)
   expect(row).toMatchObject({ id: nativeId, name: nativeName })
   if (row === undefined) throw new Error('Shipped native provider row is missing')
@@ -24,7 +26,7 @@ it('retains the shipped native row for Node/Desktop while the Worker Loader neve
   const original = structuredClone(row)
   const overlays = workerProfileOverlays([row])
   const warnings = vi.fn()
-  const effective = applyEntryPatches([row], overlays, warnings)
+  const effective = applyEntryPatches([row], overlays, warnings).data
   expect(effective).toEqual([{ ...row, disabled: true }])
   expect(row).toEqual(original)
   expect(readFileSync(webPatch, 'utf8')).toBe(source)
@@ -32,8 +34,11 @@ it('retains the shipped native row for Node/Desktop while the Worker Loader neve
 
   const ctx = new Context()
   test.onTestFinished(async () => { await ctx.fiber.dispose(); vi.restoreAllMocks() })
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt, {})
   await ctx.plugin(ToolRuntime, {})
+  ctx.tools.setRoot(new NativeToolRegistry())
   await ctx.plugin(Loader, {})
   const imports = vi.spyOn(ctx.loader, 'import').mockRejectedValue(new Error('Native SDK import is forbidden in this offline check'))
   await ctx.loader.root.update(effective)

@@ -1,7 +1,7 @@
 /** Public demand details accept only adapter-approved public presentation fields. */
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { CommunityDemandAccess, CommunityOperationView, CommunityPublicDemandView } from './community-view.ts'
 import { DemandAttachments } from './DemandAttachments.tsx'
 import type { DemandTranslate } from './DemandUI.tsx'

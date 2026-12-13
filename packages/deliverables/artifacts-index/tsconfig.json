@@ -27,7 +27,7 @@
       "path": "../../fs/fs"
     },
     {
-      "path": "../../document/office-to-pdf"
+      "path": "../../document/office-kit"
     },
     {
       "path": "../../core/session"
@@ -43,6 +43,9 @@
     },
     {
       "path": "../../core/tools"
+    },
+    {
+      "path": "../../core/tool-registry-ptc"
     }
   ]
 }

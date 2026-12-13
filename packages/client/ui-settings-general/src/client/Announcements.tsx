@@ -1,8 +1,8 @@
 /** Sidebar announcement access and a plain-text, request-owned dialog. */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import clsx from 'clsx'
-import { Button, IconInfoOutlineRegular, IconLoadingOutlineRegular, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button, IconInfoOutlineRegular, IconLoadingOutlineRegular, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { LocaleSnapshot } from '@deepseek-ai/dsh-client-locale/client'
 import type { AnnouncementRead } from './announcement-reader.ts'
@@ -46,11 +46,11 @@ export function Announcements({ wide, t, readAnnouncements, useAnnouncementLocal
     })
     return () => { controller.abort() }
   }, [open, readAnnouncements, revision])
-  const close = (): void => { setOpen(false); setReading({ payload: null, failure: null, loading: true }) }
-  const refresh = (): void => {
+  const close = useCallback((): void => { setOpen(false); setReading({ payload: null, failure: null, loading: true }) }, [])
+  const refresh = useCallback((): void => {
     setReading(previous => ({ ...previous, failure: null, loading: true }))
     setRevision(value => value + 1)
-  }
+  }, [])
   const failures: Record<Failure, string> = {
     unsupported: t('announcements.unsupported'), network: t('announcements.network'),
     unavailable: t('announcements.unavailable'), invalid: t('announcements.invalid'),

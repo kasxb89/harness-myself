@@ -1,5 +1,5 @@
 /** Public banner data read from the same-origin Host, never from an upstream address. @module */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** Public announcement fields retained after validating the Host response. */
 export interface BannerAnnouncement {

@@ -1,13 +1,14 @@
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { JobsSnapshot } from '@deepseek-ai/dsh-api-job-controller/client'
 import type { JobView } from '@deepseek-ai/dsh-jobs/view'
-import { JobId } from '@deepseek-ai/dsh-jobs/brand'
+import type { JobId } from '@deepseek-ai/dsh-jobs/types'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import { expect, it, vi } from 'vitest'
 import { createQuotaNotices } from '@deepseek-ai/dsh-client-ui-chat/src/client/quota-notices.ts'
 import { watchBalanceFailures } from '../src/client/balance-watch.ts'
 
 function job(status: JobView['status'], actionRequired?: JobView['actionRequired']): JobView {
-  return { id: JobId('video-project-1'), kind: 'video-project', label: 'video', status, startedAt: 1,
+  return { id: brandString<JobId>('video-project-1'), kind: 'video-project', label: 'video', status, startedAt: 1,
     output: { total: 0, earliest: 0 }, ...actionRequired === undefined ? {} : { actionRequired } }
 }
 

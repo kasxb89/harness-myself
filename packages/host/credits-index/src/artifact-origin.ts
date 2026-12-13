@@ -3,7 +3,7 @@ import type { ArtifactOrigin } from '@deepseek-ai/dsh-artifacts-index'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
-import type {} from '@deepseek-ai/dsh-session-projection'
+import type {} from '@deepseek-ai/dsh-agent'
 
 /**
  * Capture the calling tool's open Turn without looking at any selected or recent chat.
@@ -13,7 +13,7 @@ import type {} from '@deepseek-ai/dsh-session-projection'
 export function artifactOriginOf(exec: ToolRunContext): ArtifactOrigin | undefined {
   const agent = exec.agent
   if (agent === undefined) return undefined
-  const boundary = agent.ctx.get('sessionProjections')?.stateOf(agent.session, 'turnBoundary')
+  const boundary = agent.ctx.get('agents')?.turnBoundaryOf(agent.session)
   if (boundary === undefined || boundary.openTurnStartSeq === null) return undefined
   return Object.freeze({ sessionId: agent.session.id, turn: boundary.lastTurn,
     eventSeq: boundary.openTurnStartSeq, toolCallId: exec.rootCallId })

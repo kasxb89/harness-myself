@@ -1,4 +1,7 @@
 /** Fresh Loader/Agent replay and model-visible request projections for the reference workflow. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
@@ -10,7 +13,8 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import LlmRuntime, { createUserMessage, type GenerateOptions, type LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -146,9 +150,9 @@ async function boot(script: ConstructorParameters<typeof MockAdapter>[0]) {
     timeoutMs: 1000, creditsPerYuan: 1000, output: async () => ({ async write(filename, bytes) {
       const path = join(workspace, filename); await writeFile(path, bytes); return { path }
     }, publish: async () => { throw new Error('Not used by this native receipt scenario') } }) })
-  const Fixture = { name: 'reference-fixture', inject: ['llm', 'tools'], apply(owner: Context) {
+  const Fixture = { name: 'reference-fixture', inject: ['llm', 'tools'], async apply(owner: Context) {
     owner.effect(() => owner.llm.registerAdapter(['fixture'], adapter))
-    registerCreationWorkflows(owner)
+    await registerCreationWorkflows(owner)
     registerCreativeTools(owner, creative, async () => identity, async (planOwner, planId) => {
       if (nativeReadFailure) throw new Error('Synthetic local receipt storage unavailable')
       return (await client.records(account)).filter(record => record.origin?.planId === planId
@@ -184,10 +188,12 @@ async function boot(script: ConstructorParameters<typeof MockAdapter>[0]) {
     '- name: tools', '- name: fs', '  config:', `    cwd: '${workspace}'`, '- name: attachments', '  config:',
     `    dshHome: '${join(directory, 'home')}'`, '- name: working-directory', '  config:', `    defaultDirectory: '${workspace}'`,
     '- name: skills', '- name: tool-skill', '- name: tool-fs', '- name: jobs', '- name: job-tools', '  config:',
-    '    completionDelivery: quiet', '- name: agent-loop', '  config:', '    agents: []',
+    '    completionDelivery: quiet', '- name: agent-loop',
     '- name: reference-fixture', '',
   ].join('\n'))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   ctx.loader.internal = { version: 'v2', async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {
@@ -273,7 +279,7 @@ it('independently replays a fresh in-memory analysis and pins its model-visible 
   const visible = modelRequestProjection(captured.adapter.requests, captured.workspace)
   expect(modelRequestProjection(f.adapter.requests, f.workspace)).toBe(visible)
   await expect(visible).toMatchFileSnapshot('./expected/reference-replica-model-visible.json')
-  const restored = Session.create(SessionId('restored-reference'), parseSessionLog(savedSession))
+  const restored = mediaSession(SessionId('restored-reference'), parseSessionLog(savedSession))
   expect(restored.deriveMessages().filter(message => message.role === 'tool')).toHaveLength(7)
   expect(f.adapter.requests[1]?.messages.some(message => JSON.stringify(message).includes('只调用query_media_operation查询并保存原client_operation_id'))).toBe(true)
 })

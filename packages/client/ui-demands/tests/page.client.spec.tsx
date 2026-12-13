@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, responsiveHooks, themeHooks, contextMenuHook, bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import type {} from '../src/client/index.ts'
 import { DemandPage } from '../src/client/DemandPage.tsx'
 import { zh } from '../src/client/locales.ts'
@@ -63,6 +63,7 @@ function page(partial: Partial<DemandPageState> = {}, shared: Partial<CommunityS
     setWorkspaceView: vi.fn<DemandPageProps['setWorkspaceView']>(),
   }
   const props: DemandPageProps = {
+    ...allowAllAccess, ...responsiveHooks(), ...themeHooks(), useContextMenu: contextMenuHook(),
     ...actions,
     showcaseItems,
     usePanelInfo: unusedHook, useSessions: unusedHook, useSessionStatus: unusedHook, useSessionRetainInfo: unusedHook,

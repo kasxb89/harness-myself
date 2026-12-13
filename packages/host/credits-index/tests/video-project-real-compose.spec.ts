@@ -1,5 +1,10 @@
 /** A keyless 40-second project through the production relay, local sandbox and real media editor. */
 
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -19,7 +24,7 @@ import LocalJobs from '@deepseek-ai/dsh-jobs-local'
 import { createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import LocalSandbox from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -65,6 +70,7 @@ it.skipIf(!available)('generates 15 + 15 + 10 seconds with the signed-in key and
   if (runtimeRoot === undefined || ffmpeg === undefined || ffprobe === undefined) throw new Error('Set DSH_VIDEO_TEST_RUNTIME_ROOT to a prepared native runtime')
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'dsh-video-real-compose-')))
   const ctx = new Context()
+  await ctx.plugin(PersistedSessionDataService)
   const source = createServer()
   onTestFinished(async () => {
     try { await ctx.fiber.dispose() } finally {
@@ -162,6 +168,7 @@ it.skipIf(!available)('generates 15 + 15 + 10 seconds with the signed-in key and
     ['credits', Credits], ['webserver', WebServer],
   ])
   ctx.baseUrl = pathToFileURL(directory).href + '/'
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   ctx.loader.internal = {
@@ -174,12 +181,12 @@ it.skipIf(!available)('generates 15 + 15 + 10 seconds with the signed-in key and
   await ctx.loader.await()
   expect([...ctx.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
   const sessionId = SessionId('chat-real-video')
-  const session = Session.create(sessionId, [], {
+  const session = mediaSession(sessionId, [], {
     version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 0, isSeeded: false, cwd: workspace,
   })
   const unsupported = (): never => { throw new Error('Fixture Inbox is not mutable') }
   const agent: Agent = {
-    id: sessionId, session, ctx, options: {}, status: 'running',
+    id: sessionId, session, ctx, options: {}, model: unsupportedModel(), status: 'running',
     inbox: { nextTurn: [], nextStep: [], clear: unsupported, append: unsupported, prepend: unsupported,
       replace: unsupported, remove: unsupported, splice: unsupported },
     send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {},
@@ -195,7 +202,7 @@ it.skipIf(!available)('generates 15 + 15 + 10 seconds with the signed-in key and
     const currentStep = ++step
     const callId = ToolCallId(id)
     const logged = session.append('tool/call', { turn: 1, step: currentStep, callId, name, arguments: JSON.stringify(args) })
-    const result = await ctx.tools.execute({ callId, name, arguments: args, agent, signal: new AbortController().signal })
+    const result = await executeToolFixture(ctx, { callId, name, arguments: args, agent, signal: new AbortController().signal })
     session.append('tool/result', { turn: 1, step: currentStep, message: createToolResultMessage({ callId,
       content: result.content, isError: result.isError }) }, { surfaceOp: 'append', sourceEventSeqs: [logged.seq] })
     return result

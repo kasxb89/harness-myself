@@ -2,93 +2,81 @@
 # section, a hash of its English and Chinese blocks outside code blocks and generated regions.
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write apps/desktop/README.md
+/:
+  en: 0d36989eb614345d
+  zh: a0a1a18c07621393
 /yunshu-desktop:
-  en: 46be558572760d6d
-  zh: bdda534cc094f3d9
+  en: 8b9b14fb9ef4361e
+  zh: 6e74c2c5a9cdc7c3
+/yunshu-desktop/summary:
+  en: 7bc8bf30de693222
+  zh: e85993d8852b6cab
+/yunshu-desktop/table-of-contents:
+  en: 127ea90553cb6af7
+  zh: 7b1c5aec8558c684
+/yunshu-desktop/application-overview:
+  en: 58a7746101e6e1bb
+  zh: 3b316e41b90a3b29
 /yunshu-desktop/terminal-command:
-  en: bef92953c237363f
-  zh: d21d6effd21b8c00
+  en: 988bf8bb84cf7c9a
+  zh: 28cefc949c7f52ce
 /yunshu-desktop/closing-the-window-and-quitting:
-  en: 5832de3255ae4e87
-  zh: d32989b95a1dcd7a
+  en: ab4b62561bc9b93f
+  zh: 89825cf6ec0a0f19
 /yunshu-desktop/key-technical-decisions:
-  en: c9ee828918437abc
-  zh: 1f362f81f33186b6
+  en: c795ef3e22ec5ade
+  zh: d0c1abb1a5296fcf
 /yunshu-desktop/key-technical-decisions/bundled-workspace-dependencies:
-  en: 6bad1ddc552c7355
-  zh: abf4ba8903aa8859
+  en: 831e6d901ef99ac8
+  zh: 5f3906b0f4f8f72a
 /yunshu-desktop/bundled-command-runtime:
-  en: 09f0b75af9f0ed14
-  zh: 60bbc2e67d5e87a8
+  en: 372297005b57a08b
+  zh: 074a635ac17e4362
 /yunshu-desktop/installation-ownership:
-  en: de78d0533f485b66
-  zh: 08a5f62d3b662ac2
+  en: b9eff63ca25bb96d
+  zh: 50feb6af9cb8c54d
 /yunshu-desktop/installation-ownership/runtime-and-plugin-activation:
-  en: a1a47b09f4a72ba4
-  zh: 7b1cf27f0b72cf31
+  en: 4951cd3ee659eb33
+  zh: 96bdd6358dad587a
 /yunshu-desktop/installation-ownership/host-environment:
-  en: 84a9cc7ca9455aa8
-  zh: 4091b8aa8231b74a
+  en: 98cf848762482d48
+  zh: 74f9100a39ec8c2f
 /yunshu-desktop/develop:
-  en: fe6d23e6a3d3bc66
-  zh: d60c8d3a55747916
+  en: 3918667164e0f93e
+  zh: 2e5c2f8de9e715ee
 /yunshu-desktop/develop/startup-onboarding:
-  en: d8799ccca1557c33
-  zh: d7e81f57e78f7c97
+  en: 6a00c6d915a226e7
+  zh: 95b6e8d0367ab899
 /yunshu-desktop/develop/welcome-window-appearance:
-  en: d7bb7992d9375194
-  zh: b0401a74326f8e4c
+  en: 0d99b4e78436a7e4
+  zh: 74582d02c14348db
 /yunshu-desktop/package:
-  en: 612f672a15961d03
-  zh: 7d4ee3d23c39637e
-/yunshu-desktop/package/release-versions:
-  en: f05b596c218df279
-  zh: addb9e7cf568228b
+  en: 7b778227f8a4aef8
+  zh: c61b9bbb12f3dfb7
 /yunshu-desktop/package/private-kylin-x64-package:
-  en: 2287f0954bb2bafc
-  zh: 123ab5bf7a29505e
-/yunshu-desktop/package/local-macos-dmg-without-release-signing:
-  en: ce7691b9e4f2a463
-  zh: 4f3d8dd22e532c72
-/yunshu-desktop/package/local-official-bundles-from-a-loopback-registry:
-  en: 5f05072ec82cc62d
-  zh: a3d63b58d1ef2db7
-/yunshu-desktop/package/runtime-file-selection:
-  en: 85142af51638bc10
-  zh: 49c6ef344a1ace60
-/yunshu-desktop/package/upload-updates:
-  en: ebc49dfe9bd53d19
-  zh: a316c2717d8ebbdd
-/yunshu-desktop/package/unsigned-windows-test-installer:
-  en: edb137d58115153b
-  zh: 22f0d241c04e57a3
-/yunshu-desktop/package/windows-installer-interface:
-  en: 6f77644067f872b3
-  zh: 5653a99d206ec6ba
-/yunshu-desktop/package/windows-ev-signing:
-  en: b6df51eb5890cccd
-  zh: 24ae2df0894d3924
-/yunshu-desktop/package/desktop-runtime-preparation:
-  en: 185f64efe05de0ad
-  zh: 5f7799be0fca4b2a
+  en: eff047d3a504c425
+  zh: 21bad740ea54b598
+/yunshu-desktop/windows-installer-interface:
+  en: 80f8f18b571864b6
+  zh: 45af1d593b7e1b64
 /yunshu-desktop/updates:
-  en: 0f6e3fe18939f553
-  zh: fd051f25000fd7d1
+  en: c0497d96c8f4b595
+  zh: 97bd6e46de961bdf
 /yunshu-desktop/updates/local-desktop-settings:
-  en: 2e57457c44c85b5f
-  zh: 5b8510a3dc4c6c9d
+  en: 7a37885e8a4751cc
+  zh: f808e24859860086
 /yunshu-desktop/updates/mandatory-update-policy:
-  en: 6f207929b3de46a1
-  zh: 3dda70f423e45426
+  en: 6b50c4d24b6169f9
+  zh: 56273148cbac9c33
 /yunshu-desktop/updates/local-updater-qualification:
-  en: bc50fd8a4d96c227
-  zh: fb0a6ce80c31cda6
+  en: 46e16d14db4d3382
+  zh: 661c49dda2706a8b
 /yunshu-desktop/low-level-development-overrides:
-  en: 0b225f914142ef0b
-  zh: 9ffd07768d37824e
+  en: 8264b135871e8978
+  zh: 0939aafb1b2961fc
 /yunshu-desktop/known-limitations:
-  en: dc18137a0dd29538
-  zh: c50d4b5c46e77e2d
+  en: e74fcfd736b42b18
+  zh: d63c76014f616d19
 /yunshu-desktop/dev-note:
   en: 8e26b460ba31f21b
   zh: fbcd0307b3867125

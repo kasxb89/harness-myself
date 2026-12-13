@@ -7,12 +7,13 @@
   },
   "include": [
     "src/client",
-    "src/config.ts",
+    "src/defaults.ts",
+    "src/types.ts",
     "src/css-modules.d.ts"
   ],
   "references": [
     {
-      "path": "../ui-artifacts"
+      "path": "../config"
     },
     {
       "path": "../../api/gateway/tsconfig.client.json"
@@ -36,6 +37,9 @@
       "path": "../store"
     },
     {
+      "path": "../shortcuts/tsconfig.client.json"
+    },
+    {
       "path": "../ui-dockkit"
     },
     {
@@ -48,16 +52,13 @@
       "path": "../ui-session"
     },
     {
-      "path": "../ui-workspace"
+      "path": "../ui-sidebar-files"
     },
     {
       "path": "../ui-sidebar-right"
     },
     {
       "path": "../ui-slots"
-    },
-    {
-      "path": "../../api/workspace-controller/tsconfig.client.json"
     },
     {
       "path": "../../api/workspace-files/tsconfig.client.json"
@@ -69,13 +70,25 @@
       "path": "../connection/tsconfig.client.json"
     },
     {
-      "path": "../../../vendor/schemastery"
-    },
-    {
-      "path": "../../document/office-to-pdf"
+      "path": "../../document/office-kit"
     },
     {
       "path": "../ui-settings/tsconfig.client.json"
+    },
+    {
+      "path": "../ui-file-drag"
+    },
+    {
+      "path": "../ui-context-menu"
+    },
+    {
+      "path": "../ui-artifacts"
+    },
+    {
+      "path": "../ui-workspace/tsconfig.client.json"
+    },
+    {
+      "path": "../../api/workspace-controller/tsconfig.client.json"
     }
   ]
 }

@@ -10,8 +10,8 @@
  * click cannot create an order.
  */
 import type { ReactNode } from 'react'
-import { IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { CreditsPanelIcon } from './CreditsPanelIcon.tsx'
 import { cx } from './class-names.ts'
 import { QUICK_AMOUNTS_YUAN } from './recharge-amounts.ts'

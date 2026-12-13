@@ -1,6 +1,6 @@
 /** Dated model-price references are independent from the top-up amount and payment lifecycle. */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Button, Input, Modal, Tag, IconSparkleRegular, IconNewChatOutlineRegular, IconPlayOutlineRegular, IconMicrophoneOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, type ChangeEvent, type MouseEvent, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Button, Input, Modal, Tag, IconSparkleRegular, IconNewChatOutlineRegular, IconPlayOutlineRegular, IconMicrophoneOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { get, type Envelope } from './api.ts'
 import { comparisonDiscount, comparisonModels, type ComparisonKind, type ComparisonModel, type ComparisonRow } from './price-comparisons.ts'
 import { creditsReadFailure, creditsRetrySeconds, type CreditsReadFailure } from './read-failure.ts'
@@ -184,6 +184,12 @@ export function PriceComparison({ accountId, accountOwner, accountEpoch, t }: Pr
     }
   }, [requestRefresh])
 
+  const selectKind = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    const kind = kinds.find(value => value === event.currentTarget.dataset.kind)
+    if (kind !== undefined) setFilter(kind)
+  }, [])
+  const closeDetails = useCallback(() => { setSelected(null) }, [])
+  const changeQuery = useCallback((event: ChangeEvent<HTMLInputElement>) => { setQuery(event.target.value) }, [])
   const models = active?.models ?? []
   if (models.length === 0 && active?.failure == null) return null
   const selectedModel = selected?.owner === owner ? models.find(model => model.id === selected.id) : undefined
@@ -207,10 +213,10 @@ export function PriceComparison({ accountId, accountOwner, accountEpoch, t }: Pr
     {models.length > 0 && <>
       <div className={css.toolbar}><div className={css.filters} role="group" aria-label={t('comparison.category')}>
         {kinds.map(kind => <Button key={kind} size="sm" variant={filter === kind ? 'outline' : 'ghost'}
-          data-kind={kind} aria-pressed={filter === kind} onClick={() => { setFilter(kind) }}>{t(`comparison.kind.${kind}`)}</Button>)}
+          data-kind={kind} aria-pressed={filter === kind} onClick={selectKind}>{t(`comparison.kind.${kind}`)}</Button>)}
       </div>
       <Input value={query} aria-label={t('comparison.search')} placeholder={t('comparison.search')}
-        onChange={(event) => { setQuery(event.target.value) }} /></div>
+        onChange={changeQuery} /></div>
       <div className={css.modelsViewport} role="region" aria-label={t('comparison.modelList')} tabIndex={0}>
         <div className={css.models}>
           {visible.length === 0 && <p className={css.empty}>{t('comparison.empty')}</p>}
@@ -234,9 +240,9 @@ export function PriceComparison({ accountId, accountOwner, accountEpoch, t }: Pr
       </div>
     </>}
     {selectedModel !== undefined && <Modal open title={t('comparison.detailsTitle', { model: selectedModel.name })}
-      closeLabel={t('comparison.closeDetails')} onClose={() => { setSelected(null) }}
+      closeLabel={t('comparison.closeDetails')} onClose={closeDetails}
       className={css.detailDialog ?? ''} contentClassName={css.detailContent ?? ''}
-      footer={<Button size="sm" variant="outline" onClick={() => { setSelected(null) }}>{t('comparison.done')}</Button>}>
+      footer={<Button size="sm" variant="outline" onClick={closeDetails}>{t('comparison.done')}</Button>}>
       <div className={css.detailRows} data-kind={selectedModel.kind}>
         <p className={css.note}>{t('comparison.basis')}</p>
         {selectedModel.kind === 'text' && <p className={css.note}>{t('comparison.textBasis')}</p>}

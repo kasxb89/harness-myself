@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { JobsSnapshot, JobView, ObservedJob } from '@deepseek-ai/dsh-api-job-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
   IconChevronDownOutlineRegular, IconStopFillRegular, StateDot, TerminalBlock, useAnchoredPosition, useDismissOnOutsidePointer,
   type StateDotState, type TerminalBlockLabels,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { NS } from './locales.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import css from './JobListAction.module.css'
@@ -186,11 +186,12 @@ function JobItem({ job, view, expanded, now, onToggle, kill, t }: {
   expanded: boolean
   /** Clock sample live rows derive their running duration from. */
   now: number
-  onToggle: () => void
+  onToggle: (id: string) => void
   /** Present on running rows: the human-kill button state and press handler. */
   kill?: { state: KillState; onPress: () => void }
   t: TranslateNS<typeof NS>
 }) {
+  const toggle = useCallback(() => { onToggle(String(job.id)) }, [job.id, onToggle])
   const live = isLive(job)
   const status = statusLabel(job.status, t)
   const detail = job.actionRequired?.code === 'INSUFFICIENT_BALANCE' ? t('balanceRequired') : job.detail
@@ -257,7 +258,7 @@ function JobItem({ job, view, expanded, now, onToggle, kill, t }: {
               className={live ? css.row : `${css.row} ${css.rowSettled}`}
               aria-expanded={expanded}
               aria-label={t(expanded ? 'row.collapseAria' : 'row.expandAria', { label: job.label })}
-              onClick={onToggle}
+              onClick={toggle}
             >
               {body}
             </button>
@@ -447,6 +448,9 @@ export function JobListAction({ sessionId, useJobs, watchRows, observe, killJob,
     })
   }
 
+  const toggleJob = useCallback((id: string) => {
+    setExpandedKey(current => current === id ? undefined : id)
+  }, [])
   if (visibleCount === 0) return null
 
   const countKey = liveRows.length > 0
@@ -501,9 +505,7 @@ export function JobListAction({ sessionId, useJobs, watchRows, observe, killJob,
       view={isObservable(job) ? observedViews[String(job.id)] : undefined}
       expanded={expandedKey === String(job.id)}
       now={now}
-      onToggle={() => {
-        setExpandedKey(current => current === String(job.id) ? undefined : String(job.id))
-      }}
+      onToggle={toggleJob}
       {...job.status === 'running'
         ? {
           kill: {

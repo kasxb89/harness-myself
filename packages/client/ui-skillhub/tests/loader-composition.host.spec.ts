@@ -6,8 +6,7 @@ import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
-import { HostConnectionService } from '@deepseek-ai/dsh-client-connection'
-import { BrowserAuth } from '@deepseek-ai/dsh-client-connection/src/browser-auth.ts'
+import { apply as connectionApply } from '@deepseek-ai/dsh-client-connection'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import * as SkillFileSystem from '@deepseek-ai/dsh-skill-filesystem'
@@ -98,9 +97,7 @@ it('serves the store, installs a normalized skill through a real Loader and with
   ctx.loader.builtins['fixture-fs'] = LocalFileSystem
   ctx.loader.builtins['fixture-skills'] = SkillRegistry
   ctx.loader.builtins['fixture-skill-filesystem'] = SkillFileSystem
-  ctx.loader.builtins['fixture-connection'] = { inject: ['credentials'], async apply(owner: Context) {
-    new HostConnectionService(owner, [], await BrowserAuth.create(owner.root, owner.credentials, 30))
-  } }
+  ctx.loader.builtins['fixture-connection'] = { inject: ['credentials'], apply: (owner: Context) => { connectionApply(owner) } }
   ctx.loader.builtins.skillhub = SkillHub
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(config).href } })
   await ctx.loader.await()
@@ -109,12 +106,14 @@ it('serves the store, installs a normalized skill through a real Loader and with
   expect(connection.requestRejection({ headers: { host: '127.0.0.1' } })).toBe(401)
   expect(connection.requestRejection({ headers: { host: 'untrusted.example' } })).toBe(403)
   const handler = connection.createSharedFetchHandler('/api')
-  const inventory = await handler.fetch(new Request('http://127.0.0.1/api/skillhub/installed'))
+  // The WebServer supplies an admitted peer to the shared channel.
+  const ownerFetch = (request: Request) => handler.fetch(request, connection.browserPeer)
+  const inventory = await ownerFetch(new Request('http://127.0.0.1/api/skillhub/installed'))
   expect(inventory.status).toBe(200)
   expect(await inventory.json()).toEqual({ ok: true, skills: [{ slug: 'hello', name: 'Hello', version: '1' }] })
   const processFixture = ctx.subprocess as FixtureProcess
   expect(processFixture.specs).toEqual([])
-  const recommendations = await handler.fetch(new Request('http://127.0.0.1/api/skillhub/recommendations'))
+  const recommendations = await ownerFetch(new Request('http://127.0.0.1/api/skillhub/recommendations'))
   expect(recommendations.status).toBe(200)
   expect(await recommendations.json()).toEqual({ ok: true, skills: ranking.slice(0, 60).map(skill => ({
     slug: skill.namespace.canonicalName, name: skill.name, description: skill.description, version: skill.version, source: skill.source,
@@ -122,24 +121,24 @@ it('serves the store, installs a normalized skill through a real Loader and with
   expect(processFixture.specs).toHaveLength(1)
   expect(processFixture.specs[0]!.argv).not.toContain('install')
   expect((await ctx.skills.snapshot()).skills.map(skill => skill.name)).toEqual(['hello'])
-  const installed = await handler.fetch(new Request('http://127.0.0.1/api/skillhub/install', { method: 'POST', body: '{"slug":"@team/writing"}' }))
+  const installed = await ownerFetch(new Request('http://127.0.0.1/api/skillhub/install', { method: 'POST', body: '{"slug":"@team/writing"}' }))
   expect(installed.status).toBe(200)
   expect(await installed.json()).toEqual({ ok: true, skill: { slug: '@team/writing', name: 'Writing', version: '1' } })
   expect((await ctx.skills.snapshot()).skills.map(skill => skill.name).sort()).toEqual(['hello', 'writing'])
   expect((await ctx.skills.get('writing'))?.content).toBe('# Original writing instructions')
   expect(await readFile(join(skills, skillHubStorageName('@team/writing'), 'SKILL.md'), 'utf8')).toContain('name: "writing"')
-  const emptyQuery = await handler.fetch(new Request('http://127.0.0.1/api/skillhub/search?q='))
+  const emptyQuery = await ownerFetch(new Request('http://127.0.0.1/api/skillhub/search?q='))
   expect(emptyQuery.status).toBe(400)
   expect(await emptyQuery.json()).toEqual({ ok: false, code: 'invalid-request' })
-  const invalidInstall = await handler.fetch(new Request('http://127.0.0.1/api/skillhub/install', { method: 'POST', body: '{"slug":"../escape"}' }))
+  const invalidInstall = await ownerFetch(new Request('http://127.0.0.1/api/skillhub/install', { method: 'POST', body: '{"slug":"../escape"}' }))
   expect(invalidInstall.status).toBe(400)
   expect(await invalidInstall.json()).toEqual({ ok: false, code: 'invalid-request' })
-  const malformedInstall = await handler.fetch(new Request('http://127.0.0.1/api/skillhub/install', { method: 'POST', body: '{' }))
+  const malformedInstall = await ownerFetch(new Request('http://127.0.0.1/api/skillhub/install', { method: 'POST', body: '{' }))
   expect(await malformedInstall.json()).toEqual({ ok: false, code: 'invalid-request' })
   const entry = [...ctx.loader.entries()].find(item => item.options.name === 'cordis:skillhub')
   expect(entry?.fiber).toBeDefined()
   await entry!.fiber!.dispose()
   for (const [path, method] of [['installed', 'GET'], ['recommendations', 'GET'], ['search?q=hello', 'GET'], ['install', 'POST']] as const) {
-    expect((await handler.fetch(new Request(`http://127.0.0.1/api/skillhub/${path}`, { method }))).status).toBe(404)
+    expect((await ownerFetch(new Request(`http://127.0.0.1/api/skillhub/${path}`, { method }))).status).toBe(404)
   }
 })

@@ -1,8 +1,8 @@
 /** Public deployment notices in the shell's reserved top row. */
 import clsx from 'clsx'
-import { useEffect, useState } from 'react'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useEffect, useState } from 'react'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { isBannerDismissed, type AnnouncementBannerInjected, type createAnnouncementDismissalStore } from './announcement-banner-store.ts'
 import css from './TopAnnouncementBanner.module.css'
 
@@ -36,6 +36,7 @@ export function TopAnnouncementBanner({ useAnnouncementBanner, useStore, actions
     const timer = setInterval(() => { setIndex(current => (current + 1) % total) }, 6000)
     return () => { clearInterval(timer) }
   }, [visible, paused, details, reduceMotion, total])
+  const closeDetails = useCallback(() => { setDetails(false) }, [])
   if (!visible || item === undefined) return null
   return <section className={css.banner} aria-label={t('banner.region')}
     onMouseEnter={() => { setHovered(true) }} onMouseLeave={() => { setHovered(false) }}
@@ -59,8 +60,8 @@ export function TopAnnouncementBanner({ useAnnouncementBanner, useStore, actions
     <button className={css.control} type="button" aria-label={t('banner.dismiss')}
       onClick={() => { setDetails(false); actions.dismiss(viewer, data.revision) }}>×</button>
     {details && <Modal open title={item.title || t('announcements.title')} closeLabel={t('close')}
-      onClose={() => { setDetails(false) }} className={clsx(css.dialog)} contentClassName={clsx(css.dialogContent)}
-      footer={<Button onClick={() => { setDetails(false) }}>{t('close')}</Button>}>
+      onClose={closeDetails} className={clsx(css.dialog)} contentClassName={clsx(css.dialogContent)}
+      footer={<Button onClick={closeDetails}>{t('close')}</Button>}>
       <p className={css.body}>{item.content}</p>
       {item.extra !== '' && <p className={css.body}>{item.extra}</p>}
     </Modal>}

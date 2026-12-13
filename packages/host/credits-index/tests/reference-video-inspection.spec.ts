@@ -1,4 +1,9 @@
 /** Reference reads use real workspace authorization and own their cancellation lifetime. */
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -14,7 +19,7 @@ import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import LocalSandbox from '@deepseek-ai/dsh-sandbox-local'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { afterEach, expect, it, vi } from 'vitest'
 import { registerReferenceVideoInspection } from '../src/reference-video-inspection.ts'
@@ -33,15 +38,17 @@ async function fixture(realRuntime?: string) {
   const ctx = new Context()
   cleanup.push(async () => { await rm(directory, { recursive: true, force: true }) })
   cleanup.push(async () => { await ctx.fiber.dispose() })
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
-  await ctx.plugin(SessionProjections)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(LocalFileSystem, { cwd: workspace })
-  const session = Session.create(SessionId('reference-reader'), [], {
+  const session = mediaSession(SessionId('reference-reader'), [], {
     id: SessionId('reference-reader'), version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false, cwd: workspace,
   })
-  const agent: Agent = { id: session.id, ctx, session, options: {}, status: 'running',
+  const agent: Agent = { id: session.id, ctx, session, options: {}, model: unsupportedModel(), status: 'running',
     inbox: { nextTurn: [], nextStep: [], clear: vi.fn(), append: vi.fn(), prepend: vi.fn(),
       replace: () => false, remove: () => false, splice: () => [] },
     send: vi.fn(), steer: vi.fn(), followup: vi.fn(), inject: vi.fn(), cancel: vi.fn(), whenIdle: async () => {},
@@ -66,7 +73,7 @@ async function fixture(realRuntime?: string) {
   } satisfies VideoProjectOptions
   const fiber = ctx.plugin({ inject: ['tools'], apply(owner: Context) { registerReferenceVideoInspection(owner, options) } })
   await fiber.await()
-  const call = async (path: string, signal = new AbortController().signal, sampleTimes?: readonly number[]) => ctx.tools.execute({
+  const call = async (path: string, signal = new AbortController().signal, sampleTimes?: readonly number[]) => executeToolFixture(ctx, {
     name: 'inspect_reference_video', arguments: { path, ...sampleTimes === undefined ? {} : { sample_times_seconds: sampleTimes } }, callId: ToolCallId('reference-read'), agent, signal,
   })
   return { ctx, directory, workspace, privateRoot, agent, editor, options, fiber, call }

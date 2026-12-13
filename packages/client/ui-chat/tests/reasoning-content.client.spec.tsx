@@ -2,8 +2,8 @@
 import { useState } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, within } from '@testing-library/react'
-import type { MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { createReasoningRenderFixture } from './reasoning-render-fixture.tsx'
 
 const CODE = '```text\nfirst line\nsecond line\n```'
@@ -67,7 +67,9 @@ describe('reasoning Content Factory', () => {
 
   it('restores the registered default after a wrapping plugin unloads and removes the Factory with its owner', async () => {
     const b = await createReasoningRenderFixture('en')
-    const view = b.render(b.renderSlot('conversation.chat.reasoning.body', { text: 'Original thought', running: false }))
+    const view = b.render(b.renderSlot('conversation.chat.reasoning.body', {
+      rawText: 'Original model thought', text: 'Original thought', running: false,
+    }))
     expect(view.getByText('Original thought')).toBeTruthy()
     expect(b.runtime.slots.entries('conversation.chat.reasoning.body')[0]?.options.priority).toBe(100)
     const plugin = await b.runtime.mount({ inject: ['slots'], apply: (ctx) => {

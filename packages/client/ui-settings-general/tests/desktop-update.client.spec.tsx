@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { DesktopUpdateIndicator } from '../src/client/DesktopUpdateIndicator.tsx'
 import { DesktopUpdateCheck } from '../src/client/DesktopUpdateCheck.tsx'
 import type { DesktopUpdateBridge, DesktopUpdatePresentation } from '../src/types.ts'
@@ -226,6 +226,7 @@ it('keeps the newest event, hides for connection priority, and invokes only the 
     expect(screen.queryByRole('button')).toBeNull()
     await f.emit({ phase: 'downloading', version: available.version, percent: 58 })
     f.view.rerender(<f.Indicator />)
+    expect(screen.getByRole('button', { name: '58%' }).getAttribute('aria-disabled')).toBe('false')
     fireEvent.click(screen.getByRole('button', { name: '58%' }))
     await act(async () => {})
     expect(f.open).toHaveBeenCalledTimes(2)
@@ -301,6 +302,39 @@ it('reopens download and verification progress while the original shell action i
     await act(async () => { pending.resolve(undefined) })
     expect(f.source.store.getSnapshot().opening).toBe(false)
   } finally { f.view.unmount(); pending.resolve(undefined); f.status.resolve(available) }
+})
+
+it('shares the progress window across controls during verification and ignores a late rejection after unload', async () => {
+  const f = fixture()
+  const progress = Promise.withResolvers<undefined>()
+  const late = Promise.withResolvers<undefined>()
+  try {
+    await f.emit({ phase: 'downloading', version: available.version, percent: 42 })
+    f.open.mockImplementationOnce(() => progress.promise).mockImplementationOnce(() => late.promise)
+    fireEvent.click(screen.getByRole('button', { name: '42%' }))
+    await f.emit({ phase: 'verifying', version: available.version })
+    f.view.rerender(<f.Check sidebar />)
+    const verification = screen.getByRole('button', { name: '正在校验更新文件…' })
+    expect(verification.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(verification)
+    await act(async () => { f.source.activate() })
+    expect(f.open).toHaveBeenCalledOnce()
+    await act(async () => { progress.resolve(undefined) })
+    expect(verification.getAttribute('aria-disabled')).toBe('false')
+    fireEvent.click(verification)
+    await act(async () => {})
+    expect(f.open).toHaveBeenCalledTimes(2)
+    expect(f.check).not.toHaveBeenCalled()
+    const snapshot = f.source.store.getSnapshot()
+    f.view.unmount()
+    await act(async () => { late.reject(new Error('late progress IPC failure')) })
+    expect(f.source.store.getSnapshot()).toBe(snapshot)
+  } finally {
+    f.view.unmount()
+    progress.resolve(undefined)
+    late.resolve(undefined)
+    f.status.resolve(available)
+  }
 })
 
 it('keeps a failed progress-window reopen retryable without replacing the download state', async () => {
@@ -419,4 +453,68 @@ it.each([
     fireEvent.focus(screen.getByRole('button', { name: label }))
     expect((await screen.findByRole('tooltip')).textContent).toBe(label)
   } finally { f.view.unmount(); f.status.resolve({ phase: 'idle' }) }
+})
+
+it('localizes fullscreen timeout guidance and preserves the retry action', async () => {
+  const f = fixture()
+  const copy: string[] = []
+  try {
+    await f.emit({ phase: 'error', failure: 'fullscreen-timeout', version: available.version })
+    for (const dictionary of [zh, en]) {
+      f.view.rerender(<f.Indicator dictionary={dictionary} />)
+      fireEvent.focus(screen.getByRole('button'))
+      copy.push((await screen.findByRole('tooltip')).textContent ?? '')
+    }
+    expect(copy).toMatchInlineSnapshot(`
+      [
+        "无法退出全屏，请退出全屏后重试更新",
+        "Could not exit fullscreen. Exit fullscreen, then retry the update.",
+      ]
+    `)
+    fireEvent.click(screen.getByRole('button'))
+    await act(async () => {})
+    expect(f.open).toHaveBeenCalledOnce()
+  } finally { f.view.unmount(); f.status.resolve(available) }
+})
+
+
+it('keeps a configuration error actionable while download progress continues', async () => {
+  const f = fixture()
+  await f.emit({ phase: 'idle', configurationError: 'format' })
+  const error = screen.getByRole('button', { name: '配置不可用' })
+  fireEvent.click(error)
+  await act(async () => {})
+  expect(f.open).toHaveBeenCalledOnce()
+  await f.emit({ phase: 'downloading', percent: 58, configurationError: 'cleanup' })
+  fireEvent.click(screen.getByRole('button', { name: '配置不可用' }))
+  await act(async () => {})
+  expect(f.open).toHaveBeenCalledTimes(2)
+  f.view.unmount()
+  f.status.resolve({ phase: 'idle' })
+})
+
+it('opens download status while the original download action remains pending and coalesces status clicks', async () => {
+  const f = fixture()
+  const download = Promise.withResolvers<undefined>()
+  const statusDialog = Promise.withResolvers<undefined>()
+  try {
+    await act(async () => { f.status.resolve(available) })
+    f.open.mockImplementationOnce(() => download.promise).mockImplementationOnce(() => statusDialog.promise)
+    fireEvent.click(screen.getByRole('button', { name: '新版本' }))
+    await f.emit({ phase: 'downloading', percent: 12, version: available.version })
+    const progress = screen.getByRole('button', { name: '12%' })
+    fireEvent.click(progress)
+    expect(progress.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(progress)
+    await act(async () => {})
+    expect(f.open).toHaveBeenCalledTimes(2)
+    await act(async () => { download.resolve(undefined) })
+    expect(progress.getAttribute('aria-disabled')).toBe('true')
+    await act(async () => { statusDialog.resolve(undefined) })
+    expect(progress.getAttribute('aria-disabled')).toBe('false')
+  } finally {
+    f.view.unmount()
+    download.resolve(undefined)
+    statusDialog.resolve(undefined)
+  }
 })

@@ -20,7 +20,7 @@ import { LOWERING_VERSION } from '../image-layout.ts'
 
 const HELPER_SOURCE: Record<string, (name: string, helper: (name: string) => string, require: string) => string> = {
   def: name => `const ${name}=(t,k,get)=>Object.defineProperty(t,k,{enumerable:true,configurable:true,get});`,
-  default: name => `const ${name}=(m)=>(m&&m.__esModule?m.default:m);`,
+  default: name => `const ${name}=(m)=>(m&&m.__esModule&&Object.prototype.hasOwnProperty.call(m,"default")?m.default:m);`,
   ns: name => `const ${name}=(m)=>(m&&m.__esModule?m:Object.assign({},m,{default:m}));`,
   exportAll: (name, helper) => `const ${name}=(t,m)=>{for(const k of Object.keys(m))if(k!=="default"&&!(k in t))${helper('def')}(t,k,()=>m[k]);};`,
   dynImport: (name, helper, require) => `const ${name}=(s)=>Promise.resolve().then(()=>${helper('ns')}(${require}(s)));`,

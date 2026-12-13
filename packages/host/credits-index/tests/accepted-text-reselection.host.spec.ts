@@ -1,4 +1,6 @@
 /** Real Go HTTP capture through the SDK, shipping loop, account fence and model recovery. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { readFileSync } from 'node:fs'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -8,10 +10,12 @@ import * as Retry from '@deepseek-ai/dsh-llm-retry'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai/src/adapter.ts'
 import { resolveProfiles, type PiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai/src/config.ts'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import Tools, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import Tools from '@deepseek-ai/dsh-tools'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { memoryAuth } from '../../../llm/llm-pi-ai/tests/auth-double.ts'
 import { createSessionTestRemote } from '../../../api/session-controller/tests/test-remote.ts'
@@ -36,8 +40,8 @@ interface HarnessOptions {
   ownerChange?: boolean
   cancel?: boolean
   noMeter?: boolean
-  authGate?: boolean
-  authGateAt?: number
+  gateTargetStream?: 1 | 2
+  receiptOnly?: boolean
   toolRound?: boolean
   firstResponseGate?: boolean
 }
@@ -55,12 +59,14 @@ async function harness(first: GoCase, options: HarnessOptions = {}) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(LlmRuntime)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(Retry)
   if (!options.noMeter) await ctx.plugin(TokenMeter)
   registerProductTextModelPolicy(ctx, { revision: () => 1 })
@@ -86,18 +92,31 @@ async function harness(first: GoCase, options: HarnessOptions = {}) {
   let profiles = resolveProfiles({ product: profile })
   const authEntered = Promise.withResolvers<undefined>()
   const authRelease = Promise.withResolvers<undefined>()
-  let authCalls = 0
+  // Catalog probes now resolve credentials too. Arm the gate only once the
+  // selected replacement stream has passed its final model guard.
+  let targetStreams = 0
+  let gateSdkAuth = false
+  ctx.on('llm/stream', (request, next) => {
+    if (request.model === target && ++targetStreams === options.gateTargetStream) gateSdkAuth = true
+    return next()
+  })
   const adapter = new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => {
-    authCalls++
-    if (options.authGate && authCalls === (options.authGateAt ?? 2)) { authEntered.resolve(undefined); await authRelease.promise }
+    if (gateSdkAuth) {
+      gateSdkAuth = false
+      authEntered.resolve(undefined)
+      await authRelease.promise
+    }
     return 'synthetic-key'
   }, auth: memoryAuth() })
   ctx.llm.registerAdapter(['product'], adapter)
   ctx.tools.register(defineContentToolFixture({ name: 'echo', description: 'echo', parameters: {},
     async execute() { return [{ type: 'text', text: 'echo' }] } }))
-  let mounted: ReturnType<typeof createSessionTestRemote> | undefined
-  const mount = Object.assign((owner: Context) => {
-    mounted = createSessionTestRemote(owner, { defaultModelSelection: () => ({ provider: 'product', model: target }), cwd: '/tmp' })
+  let mounted: Awaited<ReturnType<typeof createSessionTestRemote>> | undefined
+  const mount = Object.assign(async (owner: Context) => {
+    mounted = await createSessionTestRemote(owner, {
+      defaultModelSelection: () => ({ provider: 'product', model: target }), cwd: '/tmp',
+      ...options.receiptOnly ? { managedTextRetry: { maxRetries: 0 } } : {},
+    })
   }, { inject: SessionController.inject.filter(key => ctx.get(key) !== undefined) })
   const apiFiber = await ctx.plugin(mount)
   if (mounted === undefined) throw new Error('Expected the API plugin owner')
@@ -172,7 +191,7 @@ describe('accepted human request with actual Go zero-send proof', () => {
       const assembled = await next()
       const selected = f.ctx.sessionProjections.snapshot(f.agent.session).values.modelSelection?.next?.model
       return selected === f.target ? { ...assembled,
-        sections: [...assembled.sections, { name: 'large-reassembled-context', text: '界'.repeat(160_000) }] } : assembled
+        sections: [...assembled.sections, { name: 'large-reassembled-context', order: 0, text: '界'.repeat(160_000) }] } : assembled
     })
     const entered = Promise.withResolvers<undefined>()
     const gate = Promise.withResolvers<undefined>()
@@ -226,7 +245,7 @@ describe('accepted human request with actual Go zero-send proof', () => {
   })
 
   it('carries the API lifetime into SDK authentication so unloading after the guard cannot dispatch later', async () => {
-    const f = await harness(captured('missing channel'), { authGate: true })
+    const f = await harness(captured('missing channel'), { gateTargetStream: 1 })
     const aborted = Promise.withResolvers<undefined>()
     let replacementSignal: AbortSignal | undefined
     f.ctx.on('llm/stream', (request, next) => {
@@ -251,7 +270,7 @@ describe('accepted human request with actual Go zero-send proof', () => {
   })
 
   it('keeps the recovered owner through a tool continuation and cancels step-two authentication before dispatch', async () => {
-    const f = await harness(captured('missing channel'), { toolRound: true, authGate: true, authGateAt: 3 })
+    const f = await harness(captured('missing channel'), { toolRound: true, gateTargetStream: 2 })
     const aborted = Promise.withResolvers<undefined>()
     let continuationSignal: AbortSignal | undefined
     let targetAttempts = 0
@@ -311,10 +330,23 @@ describe('accepted human request with actual Go zero-send proof', () => {
     }
   })
 
-  it.each(['legacy request unchanged', 'provider spoofed receipt', 'provider timeout', 'partial output'])('does not reselect or SDK-retry %s', async (name) => {
-    const f = await harness(captured(name))
+  // Zero disables the Session's independent transient-text policy. The
+  // gateway's proof-based recovery and the actual SDK policy remain in force.
+  it('still reselects after a proved zero-send refusal in receipt-only mode', async () => {
+    const f = await harness(captured('missing channel'), { receiptOnly: true })
+    await f.run()
+    expect(f.wire.map(row => row.model)).toEqual([f.source, f.target])
+    expect(f.replayed.map(row => [row.provider_posts, row.consumption_logs])).toEqual([[0, 0], [1, 1]])
+    expect(f.agent.session.snapshotEvents().filter(event => event.type === 'llm/retry')).toHaveLength(0)
+  })
+
+  it.each(['legacy request unchanged', 'provider spoofed receipt', 'provider timeout', 'partial output'])('does not reselect or SDK-retry %s in receipt-only mode', async (name) => {
+    const f = await harness(captured(name), { receiptOnly: true })
     await f.run()
     expect(f.transport).toHaveBeenCalledOnce()
+    expect(f.replayed).toEqual([captured(name)])
+    expect(f.ctx.llm.providerRetryPolicy('product')).toMatchObject({ mode: 'normal', maxRetries: 0, retryableCodes: [] })
+    expect(f.agent.session.snapshotEvents().filter(event => event.type === 'llm/retry' || event.type === 'llm/retry-started')).toHaveLength(0)
     expect(f.agent.session.requestHeader()?.config.model).toBe(f.source)
   })
 

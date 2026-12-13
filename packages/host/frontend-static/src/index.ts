@@ -1,23 +1,27 @@
 /**
  * @deepseek-ai/dsh-host-frontend-static — SPA dist server over the webserver
- * fallback seat: serves the built frontend directory with explicit index
- * entry points. A readable index renders at the dist root and configured index
- * path; missing paths return 404, traversal outside the dist root is 403,
- * unknown extensions ship as octet-stream, and non-GET/HEAD is 405. Every
- * index response first passes Connection's browser authentication, then the
- * webserver's index render (structured injection rows, then raw taps).
- * Non-index assets stay public. The dist location is workspace knowledge of
- * the composing application, so `distIndex` is typically supplied through a
- * `!!js` expression, never hardcoded by a deployment.
+ * fallback seat: a webserver resource serving the built frontend directory
+ * with explicit index entry points. A readable index renders at the dist root
+ * and configured index path; missing paths return 404, traversal outside the
+ * dist root is 403, unknown extensions ship as octet-stream, and non-GET/HEAD
+ * is 405. An HTTP index request first passes Connection's browser
+ * authentication and renders for its admitted Peer; an in-process read renders
+ * for the Peer its caller admitted. Both renders go through the webserver's
+ * index render (structured injection rows, then raw taps). Non-index assets
+ * stay public; every file other than the index carries a weak ETag with
+ * `cache-control: no-cache` and answers a matching `If-None-Match` with 304,
+ * while the index carries no cache headers. The dist location is workspace
+ * knowledge of the composing application, so `distIndex` is typically
+ * supplied through a `!!js` expression, never hardcoded by a deployment.
  * @module @deepseek-ai/dsh-host-frontend-static
  */
 
-import type { ServerResponse } from 'node:http'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type {} from '@deepseek-ai/dsh-client-connection'
+import type { PeerScope } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 
 /** Stable Cordis plugin name. */
@@ -42,8 +46,9 @@ const MIME: Record<string, string> = {
   '.html': HTML_MIME,
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml',
+  // Launchers require an image Content-Type for the install icons.
   '.png': 'image/png',
+  '.svg': 'image/svg+xml',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
@@ -81,102 +86,109 @@ function mediaRange(value: string, size: number): readonly [number, number] | nu
   return [start, Math.min(end, size - 1)]
 }
 
-/**
- * Serve one GET/HEAD static request from the dist root.
- * @param pathname - decoded URL pathname of the request.
- * @param res - the node:http response to write.
- * @param distRoot - absolute dist root directory (resolved by the caller).
- * @param distIndex - absolute path of index.html inside distRoot.
- * @param authorizeIndex - authenticates an index response before its bytes are read.
- * @param renderIndex - produces the index.html body (structured injection
- * rendering) for the dist root and configured index path.
- * @param request - optional method and Range header; recognized media supports one byte range, and HEAD omits the body.
- */
-export async function serveStatic(
-  pathname: string, res: ServerResponse, distRoot: string, distIndex: string,
-  authorizeIndex: () => boolean,
-  renderIndex: () => Promise<string>,
-  request: { readonly method?: string; readonly range?: string | undefined } = {},
-): Promise<void> {
-  const target = resolve(normalize(join(distRoot, pathname)))
-  // Traversal rejection: the target must be distRoot itself (`/`) or stay under
-  // it. `sep`, not '/': resolve() emits backslash paths on Windows, where a '/'
-  // suffix would reject every legitimate subpath as traversal.
-  if (target !== distRoot && !target.startsWith(distRoot + sep)) {
-    res.writeHead(403)
-    res.end()
-    return
-  }
-  let body: string | Buffer
-  let type: string
-  const index = target === distRoot || target === distIndex
-  try {
-    if (index) {
-      if (!authorizeIndex()) return
-      body = await renderIndex()
-      type = HTML_MIME
-    } else {
-      body = await readFile(target)
-      type = MIME[extname(target).toLowerCase()] ?? 'application/octet-stream'
-    }
-  } catch (error) {
-    // Only absent or non-file targets are 404; other filesystem failures reach
-    // the webserver's request-failure handling.
-    if (!STATIC_MISS_CODES.has((error as NodeJS.ErrnoException).code)) throw error
-    res.writeHead(404)
-    res.end()
-    return
-  }
-  const media = !index && (type.startsWith('image/') || type.startsWith('video/'))
-  const size = Buffer.byteLength(body)
-  if (media && request.range !== undefined && Buffer.isBuffer(body)) {
-    const range = mediaRange(request.range, size)
-    if (range === null) {
-      res.writeHead(416, { 'content-type': type, 'accept-ranges': 'bytes', 'content-range': `bytes */${String(size)}`, 'content-length': '0' })
-      res.end()
-      return
-    }
-    const [start, end] = range
-    res.writeHead(206, { 'content-type': type, 'accept-ranges': 'bytes',
-      'content-range': `bytes ${String(start)}-${String(end)}/${String(size)}`, 'content-length': String(end - start + 1) })
-    res.end(request.method === 'HEAD' ? undefined : body.subarray(start, end + 1))
-    return
-  }
-  res.writeHead(200, { 'content-type': type, 'content-length': String(size), ...media ? { 'accept-ranges': 'bytes' } : {} })
-  res.end(request.method === 'HEAD' ? undefined : body)
+/** A Response body that is `bytes` itself, without the copy a buffer body gets. */
+function bytesBody(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes)
+      controller.close()
+    },
+  })
 }
 
 /**
- * Claim the webserver fallback seat and serve the dist.
- * @param ctx - plugin context carrying the webServer service.
+ * Answer one GET or HEAD dist request; the webserver answers any other method
+ * with 405 before a resource runs. A malformed percent-escape or a filesystem
+ * failure other than a missing or non-file target rejects.
+ * @param request - the request; reads the method, URL path, cache validators, and optional media range.
+ * @param distRoot - absolute dist root directory (resolved by the caller).
+ * @param distIndex - absolute path of index.html inside distRoot.
+ * @param renderIndex - present for index requests to turn the raw index.html
+ * into the served document; omitted for ordinary static files.
+ * @returns the dist response; a HEAD response carries the GET status and
+ * headers without a body. A file other than the index carries
+ * `cache-control: no-cache` and a weak ETag from a SHA-1 of its bytes, and a
+ * request whose `If-None-Match` equals that ETag receives an empty 304.
+ */
+async function serveStatic(
+  request: Request, distRoot: string, distIndex: string,
+  renderIndex?: (html: string) => string,
+): Promise<Response> {
+  const target = resolve(normalize(join(distRoot, decodeURIComponent(new URL(request.url).pathname))))
+  // Traversal rejection: the target must be distRoot itself (`/`) or stay under
+  // it. `sep`, not '/': resolve() emits backslash paths on Windows, where a '/'
+  // suffix would reject every legitimate subpath as traversal.
+  if (target !== distRoot && !target.startsWith(distRoot + sep)) return new Response(null, { status: 403 })
+  let body: string | Uint8Array<ArrayBuffer>
+  let headers: Record<string, string>
+  try {
+    if (renderIndex !== undefined) {
+      const html = await readFile(distIndex, 'utf8')
+      request.signal.throwIfAborted()
+      body = renderIndex(html)
+      headers = { 'content-type': HTML_MIME }
+    } else {
+      body = await readFile(target)
+      // Weak: gzip changes the transferred bytes.
+      const cache = { 'cache-control': 'no-cache', etag: `W/"${createHash('sha1').update(body).digest('base64url')}"` }
+      if (request.headers.get('if-none-match') === cache.etag) return new Response(null, { status: 304, headers: cache })
+      const type = MIME[extname(target).toLowerCase()] ?? 'application/octet-stream'
+      headers = { 'content-type': type, ...cache }
+      if (type.startsWith('image/') || type.startsWith('video/')) {
+        const size = body.byteLength
+        headers['accept-ranges'] = 'bytes'
+        headers['content-length'] = String(size)
+        const rangeHeader = request.headers.get('range')
+        if (rangeHeader !== null) {
+          const range = mediaRange(rangeHeader, size)
+          if (range === null) {
+            headers['content-range'] = `bytes */${String(size)}`
+            headers['content-length'] = '0'
+            return new Response(null, { status: 416, headers })
+          }
+          const [start, end] = range
+          headers['content-range'] = `bytes ${String(start)}-${String(end)}/${String(size)}`
+          headers['content-length'] = String(end - start + 1)
+          return new Response(request.method === 'HEAD' ? null : bytesBody(body.subarray(start, end + 1)), { status: 206, headers })
+        }
+      }
+    }
+  } catch (error) {
+    // Only absent or non-file targets are 404; other filesystem failures reach
+    // the caller, which the webserver answers with 400 over HTTP.
+    if (!STATIC_MISS_CODES.has((error as NodeJS.ErrnoException).code)) throw error
+    return new Response(null, { status: 404 })
+  }
+  if (request.method === 'HEAD') return new Response(null, { status: 200, headers })
+  return new Response(typeof body === 'string' ? body : bytesBody(body), { status: 200, headers })
+}
+
+/**
+ * Claim the webserver fallback seat with a resource serving the dist.
+ * @param ctx - plugin context carrying the webServer and connection services.
  * @param config - validated {@link Config}.
  */
 export function apply(ctx: Context, config: Config): void {
   const distIndex = config.distIndex
   const distRoot = dirname(distIndex)
-  // Insert after all index transforms so the base precedes every resource reference.
-  const renderIndex = async (): Promise<string> => {
-    const body = ctx.webServer.renderIndex(await readFile(distIndex, 'utf8'))
-    return body.replace(/<head(?:\s[^>]*)?>/i, open => `${open}<base href="./">`)
-  }
-  ctx.effect(() => ctx.webServer.registerFallback(async (req, res) => {
-    // Non-GET/HEAD without a matching named route is 405 (fallback-only
-    // semantics: named routes own their method handling).
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405)
-      res.end()
-      return
-    }
-    /* v8 ignore next -- node:http always sets url on server requests */
-    const rawPath = new URL(req.url ?? '/', 'http://x').pathname
-    await serveStatic(
-      decodeURIComponent(rawPath),
-      res,
-      distRoot,
-      distIndex,
-      () => ctx.connection.authorizeIndex(req, res),
-      renderIndex,
-      { method: req.method, range: req.headers.range },
-    )
+  ctx.effect(() => ctx.webServer.registerFallback({
+    auth: (request) => {
+      const target = resolve(normalize(join(distRoot, decodeURIComponent(request.url.pathname))))
+      return target === distRoot || target === distIndex ? 'required' : 'anonymous'
+    },
+    resource: (request, peer) => {
+      request.signal.throwIfAborted()
+      const target = resolve(normalize(join(distRoot, decodeURIComponent(new URL(request.url).pathname))))
+      if (target !== distRoot && target !== distIndex) return serveStatic(request, distRoot, distIndex)
+      // WebServer admits every index request before invoking this resource.
+      const pagePeer = peer as PeerScope
+      const render = (html: string): string => {
+        request.signal.throwIfAborted()
+        pagePeer.signal.throwIfAborted()
+        return ctx.webServer.renderIndex(html, pagePeer)
+          .replace(/<head(?:\s[^>]*)?>/i, open => `${open}<base href="./">`)
+      }
+      return serveStatic(request, distRoot, distIndex, render)
+    },
   }), 'frontend-static: fallback seat')
 }

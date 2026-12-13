@@ -9,26 +9,38 @@
     "src/index.ts",
     "src/types.ts",
     "src/remote-events.ts",
+    "src/session-resource.ts",
     "src/agent.ts",
     "src/assistant-stream.ts",
     "src/catalog.ts",
     "src/commands.ts",
+    "src/control.ts",
+    "src/history.ts",
+    "src/history/controller.ts",
+    "src/history/listener.ts",
+    "src/history/assistant-stream.ts",
+    "src/state/controller.ts",
+    "src/state/listener.ts",
+    "src/web/controller.ts",
+    "src/list.ts",
+    "src/media-references.ts",
+    "src/archived-session-gate.ts",
+    "src/skill-catalog.ts",
+    "src/continuation.ts",
     "src/prompt-input-context.ts",
     "src/prompt-model.ts",
     "src/request-model-recovery.ts",
-    "src/control.ts",
-    "src/file-references.ts",
-    "src/history.ts",
-    "src/list.ts",
-    "src/media-references.ts",
-    "src/model-selection-projection.ts",
-    "src/archived-session-gate.ts",
-    "src/skill-catalog.ts",
     "src/peer-sessions.ts",
     "src/peer-projection.ts",
     "src/peer-types.ts"
   ],
   "references": [
+    {
+      "path": "../gateway/tsconfig.host.json"
+    },
+    {
+      "path": "../../util/timeout"
+    },
     {
       "path": "../../../vendor/cordis"
     },
@@ -48,7 +60,7 @@
       "path": "../../core/session"
     },
     {
-      "path": "../../context/file-reference"
+      "path": "../../core/session-store"
     },
     {
       "path": "../../attachment/attachment"
@@ -72,13 +84,7 @@
       "path": "../../llm/llm"
     },
     {
-      "path": "../../llm/token-meter"
-    },
-    {
       "path": "../../util/deque"
-    },
-    {
-      "path": "../../util/native-command"
     },
     {
       "path": "../../preset/agent-preset-registry"
@@ -88,9 +94,6 @@
     },
     {
       "path": "../../session/session-projection"
-    },
-    {
-      "path": "../../session/session-projection-cache"
     },
     {
       "path": "../../session/session-title"
@@ -114,6 +117,9 @@
       "path": "../../typert/protocol"
     },
     {
+      "path": "../remote-access/tsconfig.host.json"
+    },
+    {
       "path": "../../typert/registry"
     },
     {
@@ -121,6 +127,18 @@
     },
     {
       "path": "../../session/working-directory"
+    },
+    {
+      "path": "../../util/brand"
+    },
+    {
+      "path": "../../llm/token-meter"
+    },
+    {
+      "path": "../settings-controller"
+    },
+    {
+      "path": "../../session/session-projection-cache"
     }
   ]
 }

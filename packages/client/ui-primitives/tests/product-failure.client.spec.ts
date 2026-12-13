@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { productFailureKind } from '../src/product-failure.ts'
+import { productFailureKind } from '../src/client/product-failure.ts'
 
 describe('product failure presentation', () => {
   it.each(['AUTH', 'QUOTA', 'unknown', undefined, null])(

@@ -1,6 +1,7 @@
 - banner:
   - navigation "Session hierarchy": Use the bash tool to
   - text: Standard mode
+  - button "Session panel"
   - button "More actions"
   - button "Open right sidebar"
 - text: "Use the bash tool to run exactly: echo WEB_E2E_OK. Then reply with the single word DONE and stop. {{clock}}"
@@ -8,20 +9,31 @@
 - status: Completed
 - button "Completed in {{duration}}" [expanded]
 - button "Ran commands" [expanded]
+- button "Context injection runtime-context"
+- button "Context injection skill-catalog"
+- button "Context injection time-context"
 - button "Think The user wants me to run a simple bash command and reply with \"DONE\"."
 - button "Bash Echo the test string"
 - button "Think The command executed successfully and output \"WEB_E2E_OK\". I just need to reply with \"DONE\"."
 - paragraph: DONE
+- button "This turn’s reply credits：Statistics not ready": This turn’s reply credits Statistics not ready
+- button "Refresh reply credits": Refresh credits
+- status: Statistics not ready. Refresh later.
 - button "Copy"
 - button "Good response"
 - button "Bad response"
 - button "Branch into a new conversation"
 - text: {{clock}}
+- button "Workspace examples"
 - textbox "Message or run a task, / commands, @ files or sessions"
 - button "Add files or run commands"
 - 'button "Access mode, current: Workspace Write"': Workspace Write
+- button "Image/video defaults": Creation
 - button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
 - button "Voice input"
 - button "Send message" [disabled]
 - button "1 turns 2 steps"
+- button "Current chat reply credits：Statistics not ready": Current chat reply credits Statistics not ready
+- button "Refresh reply credits": Refresh credits
+- status: Statistics not ready. Refresh later.
 - button "6% of context used": 6%

@@ -745,3 +745,11 @@ export const zh: Record<DemandLocaleKey, string> = {
   requestReadOnly: '此需求当前无法发送消息',
   dateLocale: 'zh-CN',
 }
+
+/** Yunshu currently ships Chinese and English copy for this feature. */
+export const ja = en
+export const es = en
+export const fr = en
+export const de = en
+export const ru = en
+export const pt = en

@@ -1,6 +1,6 @@
 /** Opt-in directory navigation for files beyond the library's bounded initial scan. */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Button, FileTypeIcon, IconFolderOpenRegular, Modal, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Button, FileTypeIcon, IconFolderOpenRegular, Modal, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ArtifactEntry, ArtifactsInjected } from './ArtifactsPage.tsx'
 import type { ArtifactErrorCode, ArtifactWorkspace, WorkspaceListing } from './api.ts'
 import css from './ArtifactsPage.module.css'
@@ -69,7 +69,11 @@ export function ArtifactFinder({ roots, workspaces, readWorkspace, readRootDirec
     return () => { controller.abort() }
   }, [source, directory, offset, revision, key, readWorkspace, readRootDirectory])
 
-  const navigate = (next: string): void => { setDirectory(next); setOffset(0) }
+  const navigate = useCallback((next: string): void => { setDirectory(next); setOffset(0) }, [])
+  const goUp = useCallback(() => { navigate(current?.parentDirectory ?? '') }, [navigate, current?.parentDirectory])
+  const goRoot = useCallback(() => { navigate('') }, [navigate])
+  const refresh = useCallback(() => { setRevision(value => value + 1) }, [])
+  const loadMore = useCallback(() => { setOffset(current?.nextOffset ?? 0) }, [current?.nextOffset])
   return <Modal open title={t('finder.title')} description={t('finder.hint')} closeLabel={t('close')} onClose={close}>
     <div className={css.form}>
       <label className={css.finderSource}>
@@ -83,13 +87,13 @@ export function ArtifactFinder({ roots, workspaces, readWorkspace, readRootDirec
       </label>
       <div className={css.finderNavigation}>
         {directory !== '' && <>
-          <Button size="sm" variant="ghost" disabled={loading} onClick={() => { navigate(current?.parentDirectory ?? '') }}>{t('finder.parent')}</Button>
-          <Button size="sm" variant="ghost" disabled={loading} onClick={() => { navigate('') }}>{t('finder.root')}</Button>
+          <Button size="sm" variant="ghost" disabled={loading} onClick={goUp}>{t('finder.parent')}</Button>
+          <Button size="sm" variant="ghost" disabled={loading} onClick={goRoot}>{t('finder.root')}</Button>
         </>}
         <span className={css.rowName}>{directory === '' ? t('finder.root') : directoryName(directory)}</span>
       </div>
       {error !== null && <div className={css.banner} data-tone="error" role="alert">
-        {t(`error.${error}`)} <Button size="sm" disabled={loading} onClick={() => { setRevision(value => value + 1) }}>{t('refresh')}</Button>
+        {t(`error.${error}`)} <Button size="sm" disabled={loading} onClick={refresh}>{t('refresh')}</Button>
       </div>}
       <div className={css.finderListing} aria-busy={loading}>
         {loading && current === null && <TextShimmer active className={css.hint}>{t('loading')}</TextShimmer>}
@@ -113,7 +117,7 @@ export function ArtifactFinder({ roots, workspaces, readWorkspace, readRootDirec
           && <p className={css.hint}>{t('finder.empty')}</p>}
       </div>
       {current?.nextOffset !== undefined && current.nextOffset !== null && <Button variant="outline" size="sm" disabled={loading}
-        onClick={() => { setOffset(current.nextOffset ?? 0) }}>{t('finder.more')}</Button>}
+        onClick={loadMore}>{t('finder.more')}</Button>}
       {current?.truncated === true && current.nextOffset === undefined && <p className={css.hint}>{t('truncated')}</p>}
     </div>
   </Modal>

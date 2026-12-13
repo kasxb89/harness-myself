@@ -1,8 +1,8 @@
 /** Shared PDF reader with separate tab-state and artifact-URL adapters. */
 import { useCallback, useEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, type RefCallback } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
-import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import type { DocumentPreviewProps } from '../document/contract.ts'
 import type { PdfStore, PdfView } from './store.ts'
 import { renderPdfPage, type PdfDocument } from './document.ts'
@@ -104,10 +104,11 @@ function ArtifactPdfSource(props: ArtifactPdfBodyProps & { readonly loading: Rea
     )
     return () => { pending.abort() }
   }, [props.url, props.maxBytes, attempt])
+  const retry = useCallback(() => { setAttempt(value => value + 1) }, [])
   if (load === undefined) return props.loading
   if ('error' in load) return <div className={css.status} role="alert">
     <span>{props.t(load.error.code)}</span>
-    <Button size="sm" onClick={() => { setAttempt(value => value + 1) }}>{props.t('retry')}</Button>
+    <Button size="sm" onClick={retry}>{props.t('retry')}</Button>
   </div>
   return <PdfReader data={load.data} signal={load.signal} view={view} onPageVisible={pageVisible}
     onPreference={setPreference} scrollportRef={ignoreScrollport} loading={props.loading}
@@ -147,12 +148,13 @@ export function PdfReader(props: PdfReaderProps): ReactNode {
       void session.dispose()
     }
   }, [data, signal, attempt])
+  const retry = useCallback(() => { setAttempt(value => value + 1) }, [])
   if (data === undefined) return <p className={css.status} role="alert">{t('unsupported')}</p>
   if (load?.data !== data) return props.loading
   if (load.kind === 'failed') {
     return <div className={css.status} role="alert">
       <span>{failureText(load.error, t)}</span>
-      <Button size="sm" onClick={() => { setAttempt(value => value + 1) }}>{t('retry')}</Button>
+      <Button size="sm" onClick={retry}>{t('retry')}</Button>
     </div>
   }
   const pages = <section className={css.body} data-pdf-preview>
@@ -184,12 +186,13 @@ function PdfPage({ document, page, requested: initiallyRequested, onVisible, sig
   const [width, setWidth] = useState<number>()
   const [requested, setRequested] = useState(initiallyRequested)
   const [visible, setVisible] = useState(initiallyRequested)
-  const renderedZoom = useRef<number>()
+  const renderedZoom = useRef<number>(undefined)
   const pendingRender = useRef(Promise.resolve())
-  const textTask = useRef<ReturnType<ReturnType<typeof pdfTextRenderer>>>()
+  const textTask = useRef<ReturnType<ReturnType<typeof pdfTextRenderer>>>(undefined)
   const [state, setState] = useState<'loading' | 'ready'>('loading')
   const [failure, setFailure] = useState<{ readonly error: unknown }>()
   const [attempt, setAttempt] = useState(0)
+  const retry = useCallback(() => { setAttempt(value => value + 1) }, [])
   useEffect(() => {
     // A zoomed canvas can remain visible after its narrower page wrapper has
     // scrolled out horizontally. Observe the displayed page once it is ready.
@@ -261,7 +264,7 @@ function PdfPage({ document, page, requested: initiallyRequested, onVisible, sig
       : <div className={css.placeholder} />)}
     {failure !== undefined && <div className={css.status} role="alert">
       <span>{failureText(failure.error, t)}</span>
-      <Button size="sm" onClick={() => { setAttempt(value => value + 1) }}>{t('retry')}</Button>
+      <Button size="sm" onClick={retry}>{t('retry')}</Button>
     </div>}
     <div className={`${css.surface} ${zoomSurfaceClass}`} data-document-zoom-surface
       style={{ '--document-zoom-width': `${width ?? 0}px` } as CSSProperties}

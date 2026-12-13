@@ -1,5 +1,6 @@
 /** Live root-chat observations from Agent activity and owned media jobs. @module */
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-subagent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { JobId, JobRegistry } from '@deepseek-ai/dsh-jobs'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -62,20 +63,17 @@ export function attachGenerationActivityRuntime(
   const snapshot = (scope: Context) => {
     const agents = scope.agents
     const live = agents.list()
-    const roots = new Set(agents.roots())
-    const rootOf = (agent: Agent): Agent | undefined => {
-      if (!live.includes(agent)) return undefined
-      const visited = new Set<Agent>()
-      let owner: Agent | undefined = agent
-      while (owner !== undefined && !visited.has(owner)) {
-        if (roots.has(owner)) return owner
-        visited.add(owner)
-        const child: Agent = owner
-        owner = live.find(candidate => agents.isOwnedBy(child.id, candidate))
-      }
-      return undefined
+    const tree = scope.get('subagents')
+    // Materialize every ownership edge before reconciling leases. Even an idle
+    // Agent losing its runtime root must not turn a partial read into a release.
+    const members = new Set(live)
+    const roots = new Map<Agent, Agent>()
+    for (const agent of live) {
+      if (tree === undefined && agent.session.header.origin === 'subagent') continue
+      const root = tree?.rootOf(agent) ?? agent
+      if (members.has(root)) roots.set(agent, root)
     }
-    return { live, rootOf }
+    return { live, rootOf: (agent: Agent) => roots.get(agent) }
   }
   const rootSessionId = (raw: SessionId): SessionId | undefined => {
     const scope = agentsContext

@@ -1,5 +1,5 @@
 
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PromptAssistKey } from './locales.ts'
 import type { PromptAssistOwner } from './index.ts'
 

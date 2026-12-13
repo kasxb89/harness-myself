@@ -4,6 +4,7 @@ import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
 import { LlmError, isAgentLoopRequest, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-token-meter'
+import type { PeerSessions } from './peer-sessions.ts'
 import { ApiSessionAgentController, hasApiSessionSubagentOwner } from './agent.ts'
 import { awaitPromptModel, recoverPromptModel, refreshPromptModelConfiguration } from './prompt-model.ts'
 import type {} from './peer-projection.ts'
@@ -53,9 +54,12 @@ const TRANSIENT_TEXT_CODES = [
  * Receipts govern model reassembly; only typed transient text failures enter automatic retry.
  * @param ctx - Session Controller owner, including its lifetime and account-binding event.
  * @param agents - Session-local model selection owner; global defaults are never saved here.
+ * @param peers - Owner of current human and relay authority.
  * @param config - Capped backoff and optional same-step recovery budget; zero preserves receipt-only recovery.
  */
-export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAgentController, config: ManagedTextRetryConfig = {}): void {
+export function registerRequestModelRecovery(
+  ctx: Context, agents: ApiSessionAgentController, peers: PeerSessions, config: ManagedTextRetryConfig = {},
+): void {
   const maxRetries = config.maxRetries
   const backoff = { initialDelayMs: config.initialDelayMs ?? 1000, maxDelayMs: config.maxDelayMs ?? 10000 }
   const policy = resolveRetryPolicy(maxRetries === undefined ? { mode: 'always', backoff }
@@ -74,7 +78,7 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
 
   function assertGuard(agent: Agent, guard: RecoveryGuard, signal: AbortSignal, incomingStep?: number): void {
     signal.throwIfAborted()
-    const authority = ctx.sessionProjections.stateOf(agent.session, 'peerSessionRelay')
+    const authority = peers.state(agent)
     const attempt = attempts.get(agent)
     const step = incomingStep ?? attempt?.step
     if (guard.owner !== owner() || authority?.open !== true || authority.turn !== guard.turn
@@ -126,8 +130,8 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
       || model === undefined || captured.turn !== turn || captured.step !== step
       || captured.provider !== provider || captured.model !== model || captured.managedScope === undefined
       || captured.owner === undefined || captured.owner === 'signed-out'
-      || hasApiSessionSubagentOwner(ctx, agent.session, agent) || ctx.get('tokenMeter') === undefined) return
-    const authority = ctx.sessionProjections.stateOf(agent.session, 'peerSessionRelay')
+      || hasApiSessionSubagentOwner(agent.session) || ctx.get('tokenMeter') === undefined) return
+    const authority = peers.state(agent)
     if (authority?.open !== true || authority.turn !== turn || authority.human === undefined) return
     const guard: RecoveryGuard = {
       turn, step, provider, model, owner: captured.owner, managedScope: captured.managedScope,
@@ -182,14 +186,13 @@ export function registerRequestModelRecovery(ctx: Context, agents: ApiSessionAge
             : configurationChanged ? failure.status !== 400 : failure.status !== 400 && failure.status !== 503))
       || proof.origin !== 'https://8.133.202.230' || proof.managedScope !== captured.managedScope
       || captured.owner === undefined || captured.owner === 'signed-out' || captured.owner !== owner()
-      || hasApiSessionSubagentOwner(ctx, agent.session, agent)) return
+      || hasApiSessionSubagentOwner(agent.session)) return
     if (temporaryRefusal && maxRetries !== 0) return retryText(payload, next, captured)
     if (maxRetries !== undefined && maxRetries > 0 && captured.retries >= maxRetries) return
     const meter = ctx.get('tokenMeter')
     if (meter === undefined) return
     const capturedOwner = captured.owner
-    const authority = ctx.sessionProjections.stateOf(agent.session, 'peerSessionRelay')
-    if (authority === undefined) throw new Error('api-session: required peerSessionRelay projection is not registered')
+    const authority = peers.state(agent)
     if (!authority.open || authority.turn !== turn || authority.human === undefined) return
     const human = authority.human
     const assertCurrent = (): void => {

@@ -1,9 +1,14 @@
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { liveTree } from './fixtures/live-tree.ts'
+import { mediaSession } from './fixtures/session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { agentEvents, type Agent, type AgentStatus } from '@deepseek-ai/dsh-agent'
 import LocalJobs from '@deepseek-ai/dsh-jobs-local'
 import type { JobKind, JobOutcome } from '@deepseek-ai/dsh-jobs'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { attachGenerationActivityRuntime, type GenerationActivityRuntime } from '../src/generation-activity-runtime.ts'
 
 const owned: Context[] = []
@@ -14,12 +19,12 @@ afterEach(async () => {
 
 function makeAgent(ctx: Context, name: string, status: AgentStatus = 'idle', lineage?: SessionId) {
   const id = SessionId(name)
-  const session = Session.create(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false,
+  const session = mediaSession(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false,
     ...lineage === undefined ? {} : { parentSession: lineage } })
   const unsupported = (): never => { throw new Error('Fixture Inbox is not mutable') }
   let state = status
   const agent: Agent = {
-    id, session, ctx, options: {}, get status() { return state },
+    id, session, ctx, options: {}, model: unsupportedModel(), get status() { return state },
     inbox: { nextTurn: [], nextStep: [], clear: unsupported, append: unsupported, prepend: unsupported,
       replace: unsupported, remove: unsupported, splice: unsupported },
     send() {}, followup() {}, steer() {}, inject() {}, cancel() {}, whenIdle: async () => {},
@@ -30,6 +35,9 @@ function makeAgent(ctx: Context, name: string, status: AgentStatus = 'idle', lin
 
 async function fixture(options: { lateServices?: boolean; beforeAttach?: (ctx: Context) => Promise<void> } = {}) {
   const ctx = new Context()
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
+  const enter = liveTree(ctx)
   owned.push(ctx)
   if (!options.lateServices) await ctx.plugin(AgentRegistry)
   await options.beforeAttach?.(ctx)
@@ -62,7 +70,7 @@ async function fixture(options: { lateServices?: boolean; beforeAttach?: (ctx: C
     setEpoch(value: string | undefined) { epoch = value; refresh() },
     failLookup(value: boolean) { lookupThrows = value; refresh() },
     async register(value: ReturnType<typeof makeAgent>, parent?: Agent) {
-      const detach = ctx.agents.enter(value.agent, parent)
+      const detach = enter(value.agent, parent)
       ctx.effect(() => detach, 'fixture Agent')
       await ctx.agents.announce(value.agent, 'startup')
       return detach
@@ -85,7 +93,7 @@ describe('Generation activity runtime roots', () => {
   it('includes already-running Agents in the initial synchronous snapshot', async () => {
     const f = await fixture({ beforeAttach: async (ctx) => {
       const root = makeAgent(ctx, 'existing', 'running')
-      const detach = ctx.agents.enter(root.agent, undefined)
+      const detach = ctx.agents.enter(root.agent)
       ctx.effect(() => detach, 'existing fixture Agent')
       await ctx.agents.announce(root.agent, 'startup')
     } })
@@ -228,12 +236,14 @@ describe('Generation activity runtime roots', () => {
     expect(f.observeChat).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['list', 'roots'] as const)('preserves known chats and pauses freshness when %s fails until a complete snapshot recovers', async (method) => {
+  it.each(['list', 'rootOf'] as const)('preserves known chats and pauses freshness when %s fails until a complete snapshot recovers', async (method) => {
     const f = await fixture()
     const root = makeAgent(f.ctx, 'root', 'running')
     await f.register(root)
     const release = f.releases[0]
-    const failure = vi.spyOn(f.ctx.agents, method).mockImplementation(() => { throw new Error('Snapshot unavailable') })
+    const unavailable = (): never => { throw new Error('Snapshot unavailable') }
+    const failure = method === 'list' ? vi.spyOn(f.ctx.agents, method).mockImplementation(unavailable)
+      : vi.spyOn(f.ctx.subagents, method).mockImplementation(unavailable)
     expect(() => { f.refresh() }).not.toThrow()
     expect(f.active.size).toBe(1)
     expect(release).not.toHaveBeenCalled()

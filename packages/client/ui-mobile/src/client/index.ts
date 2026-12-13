@@ -11,12 +11,12 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 import { MobilePage, type MobileInjected } from './MobilePage.tsx'
 import { FooterAction, type FooterInjected } from './FooterAction.tsx'
-import { en, NS, zh, type MobileKey } from './locales.ts'
+import { ja, es, fr, de, ru, pt, en, NS, zh, type MobileKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Mobile panel copy. */
     'mobile': MobileKey
@@ -64,7 +64,7 @@ function readImBridge(ctx: ClientContext): ImBridgeClient | undefined {
  */
 export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-mobile: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-mobile: dictionaries')
   const face: MobileInjected = {
     t: (key, values) => t(key as Parameters<typeof t>[0], values),
     renderChannelPanel: () => {
@@ -79,7 +79,7 @@ export function apply(ctx: ClientContext): void {
     locale: NS,
     inject: (): MobileInjected => face,
   }, MobilePage))
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+  ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
     name: 'sidebar.footer.action',
     id: PANEL_ID,
     order: 30,

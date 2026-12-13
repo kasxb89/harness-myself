@@ -8,9 +8,10 @@ import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { PeerSessionError, type PeerSessionSendRequest, type PeerSessionSummary } from '@deepseek-ai/dsh-api-session-controller'
 import { createUserMessage, MessageId, ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import Tools, { defineTool, type ToolExecution } from '@deepseek-ai/dsh-tools'
+import { createDetachedSession, mountAgentLoopTestDependencies, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { defineTool, type ToolExecution, type ToolExecutionInput, type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import * as Relay from '../src/index.ts'
 
 let ctx: Context | undefined
@@ -22,6 +23,26 @@ afterEach(async () => {
   if (root !== undefined) await rm(root, { recursive: true, force: true })
   root = undefined
 })
+
+// A model batch owns its root calls. Composite tools pass their live parent token
+// to the invocation stages directly, including the rejected post-completion call.
+async function execute(context: Context, input: ToolExecutionInput): Promise<ToolExecutionResult> {
+  if (input.parent !== undefined) {
+    const pipeline = new ToolExecutionPipeline(context, {
+      get: (name, scope) => context.tools.get(name, scope),
+    })
+    const prepared = await pipeline.prepare(input)
+    const outcome = prepared.kind === 'dispatch' ? await pipeline.dispatch(prepared.exec) : prepared
+    return pipeline.complete(prepared.exec, outcome)
+  }
+  const batch = await context.tools.execute({
+    calls: [{ type: 'tool-call', name: input.name, id: input.callId, arguments: JSON.stringify(input.arguments) }],
+    signal: input.signal,
+    ...input.agent === undefined ? {} : { agent: input.agent },
+  })
+  expect(batch.results).toHaveLength(1)
+  return batch.results[0]!.result
+}
 
 async function boot() {
   root = await mkdtemp(join(tmpdir(), 'dsh-session-relay-loader-'))
@@ -67,7 +88,8 @@ async function boot() {
   context.provide('userQuestions', {
     ask: async () => ({ answers: [{ id: 'cross-workspace-chat', selected: [approve ? '允许发送' : '取消'] }] }),
   } as never)
-  const modules = new Map<string, unknown>([['prompt', SystemPrompt], ['tools', Tools], ['relay', Relay]])
+  const modules = new Map<string, unknown>([['relay', Relay]])
+  await mountAgentLoopTestDependencies(context)
   await context.plugin(Loader)
   context.loader.internal = {
     version: 'v2', async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {
@@ -75,17 +97,17 @@ async function boot() {
       return modules.get(specifier)
     },
   } as NonNullable<typeof context.loader.internal>
-  await writeFile(join(root, 'cordis.yml'), '- name: prompt\n- name: tools\n- name: relay\n')
+  await writeFile(join(root, 'cordis.yml'), '- name: relay\n')
   const include = await import('@deepseek-ai/cordis-plugin-include')
   context.loader.builtins.include = include.default
   await context.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(join(root, 'cordis.yml')).href } })
   await context.loader.await()
-  const session = Session.create(SessionId('caller'), [], {
+  const session = await createDetachedSession(context, { id: SessionId('caller'), header: {
     version: SESSION_FORMAT_VERSION, id: SessionId('caller'), createdAt: 0, cwd: '/workspace', isSeeded: false,
-  })
+  } })
   const unavailable = (): never => { throw new Error('Fixture inbox is immutable') }
   const agent: Agent = {
-    id: session.id, session, ctx: context, options: {}, status: 'running',
+    id: session.id, session, model: unsupportedModel(), ctx: context, options: {}, status: 'running',
     inbox: { nextTurn: [], nextStep: [], clear: unavailable, append: unavailable, prepend: unavailable,
       replace: unavailable, remove: unavailable, splice: unavailable },
     send: unavailable, followup: unavailable, steer: unavailable, inject: unavailable, cancel: unavailable,
@@ -100,7 +122,7 @@ async function boot() {
     rootCalls.set(callId, event.seq)
     return callId
   }
-  const call = (name: string, args: unknown, callId = log(name, args)) => context.tools.execute({
+  const call = (name: string, args: unknown, callId = log(name, args)) => execute(context, {
     callId, name, arguments: args, agent, signal: new AbortController().signal,
   })
   return { context, agent, sent, confirmations, call, log,
@@ -111,7 +133,7 @@ async function boot() {
 describe('ordinary chat tools through Loader', () => {
   it('registers bounded structured reads and replayable Chinese tool cards', async () => {
     const { context, call } = await boot()
-    expect(context.tools.schemas().map(schema => schema.name)).toEqual(['session_list', 'session_read', 'session_send_message'])
+    expect((await context.systemPrompt.assemble()).tools.map(schema => schema.name)).toEqual(['session_list', 'session_read', 'session_send_message'])
     const listed = await call('session_list', { limit: 1 })
     expect(listed.isError).toBe(false)
     expect(listed.value).toEqual({ items: [{ sessionId: 'recipient', title: 'Video work', cwd: '/other', running: true }], nextOffset: 1 })
@@ -124,11 +146,11 @@ describe('ordinary chat tools through Loader', () => {
     expect(send?.presentResult?.({ session_id: 'recipient', message: 'Update' },
       { content: [], isError: false, meta: { status: 'accepted', delivery: 'queue' } }))
       .toEqual({ card: 'generic', title: '消息已受理，等待目标聊天处理' })
-    expect(context.tools.schemas()).toMatchSnapshot()
+    expect((await context.systemPrompt.assemble()).tools).toMatchSnapshot()
     const entry = [...context.loader.entries()].find(item => item.options.name === 'relay')
     if (entry?.fiber === undefined) throw new Error('Relay fixture did not load')
     await entry.fiber.dispose()
-    expect(context.tools.schemas()).toEqual([])
+    expect((await context.systemPrompt.assemble()).tools).toEqual([])
   })
 
   it('derives the sender and distinguishes a new same-text call from the original replay', async () => {
@@ -142,13 +164,16 @@ describe('ordinary chat tools through Loader', () => {
     expect(duplicate.value).toMatchObject({ duplicate: true })
     expect(independent.value).toMatchObject({ duplicate: false })
     expect(sent.every(item => item.caller === agent)).toBe(true)
-    expect(sent.map(item => item.request.submissionId)).toEqual(['3:call-0', '3:call-0', '4:call-0'])
+    // Empty V4 sessions start directly at turn/start. Only non-empty seeds gain an end-seed marker.
+    const calls = agent.session.snapshotEvents().filter(event => event.type === 'tool/call')
+    expect(calls.map(event => event.seq)).toEqual([2, 3])
+    expect(sent.map(item => item.request.submissionId)).toEqual(['2:call-0', '2:call-0', '3:call-0'])
     expect(sent[0]?.request).not.toHaveProperty('sender_session_id')
   })
 
   it('refuses an unlogged send before reaching the producer', async () => {
     const { context, agent, sent } = await boot()
-    const result = await context.tools.execute({ name: 'session_send_message', callId: ToolCallId('unlogged'),
+    const result = await execute(context, { name: 'session_send_message', callId: ToolCallId('unlogged'),
       arguments: { session_id: 'recipient', message: 'Hello' }, agent, signal: new AbortController().signal })
     expect(result.isError).toBe(true)
     expect(sent).toEqual([])
@@ -174,7 +199,7 @@ describe('ordinary chat tools through Loader', () => {
     const cancellation = new AbortController()
     setAfterAcceptance(() => { cancellation.abort() })
     const args = { session_id: 'recipient', message: 'Accepted before stopping' }
-    const result = await context.tools.execute({ name: 'session_send_message', callId: log('session_send_message', args),
+    const result = await execute(context, { name: 'session_send_message', callId: log('session_send_message', args),
       arguments: args, agent, signal: cancellation.signal })
     expect(result.isError).toBe(true)
     expect(result.error?.info).toMatchObject({ code: 'ABORTED' })
@@ -192,7 +217,7 @@ describe('ordinary chat tools through Loader', () => {
     setUnconfirmed()
     setAfterAcceptance(() => { cancellation.abort() })
     const args = { session_id: 'recipient', message: 'Possibly accepted before stopping' }
-    const result = await context.tools.execute({ name: 'session_send_message', callId: log('session_send_message', args),
+    const result = await execute(context, { name: 'session_send_message', callId: log('session_send_message', args),
       arguments: args, agent, signal: cancellation.signal })
     expect(result.isError).toBe(true)
     const text = result.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
@@ -211,8 +236,8 @@ describe('ordinary chat tools through Loader', () => {
       execute: async (_args, exec) => {
         parent = exec
         for (const id of ['child-1', 'child-2']) {
-          const result = await context.tools.execute({ name: 'session_send_message', callId: ToolCallId(id), rootCallId: exec.rootCallId,
-            parent: exec.token, arguments: { session_id: 'recipient', message: 'Nested update', delivery: 'notice' },
+          const result = await execute(context, { name: 'session_send_message', callId: ToolCallId(id), rootCallId: exec.rootCallId,
+            parent: { token: exec.token, host: exec.host }, arguments: { session_id: 'recipient', message: 'Nested update', delivery: 'notice' },
             agent, signal: exec.signal })
           expect(result.isError).toBe(false)
         }
@@ -220,10 +245,11 @@ describe('ordinary chat tools through Loader', () => {
       },
     }))
     expect((await call('relay_transport', {})).isError).toBe(false)
-    expect(sent.map(item => item.request.submissionId)).toEqual(['3:child-1', '3:child-2'])
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'tool/call').map(event => event.seq)).toEqual([2])
+    expect(sent.map(item => item.request.submissionId)).toEqual(['2:child-1', '2:child-2'])
     if (parent === undefined) throw new Error('Missing composite execution')
-    const late = await context.tools.execute({ name: 'session_send_message', callId: ToolCallId('late'), rootCallId: parent.rootCallId,
-      parent: parent.token, arguments: { session_id: 'recipient', message: 'Late update' }, agent, signal: parent.signal })
+    const late = await execute(context, { name: 'session_send_message', callId: ToolCallId('late'), rootCallId: parent.rootCallId,
+      parent: { token: parent.token, host: parent.host }, arguments: { session_id: 'recipient', message: 'Late update' }, agent, signal: parent.signal })
     expect(late.isError).toBe(true)
     expect(sent).toHaveLength(2)
   })

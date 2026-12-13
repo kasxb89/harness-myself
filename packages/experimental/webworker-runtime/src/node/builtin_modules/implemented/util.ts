@@ -100,23 +100,6 @@ export function isDeepStrictEqual(left: unknown, right: unknown): boolean {
   /* jscpd:ignore-end */
 }
 
-/**
- * Link a constructor's existing prototype to its parent's, without inheriting static members.
- * @param constructor - Constructor whose prototype and non-enumerable `super_` are updated.
- * @param superConstructor - Parent constructor with a defined prototype.
- */
-export function inherits(constructor: unknown, superConstructor: unknown): void {
-  const invalid = (name: string): TypeError => Object.assign(new TypeError(`The "${name}" argument must be a function.`), {
-    code: 'ERR_INVALID_ARG_TYPE',
-  })
-  if (constructor === null || constructor === undefined) throw invalid('constructor')
-  if (superConstructor === null || superConstructor === undefined) throw invalid('superConstructor')
-  const parent = (superConstructor as { prototype?: object | null }).prototype
-  if (parent === undefined) throw invalid('superConstructor.prototype')
-  Object.defineProperty(constructor, 'super_', { value: superConstructor, writable: true, configurable: true })
-  Object.setPrototypeOf((constructor as { prototype: object }).prototype, parent)
-}
-
 /** Runtime type predicates (`node:util/types`), checked against the Node module of that name. */
 export const types = {
   isPromise: (value: unknown): value is Promise<unknown> => value instanceof Promise
@@ -142,6 +125,33 @@ export function parseArgs(): never {
  */
 export function deprecate<F>(fn: F): F {
   return fn
+}
+
+/**
+ * Node's `ERR_INVALID_ARG_TYPE` refusal for {@link inherits}.
+ * @param name - Argument name.
+ * @param expected - Expected type.
+ * @param actual - Received value.
+ * @returns The error to throw.
+ */
+function invalidArgType(name: string, expected: string, actual: unknown): TypeError {
+  return Object.assign(new TypeError(`The "${name}" argument must be of type ${expected}. Received ${String(actual)}`), {
+    code: 'ERR_INVALID_ARG_TYPE',
+  })
+}
+
+/**
+ * Node's `util.inherits`: link `ctor.prototype` to `superCtor.prototype` and record `ctor.super_`.
+ * @param ctor - Constructor that inherits.
+ * @param superCtor - Constructor inherited from.
+ */
+export function inherits(ctor: unknown, superCtor: unknown): void {
+  if (ctor === undefined || ctor === null) throw invalidArgType('ctor', 'Function', ctor)
+  if (superCtor === undefined || superCtor === null) throw invalidArgType('superCtor', 'Function', superCtor)
+  const parent = (superCtor as { prototype?: object }).prototype
+  if (parent === undefined) throw invalidArgType('superCtor.prototype', 'Object', parent)
+  Object.defineProperty(ctor, 'super_', { value: superCtor, writable: true, configurable: true })
+  Object.setPrototypeOf((ctor as { prototype: object }).prototype, parent)
 }
 
 /** Text decoder class, as `node:util` re-exports it. */

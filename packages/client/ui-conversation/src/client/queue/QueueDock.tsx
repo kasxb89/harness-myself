@@ -1,34 +1,30 @@
+import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { Context } from '@deepseek-ai/cordis'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
   IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconCloseOutlineRegular,
   FileTypeIcon, fileSizeText, IconEditOutlineRegular, InlineEditor, IconQueueOutlineRegular, IconSendOutlineRegular,
-  IconTrashOutlineRegular, projectUserText, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+  IconTrashOutlineRegular, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { QueueAction } from '@deepseek-ai/dsh-api-session-controller/types'
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm/types'
+import type { UserTextFacts } from '../index.ts'
 import { NS } from '../locales.ts'
 import css from './QueueDock.module.css'
 
 const EMPTY_QUEUE = [] as const
-const QUEUE_PREVIEW_CHARS = 200
-
-function previewOf(content: InboxState['next-turn'][number]['content']): string {
-  const flat = content
-    .filter(block => block.type !== 'image' && block.type !== 'file')
-    .map(block => (block.type === 'text' ? block.text : `[${block.type}]`))
-    .join(' ').replace(/\s+/g, ' ').trim()
-  const chars = Array.from(flat)
-  return chars.length > QUEUE_PREVIEW_CHARS ? `${chars.slice(0, QUEUE_PREVIEW_CHARS).join('')}…` : flat
+const QUEUE_TEXT_FACTS: Readonly<Partial<UserTextFacts>> = {
+  collapseWhitespace: true,
+  trimWhitespace: true,
 }
 
 function textOf(content: InboxState['next-turn'][number]['content']): string | null {
   if (!content.every(block => block.type === 'text')) return null
-  return content.map(block => block.text).join('')
+  return extractTextContent(content)
 }
 
 /** Queue operations injected by the session-scoped registration. */
@@ -37,6 +33,11 @@ export interface QueueDockInjected {
   notify: (level: 'info' | 'error', text: string) => void
   /** Resolve one durable queued image into a session-scoped browser URL. */
   loadImage: (attachment: ImageAttachmentRef) => Promise<string>
+  /**
+   * Add text as new paragraphs after the Session composer's draft.
+   * @returns false when the composer refused it: it is sending a message, or the Session was released.
+   */
+  appendToDraft: (text: string) => boolean
 }
 
 /**
@@ -100,13 +101,16 @@ function QueueThumb({ attachment, loadImage, label }: {
 
 /** Full props of a dock entry: InputZone owner share + session standard kit + global seat + the locale seat. */
 export type QueueDockProps = PropsRuntime<'conversation.input.dock'> & QueueDockInjected & PropsLocale<'conversation'>
+  & PropsRenderFactories
 
 /**
  * Queue strip: one item renders directly; multiple items default to a
  * collapsible count header; an empty queue renders nothing. Local queued submissions
  * show sending status and disabled actions until their Host queue rows arrive.
  */
-export function QueueDock({ useSession, useProjection, updateQueue, notify, loadImage, t }: QueueDockProps) {
+export function QueueDock({
+  useSession, useProjection, updateQueue, notify, loadImage, appendToDraft, renderFactorySlot, t,
+}: QueueDockProps) {
   const inbox = useProjection('inbox') as unknown as InboxState | undefined
   const pendingSubmissions = useSession(s => s.pendingSubmissions)
   const queue = useMemo(() => {
@@ -127,47 +131,62 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
   const rowCount = queue.length + pendingQueue.length
   const running = useSession(s => s.running)
   const queueMutable = useSession(s => s.subagent === null || s.subagent.address.mode === 'continuable')
-  const [editing, setEditing] = useState<{ id: MessageId; text: string } | null>(null)
+  const [editing, setEditing] = useState<{ id: MessageId; text: string; original: string } | null>(null)
   const [busy, setBusy] = useState<MessageId | null>(null)
   const [collapsed, setCollapsed] = useState(true)
   const listId = useId()
+  const cancelEdit = useCallback((): void => { setEditing(null) }, [])
+  const changeEdit = useCallback((text: string): void => {
+    setEditing(current => current === null ? null : { ...current, text })
+  }, [])
 
   useEffect(() => {
     if (rowCount === 0 && !collapsed) setCollapsed(true)
-    if (editing !== null && (!queueMutable || !queue.some(row => row.id === editing.id))) setEditing(null)
-  }, [collapsed, editing, queue, queueMutable, rowCount])
+    // A save in flight decides its own edit.
+    if (editing === null || busy === editing.id || (queueMutable && queue.some(row => row.id === editing.id))) return
+    // The row left the queue unsaved: the agent took it, it was steered, or another
+    // Client removed it. Changed text moves to the composer instead of being dropped.
+    if (queueMutable && editing.text.trim() !== '' && editing.text !== editing.original && !appendToDraft(editing.text)) {
+      notify('error', t('queue.editFailed'))
+    }
+    setEditing(null)
+  }, [appendToDraft, busy, collapsed, editing, notify, queue, queueMutable, rowCount, t])
+
+  const applyAction = useCallback(async (
+    itemId: MessageId,
+    action: QueueAction,
+    failure: string,
+    succeeded?: () => void,
+  ): Promise<void> => {
+    setBusy(itemId)
+    try {
+      await updateQueue(itemId, action)
+      // Batched with clearing busy, so a saved edit never looks unsaved once its row leaves.
+      succeeded?.()
+    } catch {
+      notify('error', failure)
+    } finally {
+      setBusy(current => current === itemId ? null : current)
+    }
+  }, [notify, updateQueue])
+
+  const saveEdit = useCallback(async (): Promise<void> => {
+    if (editing === null || editing.text.trim() === '') return
+    await applyAction(
+      editing.id,
+      { kind: 'edit', content: [{ type: 'text', text: editing.text }] },
+      t('queue.editFailed'),
+      cancelEdit,
+    )
+  }, [applyAction, cancelEdit, editing, t])
+  // Control clicks discard the reply, so the click handler itself returns nothing.
+  const commitEdit = useCallback((): void => { void saveEdit() }, [saveEdit])
 
   if (rowCount === 0) return null
 
   const interactionActive = queueMutable && (editing !== null || busy !== null)
   const expanded = !collapsed || interactionActive
   const listVisible = rowCount === 1 || expanded
-
-  const applyAction = async (
-    itemId: MessageId,
-    action: QueueAction,
-    failure: string,
-  ): Promise<boolean> => {
-    setBusy(itemId)
-    try {
-      await updateQueue(itemId, action)
-      return true
-    } catch {
-      notify('error', failure)
-      return false
-    } finally {
-      setBusy(current => current === itemId ? null : current)
-    }
-  }
-
-  const saveEdit = async (): Promise<void> => {
-    if (editing === null || editing.text.trim() === '') return
-    if (await applyAction(
-      editing.id,
-      { kind: 'edit', content: [{ type: 'text', text: editing.text }] },
-      t('queue.editFailed'),
-    )) setEditing(null)
-  }
 
   return (
     <div className={css.dock} data-queue-dock="">
@@ -195,6 +214,9 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
           {listVisible && queue.map((row) => {
             const attachments = queueAttachments(row.content)
             const text = textOf(row.content)
+            // Disabled buttons fire no hover events, so these hints stay native titles.
+            const editHint = text === null ? t('queue.edit.unsupported') : undefined
+            const steerHint = running ? undefined : t('queue.steer.unavailable')
             return (
               <li key={row.id} className={css.row}>
                 {/* Single-item strip has no count header, so the row itself carries the queue glyph. */}
@@ -204,9 +226,9 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                     <InlineEditor
                       value={editing.text}
                       label={t('queue.edit')}
-                      onChange={(text) => { setEditing({ id: row.id, text }) }}
-                      onSave={() => { void saveEdit() }}
-                      onCancel={() => { setEditing(null) }}
+                      onChange={changeEdit}
+                      onSave={commitEdit}
+                      onCancel={cancelEdit}
                     />
                   )
                   : (
@@ -231,7 +253,11 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                             ))}
                         </span>
                       )}
-                      <span className={css.preview}>{projectUserText(previewOf(row.content), [])}</span>
+                      <span className={css.preview}>{renderFactorySlot('conversation.user.text', {
+                        text: extractTextContent(row.content),
+                        facts: QUEUE_TEXT_FACTS,
+                        interactive: false, ellipsis: true,
+                      })}</span>
                     </>
                   )}
                 {queueMutable && <div className={css.actions}>
@@ -269,12 +295,10 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                             type="button"
                             className={css.action}
                             aria-label={t('queue.edit')}
-                            // Disabled buttons fire no hover events, so the
-                            // unsupported hint stays a native title.
-                            title={text === null ? t('queue.edit.unsupported') : undefined}
+                            title={editHint}
                             disabled={busy !== null || text === null}
                             onClick={() => {
-                              if (text !== null) setEditing({ id: row.id, text: text })
+                              if (text !== null) setEditing({ id: row.id, text, original: text })
                             }}
                           >
                             <IconEditOutlineRegular size={14} />
@@ -302,7 +326,7 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                             type="button"
                             className={css.action}
                             aria-label={t('queue.steer')}
-                            title={running ? undefined : t('queue.steer.unavailable')}
+                            title={steerHint}
                             disabled={busy !== null || !running}
                             onClick={() => {
                               void applyAction(
@@ -345,7 +369,11 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                       ))}
                   </span>
                 )}
-                <span className={css.preview}>{projectUserText(submission.text, [])}</span>
+                <span className={css.preview}>{renderFactorySlot('conversation.user.text', {
+                  text: submission.text,
+                  facts: QUEUE_TEXT_FACTS,
+                  interactive: false, ellipsis: true,
+                })}</span>
                 <span className={css.status} role="status">{t('queue.sending')}</span>
                 {queueMutable && <div className={css.actions}>
                   <button
@@ -404,6 +432,11 @@ export const queueDockEntry = {
           updateQueue: (itemId, action) => conversation.updateQueue(itemId, action),
           notify: (level, text) => { conversation.input.for(actx).notify(level, text) },
           loadImage: attachment => ctx.uiConversation.imageUrl(sessionId, attachment),
+          appendToDraft: (text) => {
+            const binding = ctx.sessions.binding(sessionId)
+            return binding !== undefined
+              && conversation.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists: 'append' }) === 'applied'
+          },
         }
       },
     }, QueueDock))

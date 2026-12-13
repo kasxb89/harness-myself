@@ -1,10 +1,10 @@
 /** Full Settings model directory with explicit account-bound capacity preferences. */
-import { useId, useMemo, useState } from 'react'
-import { Button, Input, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useId, useMemo, useState, type ChangeEvent } from 'react'
+import { Button, Input, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings-models/client'
 import type { SettingsMirrorSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { ModelCatalogModel } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalogModel } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { ModelCatalogState } from './catalog.ts'
 import { CapacityEditor, type CapacityField } from './CapacityEditor.tsx'
 import type { CapacityWriteRequest, CapacityWriteResult } from './settings-capacity.ts'
@@ -61,21 +61,19 @@ export function SettingsModelCatalog({ useCatalog, useSettings, reload, writeLim
   const groups = useMemo(() => orderModelProviders(catalog?.groups ?? []), [catalog])
   const count = groups.reduce((total, group) => total + group.models.length, 0)
   const search = query.trim().toLocaleLowerCase()
-  const filtered = groups.map(group => ({
-    ...group,
-    models: group.models.filter(model => !search || [group.name, model.name, model.id]
-      .some(value => value.toLocaleLowerCase().includes(search))),
-  })).filter(group => group.models.length > 0)
   const failures = catalog?.failures ?? []
   const loading = state.status === 'idle' || state.status === 'loading'
-  const choices = groups.flatMap(group => group.models.map(model => ({ provider: group.id, model, key: draftKey(group.id, model) })))
+  const choices = useMemo(() => groups.flatMap(group => group.models.map(model => ({
+    provider: group.id, model, key: draftKey(group.id, model),
+  }))), [groups])
   const active = choices.find(choice => choice.key === activeKey)
   const draft = active === undefined ? undefined : drafts.get(active.key)
   const limits = active?.model.limits
-  const namespaceFor = (model: ModelCatalogModel) => settings.view?.namespaces.find(value => value.ns === model.limitSettings?.settingsNs)
-  const editable = (model: ModelCatalogModel): boolean => settings.status === 'ready' && settings.view?.writable === true
+  const namespaceFor = useCallback((model: ModelCatalogModel) => settings.view?.namespaces
+    .find(value => value.ns === model.limitSettings?.settingsNs), [settings.view])
+  const editable = useCallback((model: ModelCatalogModel): boolean => settings.status === 'ready' && settings.view?.writable === true
     && namespaceFor(model) !== undefined && model.limitSettings !== undefined && model.limits?.managedScope !== undefined
-    && model.limits.platform.contextWindow !== undefined && model.limits.platform.maxOutputTokens !== undefined
+    && model.limits.platform.contextWindow !== undefined && model.limits.platform.maxOutputTokens !== undefined, [namespaceFor, settings])
   const contextWindow = tokenValue(draft?.values.contextWindow ?? '')
   const maxTokens = tokenValue(draft?.values.maxTokens ?? '')
   const validation = Number.isNaN(contextWindow) || Number.isNaN(maxTokens) ? 'capacity.invalid'
@@ -84,7 +82,7 @@ export function SettingsModelCatalog({ useCatalog, useSettings, reload, writeLim
       ? 'capacity.exceeded'
       : maxTokens !== undefined && maxTokens > (contextWindow ?? limits?.platform.contextWindow ?? Number.POSITIVE_INFINITY)
         ? 'capacity.outputExceeded' : undefined
-  const openParameters = (provider: string, model: ModelCatalogModel): void => {
+  const openParameters = useCallback((provider: string, model: ModelCatalogModel): void => {
     const namespace = namespaceFor(model)
     if (!editable(model) || namespace === undefined) return
     const key = draftKey(provider, model)
@@ -95,8 +93,8 @@ export function SettingsModelCatalog({ useCatalog, useSettings, reload, writeLim
       }, revision: namespace.revision, busy: false,
     }))
     setActiveKey(key)
-  }
-  const persist = async (reset: boolean): Promise<void> => {
+  }, [editable, namespaceFor])
+  const persist = useCallback(async (reset: boolean): Promise<void> => {
     if (active === undefined || draft === undefined || limits?.managedScope === undefined || draft.busy
       || !editable(active.model) || !reset && validation !== undefined) return
     const { key, provider, model } = active
@@ -121,8 +119,23 @@ export function SettingsModelCatalog({ useCatalog, useSettings, reload, writeLim
         ...draft, busy: false, error: failure.reason, revision: failure.revision ?? draft.revision,
       }))
     }
-  }
+  }, [active, contextWindow, draft, editable, limits, maxTokens, validation, writeLimits])
 
+  const filtered = useMemo(() => groups.map(group => ({
+    ...group,
+    models: group.models.filter(model => !search || [group.name, model.name, model.id]
+      .some(value => value.toLocaleLowerCase().includes(search)))
+      .map(model => ({ model, open: () => { openParameters(group.id, model) } })),
+  })).filter(group => group.models.length > 0), [groups, openParameters, search])
+  const changeField = useCallback((field: CapacityField, value: string) => {
+    if (active === undefined || draft === undefined) return
+    const { error: _previousError, ...withoutError } = draft
+    setDrafts(previous => new Map(previous).set(active.key, { ...withoutError, values: { ...draft.values, [field]: value } }))
+  }, [active, draft])
+  const searchModels = useCallback((event: ChangeEvent<HTMLInputElement>) => { setQuery(event.target.value) }, [])
+  const saveCapacity = useCallback(() => { void persist(false) }, [persist])
+  const resetCapacity = useCallback(() => { void persist(true) }, [persist])
+  const closeEditor = useCallback(() => { setActiveKey(undefined) }, [])
   return <section className={css.card} aria-labelledby={titleId} aria-busy={loading}>
     <div className={css.header}>
       <h3 id={titleId} className={css.title}>{t('catalog.title')}</h3>
@@ -137,14 +150,14 @@ export function SettingsModelCatalog({ useCatalog, useSettings, reload, writeLim
       {failures.length > 0 && <div className={css.notice} role="alert">
         {failures.map(failure => <p key={failure.id}>{t('warning.groupLoad', { name: failure.name })}</p>)}
       </div>}
-      {count > 0 && <Input type="search" value={query} onChange={(event) => { setQuery(event.target.value) }}
+      {count > 0 && <Input type="search" value={query} onChange={searchModels}
         placeholder={t('catalog.search')} aria-label={t('catalog.search')} />}
       {count === 0 && failures.length > 0 ? null : filtered.length === 0 ? <p className={css.empty} role="status">{t(count === 0 ? 'empty.models' : 'search.empty')}</p>
         : <div className={css.groups}>
           {filtered.map(group => <section key={group.id} aria-label={group.name}>
             <h4 className={css.provider}>{group.name}</h4>
             <ul className={css.models}>
-              {group.models.map(model => <li key={model.id} className={css.model}>
+              {group.models.map(({ model, open }) => <li key={model.id} className={css.model}>
                 <span className={css.identity}>
                   <span className={css.name}>{model.name}</span>
                   <code className={css.modelId}>{model.id}</code>
@@ -154,7 +167,7 @@ export function SettingsModelCatalog({ useCatalog, useSettings, reload, writeLim
                 })}</span>}
                 {model.limitSettings === undefined ? null : <Button size="sm" disabled={!editable(model)}
                   aria-label={t('capacity.parametersAria', { model: `${group.name} / ${model.name}` })}
-                  onClick={() => { openParameters(group.id, model) }}>{t('capacity.parameters')}</Button>}
+                  onClick={open}>{t('capacity.parameters')}</Button>}
               </li>)}
             </ul>
           </section>)}
@@ -166,11 +179,8 @@ export function SettingsModelCatalog({ useCatalog, useSettings, reload, writeLim
         ...limits.platform.maxOutputTokens === undefined ? {} : { maxTokens: limits.platform.maxOutputTokens } }}
       busy={draft.busy} disabled={!editable(active.model)} invalid={validation !== undefined}
       error={validation === undefined ? draft.error === undefined ? undefined : t(`capacity.${draft.error}`) : t(validation)}
-      onChange={(field, value) => {
-        const { error: _previousError, ...withoutError } = draft
-        setDrafts(previous => new Map(previous).set(active.key, { ...withoutError, values: { ...draft.values, [field]: value } }))
-      }}
-      onSave={() => { void persist(false) }} onReset={() => { void persist(true) }}
-      onClose={() => { setActiveKey(undefined) }} t={t} />}
+      onChange={changeField}
+      onSave={saveCapacity} onReset={resetCapacity}
+      onClose={closeEditor} t={t} />}
   </section>
 }

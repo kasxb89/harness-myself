@@ -1,5 +1,5 @@
 /** Page-owned first-frame decoding; no playback, uploads or persistent media cache. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ArtifactEntry } from './ArtifactsPage.tsx'
 
 /** A local thumbnail read shared by rows and the selected player. */

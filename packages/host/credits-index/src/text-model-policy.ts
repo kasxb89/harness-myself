@@ -112,8 +112,8 @@ export function registerProductTextModelPolicy(ctx: Context, options: ProductTex
       const assembled = await next()
       const agent = context.agent
       if (agent === undefined) return assembled
-      const provider = assembled.variables.provider ?? agent.options.provider
-      const model = assembled.variables.model ?? agent.options.model
+      const provider = context.modelSelection?.provider ?? assembled.variables.provider ?? agent.options.provider
+      const model = context.modelSelection?.model ?? assembled.variables.model ?? agent.options.model
       if (!provider || !model) { policies.delete(agent); return assembled }
       const revision = options.revision()
       const resolved = await metadata(provider, model, context.signal)
@@ -126,7 +126,6 @@ export function registerProductTextModelPolicy(ctx: Context, options: ProductTex
       }
       return {
         ...assembled,
-        tools: effectiveTextCapability(capabilities, 'tools') === false ? [] : assembled.tools,
         sections: effectiveTextCapability(capabilities, 'tools') !== false ? assembled.sections : assembled.sections.filter(section =>
           section.name !== 'tools:sdk' && section.name !== 'tools:ptc-only'),
         contexts: [...assembled.contexts.filter(context => context.name !== capabilityContextName),

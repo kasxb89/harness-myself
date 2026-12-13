@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
+import { apply as applyMenus, inject as injectMenus } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import {
@@ -7,7 +9,7 @@ import {
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { apply, inject, type ComposerBarInjected, type ViewTab } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { apply, inject, type ConversationShellInjected, type ComposerBarInjected, type ViewTab } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { ConversationController } from '../src/client/service.ts'
 
 usePinnedBrowserLanguages('zh-CN')
@@ -31,15 +33,17 @@ async function bench(options: {
   const locale = new LocaleRuntime(runtime.ctx)
   runtime.ctx.provide('locale', locale)
   runtime.slots.installLocale(locale)
+  runtime.ctx.provide('shortcuts', { catalog: createSnapshotStore([]) })
+  await runtime.mount({ inject: [...injectMenus], apply: applyMenus }, syncedConfig({ resolutionTimeoutMs: 1000 }))
   if (options.declareConversation !== false) {
     await runtime.root.declare({
       'main': { kind: 'keyed', scope: 'root' },
-      'settings.general.item': { kind: 'list', scope: 'root' },
+      'settings.general.group.interaction.item': { kind: 'list', scope: 'root' },
     }, (_props: { renderSlot?: unknown }) => null)
   }
   await options.beforeMount?.(runtime)
   const feature = await runtime.mount({ inject: [...inject], apply: (ctx: Context) => {
-    apply(ctx)
+    apply(ctx, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2, hiddenViews: [] }))
     options.afterApply?.(runtime)
   } })
   if (options.declareConversation !== false) runtime.renderRoot()
@@ -104,7 +108,7 @@ describe('target-neutral Conversation apply wiring', () => {
     await b.feature.fiber.ctx.plugin(ConversationController, {
       input: first.controller.input,
       blocks: first.controller.blocks,
-      maxConcurrentFileUploads: 2,
+      maxConcurrentFileUploads: createSnapshotStore<number | undefined>(2),
     }).await()
     await vi.waitFor(() => { expect(installations).toHaveLength(2) })
     expect(failures).toEqual([])
@@ -117,6 +121,35 @@ describe('target-neutral Conversation apply wiring', () => {
     expect(b.runtime.slots.entries('main')).toHaveLength(0)
     expect(b.runtime.slots.entries('conversation.composer.bar')).toHaveLength(0)
     expect(b.runtime.ctx.get('conversation')).toBeUndefined()
+  })
+
+  it('hands every Session header the same in-memory View pins without restoring saved choices', async () => {
+    localStorage.setItem('dsh.slot.manual-order.conversation.view.v1', JSON.stringify({ unpinned: ['trajectory'] }))
+    try {
+      const b = await bench()
+      const header = b.runtime.slots.entries('conversation.session.header')[0]!
+      type PinHooks = {
+        hooks: { entryPins: ObservableSnapshot<readonly string[]>; entryActions: ObservableSnapshot<boolean> }
+        setPinned: (id: string, pinned: boolean) => void
+      }
+      const inject = header.inject as (sessionId: SessionId) => PinHooks
+      const injected = inject(SID)
+      const first = injected.hooks.entryPins
+      expect(first.getSnapshot()).toEqual([])
+      expect(inject('session-2' as SessionId).hooks.entryPins).toBe(first)
+      injected.setPinned('timeline', false)
+      expect(first.getSnapshot()).toEqual(['timeline'])
+      const actions = injected.hooks.entryActions
+      const changed = vi.fn()
+      actions.subscribe(changed)
+      expect(actions.getSnapshot()).toBe(false)
+      b.runtime.slots.register({ name: 'conversation.session.header.views.actions', id: 'probe' }, (() => null) as never)
+      expect(actions.getSnapshot()).toBe(true)
+      await vi.waitFor(() => { expect(changed).toHaveBeenCalled() })
+      await b.runtime.dispose()
+    } finally {
+      localStorage.clear()
+    }
   })
 
   it('hides only the Trajectory View while developer tools are disabled and restores it when enabled', async () => {
@@ -140,13 +173,14 @@ describe('target-neutral Conversation apply wiring', () => {
 
     await b.runtime.root.declare({
       'main': { kind: 'keyed', scope: 'root' },
-      'settings.general.item': { kind: 'list', scope: 'root' },
+      'settings.general.group.interaction.item': { kind: 'list', scope: 'root' },
     }, (_props: { renderSlot?: unknown }) => null)
     b.runtime.renderRoot()
     expect(b.runtime.slots.entries('main').map(row => row.options.key)).toEqual(['conversation'])
     expect(b.runtime.slots.entries('main.conversation')).toHaveLength(1)
-    expect(b.runtime.slots.spec('main.conversation'))
-      .toEqual({ kind: 'single', scope: 'session-maybe' })
+    const shell = b.runtime.slots.spec('main.conversation') as { inject: ConversationShellInjected }
+    expect(shell.inject.openWorkspace).toBeTypeOf('function')
+    expect(shell).toEqual({ kind: 'single', scope: 'session-maybe', inject: shell.inject })
     expect(b.runtime.factoryOf('conversation.content').slots)
       .toMatchObject({ views: { scope: 'session' } })
     expect(b.runtime.slots.entries('conversation.session')).toHaveLength(1)
@@ -175,7 +209,7 @@ describe('target-neutral Conversation apply wiring', () => {
     expect(header?.store).toBe(session?.store)
     expect(b.runtime.slots.spec('conversation.composer'))
       .toEqual({ kind: 'chain', scope: 'session' })
-    expect(b.runtime.slots.entries('settings.general.item').map(row => row.options.id))
+    expect(b.runtime.slots.entries('settings.general.group.interaction.item').map(row => row.options.id))
       .toEqual(['composer-enter'])
     await b.runtime.dispose()
   })

@@ -1,4 +1,9 @@
 /** Effective per-request model choices through the production Loader and tool registry. */
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
@@ -10,7 +15,7 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import Tools from '@deepseek-ai/dsh-tools'
+import Tools, { projectToolSchema } from '@deepseek-ai/dsh-tools'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import LocalJobs from '@deepseek-ai/dsh-jobs-local'
@@ -19,7 +24,7 @@ import UserQuestions from '@deepseek-ai/dsh-user-questions'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import * as Credits from '../src/index.ts'
 import { catalogFromPricing } from '../src/media.ts'
@@ -114,8 +119,10 @@ async function fixture(savedPreferences = true, squareOnly = false,
     '    timeoutMs: 1000', '    accountReadMinIntervalMs: 0', '',
   ].join('\n'))
   const ctx = new Context()
+  await ctx.plugin(PersistedSessionDataService)
   cleanup.push(() => ctx.fiber.dispose())
   ctx.baseUrl = pathToFileURL(directory).href + '/'
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   const modules = new Map<string, unknown>([['system-prompt', SystemPrompt], ['tools', Tools], ['agents', AgentRegistry],
@@ -128,9 +135,9 @@ async function fixture(savedPreferences = true, squareOnly = false,
   await ctx.loader.await()
   expect([...ctx.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
   const id = SessionId('model-defaults')
-  const session = Session.create(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd: directory })
+  const session = mediaSession(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd: directory })
   const unsupported = (): never => { throw new Error('Fixture inbox is immutable') }
-  const agent: Agent = { id, session, ctx, options: {}, status: 'running',
+  const agent: Agent = { id, session, ctx, options: {}, model: unsupportedModel(), status: 'running',
     inbox: { nextTurn: [], nextStep: [], clear: unsupported, append: unsupported, prepend: unsupported,
       replace: unsupported, remove: unsupported, splice: unsupported },
     send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {}, whenIdle: async () => {},
@@ -150,7 +157,7 @@ async function fixture(savedPreferences = true, squareOnly = false,
   const call = async (name: string, args: Record<string, unknown>) => {
     const callId = ToolCallId(`model-call-${String(++step)}`)
     const event = session.append('tool/call', { turn, step, callId, name, arguments: JSON.stringify(args) })
-    const result = await ctx.tools.execute({ name, callId, arguments: args, agent, signal: new AbortController().signal })
+    const result = await executeToolFixture(ctx, { name, callId, arguments: args, agent, signal: new AbortController().signal })
     session.append('tool/result', { turn, step, message: createToolResultMessage({ callId, content: result.content,
       isError: result.isError }) }, { surfaceOp: 'append', sourceEventSeqs: [event.seq] })
     expect(result.isError, JSON.stringify(result)).toBe(false)
@@ -410,7 +417,9 @@ it('projects the sole square specification as already selected without asking fo
   expect(listed.models).toEqual([expect.objectContaining({ id: 'image-a', sizes: ['1:1'], resolutions: ['1k'],
     specifications: [{ size: '1:1', resolution: '1k' }] })])
   for (const name of ['list_image_models', 'list_video_models']) {
-    const description = f.ctx.tools.schemas().find(tool => tool.name === name)?.description
+    const description = f.ctx.tools.getAll()
+      .map(definition => projectToolSchema(definition, true))
+      .find(tool => tool.name === name)?.description
     expect(description).toContain('Before asking about')
     expect(description).toContain('a single supported value needs no question')
     expect(description).toContain('never a generic ratio menu')

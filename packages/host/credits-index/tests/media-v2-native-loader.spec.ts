@@ -1,4 +1,7 @@
 /** Keyless recorded model experience through Loader, AgentLoop and the native media tools. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -10,7 +13,8 @@ import Include from '@deepseek-ai/cordis-plugin-include'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import LlmRuntime, { createUserMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { type Session, SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -86,11 +90,11 @@ async function boot(script: StreamChunk[][], scenario?: NativePreferenceScenario
   } }
   const client = new MediaV2Client({ baseUrl: 'https://synthetic.invalid', directory: join(directory, 'receipts'),
     timeoutMs: 1000, creditsPerYuan: 1000 })
-  const NativeFixture = { name: 'native-media-fixture', inject: ['llm', 'tools'], apply(inner: Context) {
+  const NativeFixture = { name: 'native-media-fixture', inject: ['llm', 'tools'], async apply(inner: Context) {
     inner.effect(() => inner.llm.registerAdapter(['fixture'], adapter))
     if (scenario !== undefined) {
-      registerVideoGenerationIntent(inner)
-      registerMediaRequestSelection(inner, store, async () => ({ scope, owner: preferenceOwner }))
+      await registerVideoGenerationIntent(inner)
+      await registerMediaRequestSelection(inner, store, async () => ({ scope, owner: preferenceOwner }))
     }
     registerMediaV2Tools(inner, { client, pollIntervalMs: 1000, taskTimeoutMs: 1000, capture: async () => account,
       readAsset: async () => { throw new Error('A catalog-only model turn cannot read a file') } })
@@ -101,9 +105,11 @@ async function boot(script: StreamChunk[][], scenario?: NativePreferenceScenario
   ])
   const config = join(directory, 'cordis.yml')
   await writeFile(config, ['- name: sessions', '- name: projections', '- name: agents', '- name: llm', '- name: system-prompt',
-    '- name: tools', '- name: agent-loop', '  config:', '    agents: []', '- name: native-media-fixture', '',
+    '- name: tools', '- name: agent-loop', '- name: native-media-fixture', '',
   ].join('\n'))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   ctx.loader.internal = { version: 'v2', async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {
@@ -200,8 +206,8 @@ it('records and independently replays the complete native model details with zer
   const actualFile = join(f.directory, 'captured-session.v4.jsonl')
   await writeFile(actualFile, serializedSession(f.agent))
   const saved = await readFile(actualFile, 'utf8'), restoredEvents = parseSessionLog(saved)
-  expect(toolMessages(Session.create(SessionId('restored-native'), restoredEvents)))
-    .toEqual(toolMessages(Session.create(SessionId('selected-native'), events)))
+  expect(toolMessages(mediaSession(SessionId('restored-native'), restoredEvents)))
+    .toEqual(toolMessages(mediaSession(SessionId('selected-native'), events)))
   expect(deriveReplayScript(restoredEvents)).toHaveLength(3)
   expect(recordedSession(saved, f.workspace)).toBe(selected)
 })

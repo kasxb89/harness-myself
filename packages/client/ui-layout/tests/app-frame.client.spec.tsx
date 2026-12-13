@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 /** Frame interactions with a real store and explicitly driven browser measurements. */
-import type { GlobalStandardProps, RenderOpts } from '@deepseek-ai/dsh-client-ui-slots'
-import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
+import type { GlobalStandardProps, RenderOpts } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { allowAllAccess, bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
+import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { AppFrame } from '../src/client/AppFrame.tsx'
 import type { AppFrameProps } from '../src/client/AppFrame.tsx'
 import type { MainPanelId, RightbarOwnerProps, SidebarOwnerProps } from '../src/client/index.ts'
@@ -33,6 +35,8 @@ let frameWidth: number
 let animationFrames: Map<number, FrameRequestCallback>
 let nextFrame: number
 let originalTitle: string
+let foldedLandscape: SnapshotStore<boolean>
+let sidebarOccupied: SnapshotStore<boolean>
 const restoreProperties: (() => void)[] = []
 
 function replaceProperty<T extends object, K extends keyof T>(target: T, key: K, value: T[K]): void {
@@ -60,13 +64,13 @@ function resize(width: number): void {
   })
 }
 
-function mountFrame(windowWidth = frameWidth) {
+function mountFrame(windowWidth = frameWidth, content?: AppFrameProps['renderSlot']) {
   vi.stubGlobal('innerWidth', windowWidth)
   const instance = createLayoutStore().create()
   const slotCalls: { key: string; props: object; options: RenderOpts | undefined }[] = []
   const renderSlot: AppFrameProps['renderSlot'] = (key, owner, options) => {
     slotCalls.push({ key, props: owner, options })
-    return <div data-testid={`${key}-content`} data-entry-key={options?.entryKey} />
+    return content?.(key, owner, options) ?? <div data-testid={`${key}-content`} data-entry-key={options?.entryKey} />
   }
   const useSessions: AppFrameProps['useSessions'] = sel => sel({
     ids: selectedSession === undefined ? [] : [selectedSession],
@@ -95,10 +99,14 @@ function mountFrame(windowWidth = frameWidth) {
       renderSlot={renderSlot}
       useSessions={useSessions}
       usePanelInfo={usePanelInfo}
+      useFoldedLandscape={bindSnapshotSelector(foldedLandscape)}
+      useSidebarOccupied={bindSnapshotSelector(sidebarOccupied)}
       useSessionStatus={useSessionStatus}
       useSessionRetainInfo={() => undefined}
-      useResource={useResource}
+      useContextMenu={contextMenuHook()} useResource={useResource}
       useWorkspaces={sel => sel(workspaceState)}
+      {...allowAllAccess}
+      {...responsiveHooks()} {...themeHooks()}
       t={key => key === 'brand.localBuild' ? 'DSH Local Build' : key}
     />
   )
@@ -151,6 +159,9 @@ beforeEach(() => {
   nextFrame = 1
   vi.stubEnv('DSH_CLIENT_TITLE', undefined)
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
+  foldedLandscape = createSnapshotStore(false)
+  sidebarOccupied = createSnapshotStore(true)
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
     const id = nextFrame++
     animationFrames.set(id, callback)
@@ -183,6 +194,21 @@ afterEach(() => {
 })
 
 describe('AppFrame', () => {
+  it('gives the centre the full width while no plugin occupies the sidebar', () => {
+    sidebarOccupied.set(false)
+    const { frame, sidebarOwner } = mountFrame()
+    expect(tracks(frame)).toEqual([0, 0])
+    expect(frame.querySelector('[data-side="sidebar"]')).toBeNull()
+    expect(sidebarOwner()).toMatchObject({ collapsed: true, drawer: false })
+    resize(600)
+    expect(tracks(frame)).toEqual([0, 0])
+    expect(frame.hasAttribute('data-sidebar-drawer')).toBe(false)
+    expect(frame.querySelector('[data-shell-leading]')).toBeNull()
+    act(() => { sidebarOccupied.set(true) })
+    resize(1920)
+    expect(tracks(frame)[0]).toBeGreaterThan(0)
+  })
+
   it('localizes the product title without a configured build title', () => {
     mountFrame()
     expect(document.title).toBe('DSH Local Build')
@@ -204,7 +230,7 @@ describe('AppFrame', () => {
   it('renders owner props for the default sidebar and prospective right panel', () => {
     const { frame, rightOwner, sidebarOwner, slotCalls } = mountFrame()
     expect(tracks(frame)).toEqual([320, 0])
-    expect(sidebarOwner()).toEqual({ collapsed: false, width: 320 })
+    expect(sidebarOwner()).toEqual({ collapsed: false, width: 320, drawer: false, animating: false })
     expect(rightOwner()).toEqual({ width: 864, viewportWidth: 1920, canShow: true })
     expect(slotCalls.find(c => c.key === 'main')).toEqual({ key: 'main', props: {}, options: { entryKey: 'conversation' } })
   })
@@ -227,14 +253,16 @@ describe('AppFrame', () => {
     expect(getByTestId('rightbar-content')).toBeTruthy()
   })
 
-  it('keeps Windows caption controls mounted with a zero-width collapsed column', () => {
+  it.each([1920, 390])('keeps Windows caption controls mounted at %ipx with a zero-width collapsed column', (width) => {
     document.documentElement.setAttribute('data-windows-titlebar', '')
     try {
       const { frame, instance, sidebarOwner, getByTestId, queryByTestId } = mountFrame()
-      act(() => { instance.actions.toggleSidebar() })
+      if (width < 1024) resize(width)
+      else act(() => { instance.actions.toggleSidebar() })
       expect(tracks(frame)[0]).toBe(0)
-      expect(sidebarOwner()).toMatchObject({ collapsed: true, width: 0 })
+      expect(sidebarOwner()).toMatchObject({ collapsed: true, width: 0, drawer: false })
       expect(getByTestId('sidebar-content')).toBeTruthy()
+      expect(getByTestId('sidebar-content').closest('[inert]')).toBeNull()
       // The caption row keeps the reopen controls; the darwin-only
       // shell.leading seat must not mount a duplicate set.
       expect(queryByTestId('shell.leading-content')).toBeNull()
@@ -259,7 +287,7 @@ describe('AppFrame', () => {
       for (const panel of ['credits', 'recharge', 'skillhub']) {
         act(() => { instance.actions.selectPanel(panel as MainPanelId) })
         expect(tracks(frame)[0]).toBe(84)
-        expect(sidebarOwner()).toEqual({ collapsed: true, width: 84 })
+        expect(sidebarOwner()).toEqual({ collapsed: true, width: 84, drawer: false, animating: frame.dataset.animating === 'true' })
         expect(frame.querySelector('[data-side="sidebar"]')).toBeNull()
       }
       act(() => { instance.actions.selectPanel(null) })
@@ -275,7 +303,7 @@ describe('AppFrame', () => {
     const { frame, instance, sidebarOwner, getByTestId, queryByTestId } = mountFrame()
     act(() => { instance.actions.toggleSidebar() })
     expect(tracks(frame)).toEqual([84, 0])
-    expect(sidebarOwner()).toEqual({ collapsed: true, width: 84 })
+    expect(sidebarOwner()).toEqual({ collapsed: true, width: 84, drawer: false, animating: true })
     expect(getByTestId('sidebar-content')).toBeTruthy()
     expect(frame.querySelector('[data-side="sidebar"]')).toBeNull()
     // The rail keeps the window chrome housed: no shell.leading seat.
@@ -292,7 +320,7 @@ describe('AppFrame', () => {
     expect(queryByTestId('shell.leading-content')).toBeNull()
     act(() => { instance.actions.toggleSidebar() })
     expect(tracks(frame)).toEqual([0, 0])
-    expect(sidebarOwner()).toEqual({ collapsed: true, width: 0 })
+    expect(sidebarOwner()).toEqual({ collapsed: true, width: 0, drawer: false, animating: true })
     expect(frame.querySelector('[data-shell-leading]')).not.toBeNull()
     expect(queryByTestId('shell.leading-content')).toBeTruthy()
     act(() => { instance.actions.toggleSidebar() })
@@ -331,7 +359,7 @@ describe('AppFrame', () => {
     // macOS closes to zero width for the user's own collapse, but a panel
     // destination keeps the rail: it is the column's whole presentation there.
     expect(tracks(frame)[0]).toBe(84)
-    expect(sidebarOwner()).toEqual({ collapsed: true, width: 84 })
+    expect(sidebarOwner()).toEqual({ collapsed: true, width: 84, drawer: false, animating: frame.dataset.animating === 'true' })
     // The rail is fixed-width: no resize handle, no reopen seat (the rail
     // carries the controls), and no leading clearance published.
     expect(frame.querySelector('[data-side="sidebar"]')).toBeNull()
@@ -339,7 +367,7 @@ describe('AppFrame', () => {
     expect(frame.hasAttribute('data-sidebar-collapsed')).toBe(false)
     act(() => { instance.actions.selectPanel(null) })
     expect(tracks(frame)[0]).toBe(320)
-    expect(sidebarOwner()).toEqual({ collapsed: false, width: 320 })
+    expect(sidebarOwner()).toEqual({ collapsed: false, width: 320, drawer: false, animating: frame.dataset.animating === 'true' })
   })
 
   it('leaves a user-closed sidebar closed while a panel owns the main column', () => {
@@ -349,16 +377,47 @@ describe('AppFrame', () => {
     expect(tracks(frame)[0]).toBe(0)
     act(() => { instance.actions.selectPanel('panel-a' as MainPanelId) })
     expect(tracks(frame)[0]).toBe(0)
-    expect(sidebarOwner()).toEqual({ collapsed: true, width: 0 })
+    expect(sidebarOwner()).toEqual({ collapsed: true, width: 0, drawer: false, animating: frame.dataset.animating === 'true' })
     // Toggling back open lands on the rail, not the full column: the panel
     // still owns the main column.
     act(() => { instance.actions.toggleSidebar() })
     expect(tracks(frame)[0]).toBe(84)
-    expect(sidebarOwner()).toEqual({ collapsed: true, width: 84 })
+    expect(sidebarOwner()).toEqual({ collapsed: true, width: 84, drawer: false, animating: frame.dataset.animating === 'true' })
   })
 })
 
 describe('AppFrame normal width concessions', () => {
+  it('centers the sidebar while folded in landscape and restores its width without remounting', () => {
+    frameWidth = 951
+    const { frame, instance, sidebarOwner, getByTestId, unmount } = mountFrame()
+    act(() => { instance.actions.setSidebar(360); instance.actions.toggleSidebar() })
+    const sidebar = getByTestId('sidebar-content')
+    expect(tracks(frame)[0]).toBe(360)
+    fireEvent.transitionEnd(frame, { propertyName: 'grid-template-columns' })
+    act(() => { foldedLandscape.set(true) })
+    expect(tracks(frame)).toEqual([475.5, 0])
+    expect(frame.dataset.animating).toBe('true')
+    expect(sidebarOwner()).toEqual({ collapsed: false, width: 475.5, drawer: false, animating: true })
+    expect(frame.querySelector('[data-side="sidebar"]')).toBeNull()
+    expect(getByTestId('sidebar-content')).toBe(sidebar)
+    act(() => { instance.actions.toggleSidebar() })
+    expect(tracks(frame)[0]).toBe(84)
+    resize(767)
+    expect(frame.dataset.animating).toBeUndefined()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(sidebarOwner()).toEqual({ collapsed: false, width: 360, drawer: true, animating: true })
+    resize(951)
+    act(() => { instance.actions.toggleSidebar() })
+    expect(tracks(frame)[0]).toBe(475.5)
+    fireEvent.transitionEnd(frame, { propertyName: 'grid-template-columns' })
+    act(() => { foldedLandscape.set(false) })
+    expect(tracks(frame)[0]).toBe(360)
+    expect(frame.dataset.animating).toBe('true')
+    expect(frame.querySelector('[data-side="sidebar"]')).not.toBeNull()
+    expect(instance.getSnapshot().layoutInfo.sidebar).toBe(360)
+    unmount()
+  })
+
   it('measures the frame, not the window, before choosing the first-open preference', () => {
     frameWidth = 1000
     const { instance, rightOwner } = mountFrame(1920)
@@ -387,7 +446,7 @@ describe('AppFrame normal width concessions', () => {
     expect(instance.getSnapshot().layoutInfo).toMatchObject({ rightbarShown: true, rightbar: 864 })
     act(() => { instance.actions.closeRightbar() })
     resize(455)
-    expect(tracks(frame)).toEqual([84, 0])
+    expect(tracks(frame)).toEqual([0, 0])
     resize(1920)
     expect(tracks(frame)).toEqual([420, 0])
   })
@@ -404,7 +463,7 @@ describe('AppFrame normal width concessions', () => {
     expect(rightOwner().canShow).toBe(true)
   })
 
-  it.each([[784, 300, true], [783, 0, false]] as const)('reports eligibility at %ipx', (width, rightbar, canShow) => {
+  it.each([[784, 300, true], [783, 0, false], [768, 0, false], [767, 345, true], [700, 300, true], [699, 0, false]] as const)('reports eligibility at %ipx', (width, rightbar, canShow) => {
     frameWidth = width
     const { instance, rightOwner } = mountFrame()
     act(() => { instance.actions.toggleSidebar() })
@@ -518,6 +577,30 @@ describe('AppFrame right panel presentation', () => {
     expect(frame.dataset.animating).toBe('true')
   })
 
+  it('skips drawer entry motion from a collapsed rail while retaining explicit toggle motion', () => {
+    const { frame, instance } = mountFrame()
+    resize(768)
+    expect(frame.dataset.sidebarInstant).toBeUndefined()
+    resize(767)
+    expect(frame.dataset.sidebarInstant).toBe('true')
+    resize(766)
+    expect(frame.dataset.sidebarInstant).toBe('true')
+    act(() => { instance.actions.toggleSidebar() })
+    expect(frame.dataset.sidebarInstant).toBeUndefined()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(frame.dataset.sidebarInstant).toBeUndefined()
+    resize(768)
+    resize(767)
+    expect(frame.dataset.sidebarInstant).toBe('true')
+  })
+
+  it('retains drawer entry motion when resizing an expanded sidebar', () => {
+    const { frame } = mountFrame()
+    resize(767)
+    expect(frame.dataset.sidebarCollapsed).toBe('true')
+    expect(frame.dataset.sidebarInstant).toBeUndefined()
+  })
+
   it('animates the rightbar track flip and settles by timeout without a transition end', () => {
     vi.useFakeTimers()
     try {
@@ -574,11 +657,11 @@ describe('AppFrame right panel presentation', () => {
   })
 
   it('retains fullscreen without a track when normal columns cannot fit', () => {
-    frameWidth = 700
+    frameWidth = 699
     const { frame, instance, rightOwner } = mountFrame()
     act(() => { instance.actions.openRightbar(false, true) })
-    expect(tracks(frame)).toEqual([84, 0])
-    expect(rightOwner()).toEqual({ width: 0, viewportWidth: 700, canShow: false })
+    expect(tracks(frame)).toEqual([0, 0])
+    expect(rightOwner()).toEqual({ width: 0, viewportWidth: 699, canShow: false })
     expect(instance.getSnapshot().layoutInfo.rightbarShown).toBe(true)
     expect(frame.querySelector('[data-side="rightbar"]')).toBeNull()
   })
@@ -616,6 +699,18 @@ describe('AppFrame pointer resizing', () => {
     expect(handle.hasPointerCapture(1)).toBe(false)
   })
 
+  it('tells the sidebar its width eases with the tracks only outside a drag', () => {
+    const { frame, instance, sidebarOwner } = mountFrame()
+    expect(sidebarOwner().animating).toBe(false)
+    act(() => { instance.actions.toggleSidebar() })
+    act(() => { instance.actions.toggleSidebar() })
+    expect(frame.hasAttribute('data-animating')).toBe(true)
+    expect(sidebarOwner().animating).toBe(true)
+    pointer(handleFor(frame, 'sidebar'), 'pointerdown', 280)
+    expect(frame.hasAttribute('data-animating')).toBe(true)
+    expect(sidebarOwner().animating).toBe(false)
+  })
+
   it('starts a conceded right drag at its actual width, shared by panel and track', () => {
     const { frame, instance, rightOwner } = mountFrame()
     act(() => { instance.actions.openRightbar(true, false) })
@@ -629,6 +724,23 @@ describe('AppFrame pointer resizing', () => {
     expect(rightOwner().width).toBe(370)
     expect(tracks(frame)[1]).toBe(370)
     expect(handle.style.left).toBe('730px')
+  })
+
+  it('keeps a conceded right preference on a press without travel', () => {
+    const { frame, instance, rightOwner } = mountFrame()
+    act(() => { instance.actions.openRightbar(true, false) })
+    resize(1100)
+    const handle = handleFor(frame, 'rightbar')
+    pointer(handle, 'pointerdown', 720)
+    pointer(handle, 'pointermove', 720)
+    act(flushFrames)
+    pointer(handle, 'pointerup', 720)
+    expect(instance.getSnapshot().layoutInfo.rightbar).toBe(864)
+    expect(rightOwner().width).toBe(380)
+    pointer(handle, 'pointerdown', 720)
+    pointer(handle, 'pointermove', 740)
+    pointer(handle, 'pointerup', 720)
+    expect(instance.getSnapshot().layoutInfo.rightbar).toBe(380)
   })
 
   it('widens to the 70% limit and shrinks to 300px through pointer input', () => {
@@ -745,5 +857,60 @@ describe('AppFrame frame measurement lifecycle', () => {
     act(() => { observer.fire(); flushFrames() })
     expect(instance.getSnapshot().layoutInfo.viewportWidth).toBe(1920)
     expect(animationFrames.size).toBe(0)
+  })
+})
+
+describe('sidebar drawer', () => {
+  it('cancels an unfinished drawer toggle animation at the rail breakpoint', () => {
+    frameWidth = 390
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(frame.hasAttribute('data-animating')).toBe(true)
+    resize(768)
+    expect(frame.hasAttribute('data-animating')).toBe(false)
+  })
+
+  it('keeps the main content at full width while opening and closing the retained drawer', () => {
+    frameWidth = 390
+    const { frame, instance, sidebarOwner, getByTestId } = mountFrame()
+    const sidebar = getByTestId('sidebar-content')
+    const main = getByTestId('main-content')
+    const leading = getByTestId('shell.leading-content')
+    expect(tracks(frame)).toEqual([0, 0])
+    expect(sidebarOwner()).toEqual({ collapsed: true, width: 320, drawer: true, animating: false })
+    expect(sidebar.parentElement?.hasAttribute('inert')).toBe(true)
+    const mask = frame.querySelector('[data-sidebar-mask]')
+    expect(mask).not.toBeNull()
+    fireEvent.click(mask!)
+    expect(sidebarOwner().collapsed).toBe(true)
+    act(() => { instance.actions.toggleSidebar() })
+    expect(tracks(frame)).toEqual([0, 0])
+    expect(sidebarOwner().collapsed).toBe(false)
+    expect(sidebar.parentElement?.hasAttribute('inert')).toBe(false)
+    expect(main.closest('[inert]')).not.toBeNull()
+    expect(leading.closest('[inert]')).not.toBeNull()
+    expect(frame.querySelector('[data-side="sidebar"]')).toBeNull()
+    fireEvent.click(frame.querySelector('[aria-hidden="true"]')!)
+    expect(sidebarOwner().collapsed).toBe(true)
+    expect(main.closest('[inert]')).toBeNull()
+    expect(getByTestId('sidebar-content')).toBe(sidebar)
+    expect(getByTestId('main-content')).toBe(main)
+    expect(getByTestId('shell.leading-content')).toBe(leading)
+    expect(frame.querySelector('[data-sidebar-mask]')).toBe(mask)
+  })
+
+  it('closes the drawer on navigation and restores the rail at 768px', () => {
+    frameWidth = 767
+    const { frame, instance, sidebarOwner } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    act(() => { instance.actions.selectPanel('plugins' as MainPanelId) })
+    expect(sidebarOwner().collapsed).toBe(true)
+    act(() => { instance.actions.toggleSidebar() })
+    resize(768)
+    expect(sidebarOwner()).toEqual({ collapsed: true, width: 84, drawer: false, animating: false })
+    expect(tracks(frame)).toEqual([84, 0])
+    resize(767)
+    expect(sidebarOwner().collapsed).toBe(true)
+    expect(tracks(frame)).toEqual([0, 0])
   })
 })

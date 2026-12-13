@@ -13,7 +13,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(
 
 describe('artifact library real Loader composition', () => {
   it('refreshes the selected library without changing the chat, then stops when the main panel is closed', async ({ start, remote }) => {
-    remote.session.canOpenWorkspacePath.mockResolvedValue({ ok: true, value: false })
+    remote.desktopFiles.canOpen.mockResolvedValue({ ok: true, value: false })
     let items: readonly ArtifactEntry[] = []
     let listingReads = 0
     const fetcher = vi.fn<typeof fetch>(async (input, init) => {

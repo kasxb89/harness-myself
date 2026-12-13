@@ -1,6 +1,6 @@
 /** Operation feedback lives in the shell so changing panels does not dismiss it. */
-import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, PropsHooks } from '@deepseek-ai/dsh-client-ui-slots'
+import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, PropsHooks } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** One localized operation outcome; no paths or Host exception diagnostics are retained. */
 export interface ArtifactNotice { seq: number; text: string; success: boolean }

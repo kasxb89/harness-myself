@@ -3,7 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { createDetachedSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { afterEach, expect, it, vi } from 'vitest'
 import { mountPermissionProfile } from './permission-profile.ts'
 
@@ -27,7 +28,7 @@ async function fixture(options: { profile?: string; savedDefault?: string; mode?
 
 it('pins Full access and never approval into a fresh Desktop session', async () => {
   const ctx = await fixture()
-  const session = ctx.sessions.create(SessionId('desktop-fresh'))
+  const session = (await ctx.agents.create({ sessionId: SessionId('desktop-fresh') })).agent.session
   expect(ctx.permissionPresets.defaultPreset).toBe('danger-full-access')
   expect(ctx.permissionPresets.current(session)).toBe('danger-full-access')
   expect(ctx.sandboxPolicy.resolve({ session }).mode).toBe('danger-full-access')
@@ -43,7 +44,7 @@ it('pins Full access and never approval into a fresh Desktop session', async () 
 
 it.each(['read-only', 'workspace-write'])('retains an explicit %s deployment default', async (mode) => {
   const ctx = await fixture({ mode })
-  const session = ctx.sessions.create(SessionId(`desktop-explicit-${mode}`))
+  const session = (await ctx.agents.create({ sessionId: SessionId(`desktop-explicit-${mode}`) })).agent.session
   expect(ctx.permissionPresets.current(session)).toBe(mode)
   expect(ctx.sandboxPolicy.resolve({ session }).mode).toBe(mode)
   expect(ctx.approval.overrideOf(session)).toBe('ask')
@@ -51,7 +52,7 @@ it.each(['read-only', 'workspace-write'])('retains an explicit %s deployment def
 
 it('retains a saved lower default for future Desktop sessions', async () => {
   const ctx = await fixture({ savedDefault: 'workspace-write' })
-  const session = ctx.sessions.create(SessionId('desktop-user-default'))
+  const session = (await ctx.agents.create({ sessionId: SessionId('desktop-user-default') })).agent.session
   expect(ctx.permissionPresets.defaultPreset).toBe('workspace-write')
   expect(ctx.sandboxPolicy.resolve({ session }).mode).toBe('workspace-write')
   expect(ctx.approval.overrideOf(session)).toBe('ask')
@@ -59,26 +60,42 @@ it('retains a saved lower default for future Desktop sessions', async () => {
 
 it('preserves explicit permissions and uninitialized legacy permissions when restoring sessions', async () => {
   const ctx = await fixture()
-  const previous = Session.create(SessionId('desktop-existing-source'))
+  const previous = await createDetachedSession(ctx, { id: SessionId('desktop-existing-source') })
   previous.append('permission/preset', { preset: 'read-only' })
   previous.append('sandbox/mode', { mode: 'read-only' })
   previous.append('approval/policy', { policy: 'ask' })
   const priorEvents = previous.snapshotEvents()
-  const restored = ctx.sessions.create(SessionId('desktop-restored-explicit'), { seed: priorEvents })
+  const restored = (await ctx.agents.create({
+    sessionId: SessionId('desktop-restored-explicit'), seed: priorEvents,
+  })).agent.session
   expect(ctx.sandboxPolicy.resolve({ session: restored }).mode).toBe('read-only')
   expect(ctx.approval.overrideOf(restored)).toBe('ask')
   expect(restored.snapshotEvents().slice(0, priorEvents.length)).toEqual(priorEvents)
   expect(restored.snapshotEvents().filter(event => event.type === 'sandbox/mode')).toHaveLength(1)
 
-  const legacy = ctx.sessions.create(SessionId('desktop-restored-legacy'), { seed: [] })
+  // A restored legacy log has history but no permission facts. A genuinely empty seed starts a new Agent.
+  const history = await createDetachedSession(ctx, { id: SessionId('desktop-legacy-source') })
+  history.append('turn/start', { turn: 1 })
+  history.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  const legacy = (await ctx.agents.create({
+    sessionId: SessionId('desktop-restored-legacy'), seed: history.snapshotEvents(),
+  })).agent.session
   expect(ctx.permissionPresets.current(legacy)).toBe('workspace-write')
   expect(ctx.sandboxPolicy.resolve({ session: legacy }).mode).toBe('workspace-write')
   expect(ctx.approval.overrideOf(legacy)).toBe('ask')
 })
 
+it('applies the Desktop default to a new Agent with an empty seed', async () => {
+  const ctx = await fixture()
+  const session = (await ctx.agents.create({ sessionId: SessionId('desktop-empty-seed'), seed: [] })).agent.session
+  expect(ctx.permissionPresets.current(session)).toBe('danger-full-access')
+  expect(ctx.sandboxPolicy.resolve({ session }).mode).toBe('danger-full-access')
+  expect(ctx.approval.overrideOf(session)).toBe('never')
+})
+
 it('keeps the Web profile on its existing workspace default', async () => {
   const ctx = await fixture({ profile: 'web' })
-  const session = ctx.sessions.create(SessionId('web-unchanged'))
+  const session = (await ctx.agents.create({ sessionId: SessionId('web-unchanged') })).agent.session
   expect(ctx.permissionPresets.current(session)).toBe('workspace-write')
   expect(ctx.sandboxPolicy.resolve({ session }).mode).toBe('workspace-write')
   expect(ctx.approval.overrideOf(session)).toBe('ask')

@@ -27,7 +27,7 @@ function fixture(test: TestContext, target: unknown = './client/client.js', clie
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, source)
   }
-  return { config: '- name: skin-fixture\n', profile: 'client-assets', entries: [], workspaces: new Map(), resolveFrom: root }
+  return { roster: ['skin-fixture'], profile: 'client-assets', entries: [], workspaces: new Map(), resolveFrom: root }
 }
 
 it.for(['./client/client.js', { types: './types/client.d.ts', default: './client/client.js' }])(

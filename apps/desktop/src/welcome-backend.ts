@@ -15,6 +15,8 @@ export interface WelcomeState {
   readonly localePreference: string | null
   /** Present when login validity is unknown; `loggedIn` remains false until a verified read. */
   readonly sessionIssue?: WelcomeSessionIssue
+  /** Effective Host theme preference; absent or invalid optional theme settings use system appearance. */
+  readonly themePreference: 'light' | 'dark' | 'system'
 }
 
 /** Narrow operations available to the native welcome flow. */
@@ -28,7 +30,7 @@ export interface DesktopWelcomeBackend {
   activity(sample: DesktopActivitySample, signal: AbortSignal): Promise<void>
   /** @param event - desktop-owned fields. @returns after local Host intake. */
   report(event: ProductEvent): Promise<void>
-  /** @returns Product phone-session status and the shared language preference, without credential values. */
+  /** @returns Product phone-session status and the shared language and theme preferences, without credential values. */
   read(): Promise<WelcomeState>
   /** @returns The saved UI language without account or provider requests. */
   readLocalePreference(): Promise<string | null>
@@ -44,47 +46,28 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Authenticate the native HTTP client through the Web application's launch URL.
- * @param authenticatedUrl - URL supplied by the running Desktop Host.
- * @param send - Electron session fetch, retaining the Web authentication cookie.
+ * Connect the native HTTP client to the Desktop Host; every request sends `cookie` explicitly and uses no cookie jar.
+ * @param hostUrl - URL of the running Desktop Host; only its origin is used.
+ * @param cookie - Desktop-private authentication header for this owned Host.
+ * @param send - HTTP client for Host requests.
  * @returns metadata reads and write-only credential operations over standard RPC.
  */
-export async function connectDesktopWelcome(
-  authenticatedUrl: string,
-  send: (input: string, init?: RequestInit) => Promise<Response>,
-  cookies: () => Promise<string> = () => Promise.resolve(''),
-): Promise<DesktopWelcomeBackend> {
-  const origin = new URL(authenticatedUrl).origin
+export function connectDesktopWelcome(
+  hostUrl: string,
+  cookie: string,
+  send: (input: string, init?: RequestInit) => Promise<Response> = fetch,
+): DesktopWelcomeBackend {
+  const origin = new URL(hostUrl).origin
   const lifetime = new AbortController()
-  let authentication: Promise<void> | undefined
-  const authenticate = (): Promise<void> => authentication ??= (async () => {
-    const authenticated = await fetchDesktopWelcome(send, authenticatedUrl, { credentials: 'include', signal: lifetime.signal })
-    try { await authenticated.body?.cancel() }
-    catch (error) { throw new DesktopWelcomeUnavailableError(error instanceof DOMException && ['TimeoutError', 'AbortError'].includes(error.name) ? 'timeout' : 'network') }
-    if (!authenticated.ok) {
-      if (authenticated.status === 408 || authenticated.status === 429 || authenticated.status >= 500) {
-        throw new DesktopWelcomeUnavailableError(authenticated.status === 408 || authenticated.status === 504 ? 'timeout'
-          : authenticated.status === 429 ? 'rate_limited' : 'host_unavailable')
-      }
-      throw new Error('desktop welcome: Web authentication failed')
-    }
-  })().catch((error: unknown) => { authentication = undefined; throw error })
-  let initialIssue: WelcomeSessionIssue | undefined
-  try { await authenticate() }
-  catch (error) {
-    if (!(error instanceof DesktopWelcomeUnavailableError)) throw error
-    initialIssue = error.reason
-  }
   const invoke = async (
     request: { namespace: string; method: string; args: Record<string, unknown> },
     signal?: AbortSignal,
   ): Promise<unknown> => {
-    await authenticate()
     const rpcId = randomUUID()
     const method = `${request.namespace}/${request.method}`
     const response = await fetchDesktopWelcome(send, new URL(`/api/${method}`, origin).href, {
-      method: 'POST', credentials: 'include', redirect: 'error', signal: signal === undefined ? lifetime.signal : AbortSignal.any([signal, lifetime.signal]),
-      headers: { 'content-type': 'application/json' },
+      method: 'POST', redirect: 'error', signal: signal === undefined ? lifetime.signal : AbortSignal.any([signal, lifetime.signal]),
+      headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args: request.args } }),
     })
     if (!response.ok) {
@@ -106,7 +89,7 @@ export async function connectDesktopWelcome(
     }
     return envelope.result.value
   }
-  const account = desktopAccountBackend(origin, invoke, cookies)
+  const account = desktopAccountBackend(origin, invoke, cookie)
   const settingsAndReference = async () => {
     const settings = await invoke({ namespace: 'settings', method: 'describe', args: {} })
     if (!record(settings) || !Array.isArray(settings.namespaces)) throw new Error('desktop welcome: missing settings namespaces')
@@ -125,28 +108,32 @@ export async function connectDesktopWelcome(
     }
     return locale.value.preference ?? null
   }
-  const readLocalePreference = async (): Promise<string | null> => {
+  const themePreference = (namespaces: unknown[]): WelcomeState['themePreference'] => {
+    const theme = namespaces.find(item => record(item) && item.ns === 'ui-theme')
+    if (theme === undefined) return 'system'
+    const preference = record(theme) && record(theme.value) ? theme.value.preference : undefined
+    if (preference === 'light' || preference === 'dark' || preference === 'system') return preference
+    console.warn('desktop appearance: invalid Host theme preference; using system appearance')
+    return 'system'
+  }
+  const preferences = async () => {
     const settings = await invoke({ namespace: 'settings', method: 'describe', args: {} })
     if (!record(settings) || !Array.isArray(settings.namespaces)) throw new Error('desktop welcome: missing settings namespaces')
-    return localePreference(settings.namespaces)
+    return { preference: localePreference(settings.namespaces), theme: themePreference(settings.namespaces) }
   }
+  const readLocalePreference = async (): Promise<string | null> => (await preferences()).preference
   const read = async (): Promise<WelcomeState> => {
     let preference: string | null = null
-    try { preference = await readLocalePreference() }
+    let theme: WelcomeState['themePreference'] = 'system'
+    try { ({ preference, theme } = await preferences()) }
     catch (error) { if (!(error instanceof DesktopWelcomeUnavailableError)) throw error }
     const unavailable = (sessionIssue: WelcomeSessionIssue): WelcomeState => ({
-      loggedIn: false, hasApiKey: false, writable: false, localePreference: preference, sessionIssue,
+      loggedIn: false, hasApiKey: false, writable: false, localePreference: preference, themePreference: theme, sessionIssue,
     })
-    if (initialIssue !== undefined) {
-      const issue = initialIssue
-      initialIssue = undefined
-      return unavailable(issue)
-    }
     let response: Response
     try {
-      await authenticate()
       response = await fetchDesktopWelcome(send, new URL('/credits/api/session', origin).href, {
-        credentials: 'include', redirect: 'error', signal: lifetime.signal,
+        headers: { cookie }, redirect: 'error', signal: lifetime.signal,
       })
     } catch (error) {
       if (error instanceof DesktopWelcomeUnavailableError) return unavailable(error.reason)
@@ -192,6 +179,7 @@ export async function connectDesktopWelcome(
       hasApiKey: false,
       writable: false,
       localePreference: preference,
+      themePreference: theme,
     }
   }
   return {
@@ -200,8 +188,8 @@ export async function connectDesktopWelcome(
     read,
     async activity(sample, signal) {
       const response = await send(new URL('/credits/api/activity', origin).href, {
-        method: 'POST', credentials: 'include', redirect: 'error', signal,
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify(sample),
+        method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, lifetime.signal]),
+        headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(sample),
       })
       await response.body?.cancel()
       if (!response.ok) throw new Error('desktop activity: Host unavailable')

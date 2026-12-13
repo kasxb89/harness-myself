@@ -1,5 +1,5 @@
 /** Media requests retain structured failures and never retry generation mutations. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 
 /** The existing local media routes return an envelope for business failures. */

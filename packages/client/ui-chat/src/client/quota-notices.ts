@@ -1,5 +1,5 @@
 /** Live product-balance notices are admitted by the current product login owner. */
-import type {} from '@deepseek-ai/dsh-tools/types'
+import type {} from '@deepseek-ai/dsh-tools'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
 /** One producer-confirmed balance failure; scope is opaque and never displayed. */

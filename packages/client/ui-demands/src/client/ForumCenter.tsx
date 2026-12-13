@@ -1,12 +1,12 @@
 /** A forum view renders supplied public posts without owning transport or submission identities. */
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import clsx from 'clsx'
 import {
   Button, Input, Modal, StateDot, IconCloseOutlineRegular, IconLikeFillRegular,
   IconLikeOutlineRegular, IconQueueOutlineRegular, IconUserOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ForumCenterProps, ForumOperationView } from './forum-view.ts'
-import { DemandEmpty, DemandSkeleton, demandTime, type DemandTranslate } from './DemandUI.tsx'
+import { DemandRowButton, DemandEmpty, DemandSkeleton, demandTime, type DemandTranslate } from './DemandUI.tsx'
 import { ForumEmojiPicker } from './ForumEmojiPicker.tsx'
 import { ForumAccountControls } from './ForumAccountControls.tsx'
 import { ForumImageComposer, ForumImages } from './ForumImages.tsx'
@@ -95,7 +95,7 @@ export function ForumCenter(props: ForumCenterProps): ReactNode {
   const ready = view.availability === 'ready'
   const postEditingLocked = props.postLocked || !ready || !view.canCreate || operationLocked(postOperation)
   const replyEditingLocked = props.replyLocked || !ready || post?.canReply !== true || operationLocked(replyOperation)
-  const insertEmoji = (field: 'post' | 'reply', emoji: string): void => {
+  const insertEmoji = useCallback((field: 'post' | 'reply', emoji: string): void => {
     if (field === 'post' ? postEditingLocked : replyEditingLocked) return
     const input = field === 'post' ? postBodyRef.current : replyBodyRef.current
     const value = field === 'post' ? postDraft.body : replyDraft
@@ -104,7 +104,7 @@ export function ForumCenter(props: ForumCenterProps): ReactNode {
     emojiCaret.current = { field, value: next, position: start + emoji.length }
     if (field === 'post') props.onChangePost({ body: next })
     else props.onChangeReply(next)
-  }
+  }, [postEditingLocked, replyEditingLocked, postDraft.body, replyDraft, props.onChangePost, props.onChangeReply])
   const postImagesReady = props.postMedia?.items.every(item => item.status === 'ready') !== false
   const replyImagesReady = props.replyMedia?.items.every(item => item.status === 'ready') !== false
   const postHasImages = (props.postMedia?.items.length ?? 0) > 0
@@ -118,6 +118,20 @@ export function ForumCenter(props: ForumCenterProps): ReactNode {
   const historyComments = view.list.comments ?? []
   const listCount = commentsScope ? historyComments.length : view.list.posts.length
   const showNotice = view.reason !== null || view.availability === 'disabled' || view.availability === 'login-required'
+  const startPost = useCallback(() => {
+    props.onStartPost(); props.onOpenPostComposer()
+  }, [props.onStartPost, props.onOpenPostComposer])
+  const toggleLike = useCallback(() => { if (post) props.onToggleLike(post.id) }, [post?.id, props.onToggleLike])
+  const checkLike = useCallback(() => { if (post) props.onCheckLike(post.id) }, [post?.id, props.onCheckLike])
+  const cancelReply = useCallback(() => { if (!replyEditingLocked) props.onCancelReply?.() }, [replyEditingLocked, props.onCancelReply])
+  const insertReplyEmoji = useCallback((emoji: string) => { insertEmoji('reply', emoji) }, [insertEmoji])
+  const changeTitle = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    if (!postEditingLocked) props.onChangePost({ title: event.target.value })
+  }, [postEditingLocked, props.onChangePost])
+  const insertPostEmoji = useCallback((emoji: string) => { insertEmoji('post', emoji) }, [insertEmoji])
+  const selectReply = useCallback((id: string) => {
+    if (!replyEditingLocked) { props.onSelectReply?.(id); replyBodyRef.current?.focus() }
+  }, [replyEditingLocked, props.onSelectReply])
   return <section className={css.center} aria-label={t('forumTabLabel')}>
     <header className={css.toolbar}>
       <h2>{t('forumTabLabel')}</h2>
@@ -125,7 +139,7 @@ export function ForumCenter(props: ForumCenterProps): ReactNode {
         {!retainedPost ? null : <Button variant="outline" aria-haspopup="dialog"
           onClick={props.onOpenPostComposer}>{t('forumContinuePost')}</Button>}
         <Button className={css.publishButton} variant="accent" aria-haspopup="dialog" disabled={!ready || !view.canCreate}
-          onClick={() => { props.onStartPost(); props.onOpenPostComposer() }}>{t('forumNewPost')}</Button>
+          onClick={startPost}>{t('forumNewPost')}</Button>
       </div>
     </header>
     {props.accountControls === undefined ? null : <ForumAccountControls {...props.accountControls}
@@ -196,10 +210,10 @@ export function ForumCenter(props: ForumCenterProps): ReactNode {
                 icon={post.liked ? <IconLikeFillRegular size={16} /> : <IconLikeOutlineRegular size={16} />}
                 aria-busy={post.likeOperation.state === 'submitting'}
                 disabled={!ready || !post.canLike || operationLocked(post.likeOperation)}
-                onClick={() => { props.onToggleLike(post.id) }}>{t(post.likeOperation.state === 'submitting'
+                onClick={toggleLike}>{t(post.likeOperation.state === 'submitting'
                   ? 'forumSubmitting' : post.liked ? 'forumLiked' : 'forumLike')}
                 {post.likeCount === null ? null : <> <span className={css.likeCount}>{post.likeCount}</span></>}</Button>
-              <RecoveryAction operation={post.likeOperation} onCheck={() => { props.onCheckLike(post.id) }} t={t} />
+              <RecoveryAction operation={post.likeOperation} onCheck={checkLike} t={t} />
             </div>
             <OperationNotice operation={post.likeOperation} t={t} />
           </article>
@@ -225,11 +239,9 @@ export function ForumCenter(props: ForumCenterProps): ReactNode {
                         {t('forumReplyTo', { name: reply.replyTo.authorName?.trim() || t('forumMember') })}
                         {reply.replyTo.excerpt.trim() === '' ? null : <span>{reply.replyTo.excerpt}</span>}</p>}
                       {reply.images === undefined ? null : <ForumImages images={reply.images} t={t} />}
-                      {props.onSelectReply === undefined ? null : <Button className={css.replyAction} size="sm" variant="ghost"
+                      {props.onSelectReply === undefined ? null : <DemandRowButton className={css.replyAction} size="sm" variant="ghost"
                         disabled={replyEditingLocked} aria-label={t('forumReplyTo', { name: reply.authorName?.trim() || t('forumMember') })}
-                        onClick={() => {
-                          if (!replyEditingLocked) { props.onSelectReply?.(reply.id); replyBodyRef.current?.focus() }
-                        }}>{t('forumReplyAction')}</Button>}
+                        item={reply.id} onChoose={selectReply}>{t('forumReplyAction')}</DemandRowButton>}
                     </div>
                   </article></li>)}</ul>}
               {!post.hasMoreReplies ? null : <div className={css.loadMore}><Button variant="outline" size="sm"
@@ -245,13 +257,13 @@ export function ForumCenter(props: ForumCenterProps): ReactNode {
                   {props.replyTarget.excerpt.trim() === '' ? null : <p>{props.replyTarget.excerpt}</p>}</div>
                 {props.onCancelReply === undefined ? null : <Button size="sm" variant="ghost" disabled={replyEditingLocked}
                   icon={<IconCloseOutlineRegular size={14} />} aria-label={t('forumCancelReply')}
-                  onClick={() => { if (!replyEditingLocked) props.onCancelReply?.() }} />}
+                  onClick={cancelReply} />}
               </div>}
               <label className={css.field} htmlFor={`${formId}-reply`}><span>{t('forumReplyBody')}</span>
                 <textarea ref={replyBodyRef} id={`${formId}-reply`} value={replyDraft} rows={2} disabled={replyEditingLocked}
                   onChange={(event) => { if (!replyEditingLocked) props.onChangeReply(event.target.value) }} /></label>
               <ForumEmojiPicker label={t('forumEmoji')} groupLabel={t('forumChooseEmoji')} disabled={replyEditingLocked}
-                onSelect={(emoji) => { insertEmoji('reply', emoji) }} />
+                onSelect={insertReplyEmoji} />
               {props.replyMedia === undefined ? null : <ForumImageComposer media={props.replyMedia} disabled={replyEditingLocked} t={t} />}
               {replyImagesReady ? null : <p className={css.note} role="status">{t('forumMediaPending')}</p>}
               {post.replyReason === null ? null : <p className={css.note}>{post.replyReason}</p>}
@@ -280,13 +292,13 @@ export function ForumCenter(props: ForumCenterProps): ReactNode {
         {view.accountName?.trim() ? <p className={css.note}>{t('forumPostingAs', { name: view.accountName })}</p> : null}
         <label className={css.field} htmlFor={`${formId}-title`}><span>{t('forumPostTitle')}</span>
           <Input id={`${formId}-title`} value={postDraft.title} disabled={postEditingLocked} required
-            onChange={(event) => { if (!postEditingLocked) props.onChangePost({ title: event.target.value }) }} /></label>
+            onChange={changeTitle} /></label>
         <label className={css.field} htmlFor={`${formId}-body`}><span>{t('forumPostBody')}</span>
           <textarea ref={postBodyRef} id={`${formId}-body`} value={postDraft.body} disabled={postEditingLocked}
             required={props.postMedia?.allowImageOnly !== true || !postHasImages} rows={6}
             onChange={(event) => { if (!postEditingLocked) props.onChangePost({ body: event.target.value }) }} /></label>
         <ForumEmojiPicker label={t('forumEmoji')} groupLabel={t('forumChooseEmoji')} disabled={postEditingLocked}
-          onSelect={(emoji) => { insertEmoji('post', emoji) }} />
+          onSelect={insertPostEmoji} />
         {props.postMedia === undefined ? null : <ForumImageComposer media={props.postMedia} disabled={postEditingLocked} t={t} />}
         {postImagesReady ? null : <p className={css.note} role="status">{t('forumMediaPending')}</p>}
         <p className={css.note}>{t('forumPublicHint')}</p>

@@ -144,7 +144,7 @@ it('saves complete native image and video defaults and freezes them for the real
     { id: 'agent-default-model', config: { provider: 'yunshu-local', model: chatModel, followPolicy: true } },
     ...['dsh-market', 'dsh-skin-market'].map(id => ({ id, disabled: true })),
   ]))
-  const scaffold = await launchWebScaffold({ extraOverlayPath: overlay, toolsMode: 'native' }); cleanup.scaffold = scaffold
+  const scaffold = await launchWebScaffold({ extraOverlayPath: overlay, agentPresets: { default: 'standard' } }); cleanup.scaffold = scaffold
   const catalogResponse = await scaffold.hostFetch('/credits/api/media/preferences/catalog')
   expect(catalogResponse.ok).toBe(true)
   const catalog = await catalogResponse.json() as { ok: boolean; payload: MediaPreferencesCatalog }

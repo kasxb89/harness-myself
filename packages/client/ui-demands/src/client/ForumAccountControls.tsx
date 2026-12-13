@@ -1,10 +1,11 @@
 /** Optional forum account tools render only parent-qualified history, notifications and nickname editing. */
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useState, type ChangeEvent, type ReactNode } from 'react'
 import clsx from 'clsx'
 import {
-  Button, Input, Menu, Modal, Pill, IconCheckOutlineRegular, IconEditOutlineRegular,
+  Button, Input, Menu, Modal, IconCheckOutlineRegular, IconEditOutlineRegular,
   IconLikeOutlineRegular, IconQueueOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { DemandFilterPill } from './DemandUI.tsx'
 import css from './ForumAccountControls.module.css'
 
 /** A normalized supported collection, independent of server route names. */
@@ -104,17 +105,28 @@ export function ForumAccountControls({ scope, scopes, disabled = false, onScopeC
   const showUnread = typeof count === 'number' && Number.isSafeInteger(count) && count > 0
   const nicknameLocked = disabled || nickname?.saving === true || nickname?.locked === true
   const canSaveNickname = nickname !== undefined && !nicknameLocked && nickname.canSave && nickname.value.trim() !== ''
+  const closeNotifications = useCallback(() => { setNotificationOpen(false) }, [])
+  const toggleNotifications = useCallback(() => { setNotificationOpen(value => !value) }, [])
+  const openNickname = useCallback(() => {
+    if (!disabled && nickname && !nickname.saving) nickname.onOpen()
+  }, [disabled, nickname?.saving, nickname?.onOpen])
+  const editNickname = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    if (!nicknameLocked) nickname?.onChange(event.target.value)
+  }, [nicknameLocked, nickname?.onChange])
+  const chooseScope = useCallback((value: ForumAccountScope) => {
+    if (!disabled && value !== scope) onScopeChange(value)
+  }, [disabled, scope, onScopeChange])
   return <div className={css.controls}>
     <div className={css.history} role="group" aria-label={labels.history}>
-      {scopes.map(value => <Pill key={value} active={scope === value} aria-pressed={scope === value} disabled={disabled}
-        onClick={() => { if (!disabled && value !== scope) onScopeChange(value) }}>{labels.scopes[value]}</Pill>)}
+      {scopes.map(value => <DemandFilterPill key={value} active={scope === value} aria-pressed={scope === value} disabled={disabled}
+        item={value} onChoose={chooseScope}>{labels.scopes[value]}</DemandFilterPill>)}
     </div>
     <div className={css.accountActions}>
       {notifications === undefined ? null : <Menu open={notificationOpen && !disabled} portal align="end" autoFocus
-        listClassName={css.notificationMenu} onClose={() => { setNotificationOpen(false) }}
+        listClassName={css.notificationMenu} onClose={closeNotifications}
         anchor={<Button disabled={disabled} aria-haspopup="menu" aria-expanded={notificationOpen && !disabled}
           aria-label={showUnread ? labels.notificationsUnread(count) : labels.notifications}
-          icon={<IconQueueOutlineRegular size={16} />} onClick={() => { setNotificationOpen(value => !value) }}>
+          icon={<IconQueueOutlineRegular size={16} />} onClick={toggleNotifications}>
           {labels.notifications}{showUnread ? <span className={css.badge} aria-hidden="true">{count}</span> : null}
         </Button>}>
         <div className={css.menuHeader}>{labels.notifications}</div>
@@ -149,7 +161,7 @@ export function ForumAccountControls({ scope, scopes, disabled = false, onScopeC
       </Menu>}
       {nickname === undefined ? null : <>
         <Button disabled={disabled || nickname.saving} icon={<IconEditOutlineRegular size={16} />}
-          onClick={() => { if (!disabled && !nickname.saving) nickname.onOpen() }}>
+          onClick={openNickname}>
           {nickname.displayName.trim() || labels.nickname}
         </Button>
         <Modal open={nickname.open} onClose={nickname.onClose} title={labels.nicknameTitle} closeLabel={labels.close}
@@ -163,7 +175,7 @@ export function ForumAccountControls({ scope, scopes, disabled = false, onScopeC
               <label className={css.nicknameField} htmlFor={`${formId}-nickname`}>
                 <span>{labels.nicknameField}</span>
                 <Input id={`${formId}-nickname`} value={nickname.value} required data-modal-autofocus
-                  onChange={(event) => { if (!nicknameLocked) nickname.onChange(event.target.value) }} />
+                  onChange={editNickname} />
               </label>
               {labels.nicknameHint === '' ? null : <p className={css.hint}>{labels.nicknameHint}</p>}
               {nickname.error === null ? null : <p className={css.failure} role="alert">{nickname.error}</p>}

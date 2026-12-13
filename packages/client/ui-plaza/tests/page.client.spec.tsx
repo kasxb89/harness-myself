@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, responsiveHooks, themeHooks, contextMenuHook, bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import type {} from '../src/client/index.ts'
 import { PlazaPage, type MarketControl, type PlazaPageProps } from '../src/client/PlazaPage.tsx'
 import { zh } from '../src/client/locales.ts'
@@ -16,6 +16,7 @@ function unusedHook(): never { throw new Error('The Plaza reads only its injecte
 function page(control: MarketControl | null = null) {
   const store = createSnapshotStore(control)
   const props: PlazaPageProps = {
+    ...allowAllAccess, ...responsiveHooks(), ...themeHooks(), useContextMenu: contextMenuHook(),
     usePanelInfo: unusedHook, useSessions: unusedHook, useSessionStatus: unusedHook, useSessionRetainInfo: unusedHook,
     useWorkspaces: unusedHook, useResource: unusedHook,
     useMarketControl: bindSnapshotSelector(store), t: (key: string) => translations.get(key) ?? key,

@@ -313,3 +313,11 @@ export const en: Record<keyof typeof zh, string> = {
 
 /** Typed keys of the image-workspace locale namespace. */
 export type ImagegenKey = keyof typeof zh
+
+/** Yunshu currently ships Chinese and English copy for this feature. */
+export const ja = en
+export const es = en
+export const fr = en
+export const de = en
+export const ru = en
+export const pt = en

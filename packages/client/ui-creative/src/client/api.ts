@@ -1,5 +1,5 @@
 /** Validated, account-authorized reads of retained chat creation projects. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type {

@@ -1,7 +1,7 @@
 /** Desktop-only omissions from already installed production npm packages. */
 
 /**
- * Identify build and diagnostic files omitted from the immutable Desktop runtime.
+ * Identify build, diagnostic and other-platform files omitted from the immutable Desktop runtime.
  * Unrecognized assets and target runtime binaries are retained. Paths name the copied
  * node_modules tree, including nested package containers.
  * @param path - Path relative to the production node_modules directory.
@@ -24,6 +24,9 @@ export function desktopRuntimeFileExclusion(
   const packageParts = parts.slice(parts.lastIndexOf('node_modules') + 1)
   const nameParts = packageParts[0]?.startsWith('@') ? 2 : 1
   const name = packageParts.slice(0, nameParts).join('/')
+  if (target.platform === 'linux' && target.arch === 'x64' && ['sharp', '@img/sharp-linux-x64', '@img/sharp-libvips-linux-x64'].includes(name)) {
+    return 'replaced by the Linux Electron sharp distribution'
+  }
   const entry = packageParts.slice(nameParts).join('/')
   if (target.platform === 'linux' && name === 'onnxruntime-node' && entry.startsWith('bin/napi-v6/linux/')) {
     if (packageParts[nameParts + 3] !== target.arch) return 'ONNX other architecture'
@@ -41,6 +44,10 @@ export function desktopRuntimeFileExclusion(
     return 'fs-ext build configuration'
   }
   if (name === '@mixmark-io/domino' && (entry === 'test' || entry.startsWith('test/'))) return 'Domino test fixtures'
+  if (name === '@mixmark-io/domino' && (entry === '.yarn' || entry.startsWith('.yarn/'))) return 'Domino development tooling'
+  if (name === 'node-pty' && target.platform !== 'win32' && /^third_party\/conpty(?:\/|$)/u.test(entry)) {
+    return 'node-pty Windows ConPTY sources'
+  }
   if (name === 'node-pty' && entry.startsWith('prebuilds/')) {
     const platform = packageParts[nameParts + 1]
     if (platform !== undefined && platform !== `${target.platform}-${target.arch}`) return 'node-pty other platform'

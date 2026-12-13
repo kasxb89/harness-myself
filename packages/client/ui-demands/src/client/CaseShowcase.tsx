@@ -1,10 +1,10 @@
 /** Configured public materials are displayed separately from customer request publications. */
-import { useState, type ReactNode } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import clsx from 'clsx'
-import { appPath, Button, IconPlayOutlineRegular, LinkIconMedium, Modal, Pill, VideoPlayer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath, Button, IconPlayOutlineRegular, LinkIconMedium, Modal, VideoPlayer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { CaseShowcaseCategory, CaseShowcaseItem } from './case-showcase-types.ts'
 import type { ShowcaseFace, ShowcaseState } from './showcase-types.ts'
-import { DemandEmpty, DemandSkeleton, type DemandTranslate } from './DemandUI.tsx'
+import { DemandFilterPill, DemandRowButton, DemandEmpty, DemandSkeleton, type DemandTranslate } from './DemandUI.tsx'
 import css from './CaseShowcase.module.css'
 
 const categories: readonly CaseShowcaseCategory[] = ['pc', 'web', 'miniapp', 'exe', 'game', 'image', 'video']
@@ -47,20 +47,21 @@ export function CaseShowcase({ items: supplied, state, commands, t }: {
   const media = selected?.media[mediaIndex] ?? selected?.media[0]
   const previewUrl = materialUrl(media?.url)
   const sourceUrl = materialUrl(selected?.sourceUrl)
-  const close = (): void => { setSelectedId(null) }
-  const filter = (value: CaseShowcaseCategory | null): void => {
+  const close = useCallback((): void => { setSelectedId(null) }, [])
+  const filter = useCallback((value: CaseShowcaseCategory | null): void => {
     if (commands === undefined) setCategory(value)
     else commands.setShowcaseCategory(value)
-  }
+  }, [commands])
+  const failPreview = useCallback(() => { if (previewUrl !== undefined) setFailedPreview(previewUrl) }, [previewUrl])
   return <section className={css.showcase} aria-label={t('showcaseTab')} aria-busy={state?.status === 'loading' || state?.loadingMore === true}>
     <header className={css.heading}><div><h2>{t('showcaseTab')}</h2><p>{t('showcaseDescription')}</p></div>
       <span className={css.count} aria-live="polite">{state?.status === 'error' && rows.length === 0 ? null
         : state?.source === 'checking' ? t('showcaseLoading') : t('showcaseCount', { count: state?.total ?? rows.length })}</span>
     </header>
     {available.length === 0 ? null : <div className={css.filters} role="group" aria-label={t('showcaseCategories')}>
-      <Pill active={currentCategory === null} aria-pressed={currentCategory === null} onClick={() => { filter(null) }}>{t('showcaseAll')}</Pill>
-      {available.map(value => <Pill key={value} active={currentCategory === value} aria-pressed={currentCategory === value}
-        onClick={() => { filter(value) }}>{t(categoryLabels[value])}</Pill>)}
+      <DemandFilterPill active={currentCategory === null} aria-pressed={currentCategory === null} item={null} onChoose={filter}>{t('showcaseAll')}</DemandFilterPill>
+      {available.map(value => <DemandFilterPill key={value} active={currentCategory === value} aria-pressed={currentCategory === value}
+        item={value} onChoose={filter}>{t(categoryLabels[value])}</DemandFilterPill>)}
     </div>}
     <div className={css.viewport}>
       {state?.status !== 'error' ? null : <div className={css.notice} role="alert"><span>{t('showcaseLoadFailed')}</span>
@@ -102,16 +103,16 @@ export function CaseShowcase({ items: supplied, state, commands, t }: {
         <div className={css.preview}>
           {previewUrl === undefined || failedPreview === previewUrl ? <DemandEmpty title={t('showcaseUnavailable')} detail={t('showcaseEmptyHint')} /> : media?.kind === 'video'
             ? <VideoPlayer key={previewUrl} src={previewUrl} poster={materialUrl(media.posterUrl)} playsInline preload="metadata" aria-label={selected.title}
-              onError={() => { setFailedPreview(previewUrl) }} />
+              onError={failPreview} />
             : <img key={previewUrl} src={previewUrl} alt={selected.title} draggable={false}
-              onError={() => { setFailedPreview(previewUrl) }} />}
+              onError={failPreview} />}
         </div>
         {selected.media.length < 2 ? null : <div className={css.mediaOptions} role="group" aria-label={t('showcaseMaterials')}>
-          {selected.media.map((file, index) => <Button key={`${file.url}:${index}`} size="sm" variant="outline"
-            aria-pressed={mediaIndex === index} onClick={() => { setMediaIndex(index) }}>
+          {selected.media.map((file, index) => <DemandRowButton key={`${file.url}:${index}`} size="sm" variant="outline"
+            aria-pressed={mediaIndex === index} item={index} onChoose={setMediaIndex}>
             {file.kind !== 'video' ? null : <IconPlayOutlineRegular size={14} />}
             {t('showcaseMediaIndex', { index: index + 1 })}
-          </Button>)}
+          </DemandRowButton>)}
         </div>}
         <div className={css.caption}><p>{selected.description}</p>
           {!selected.sourceName && !selected.attribution ? null : <div className={css.attribution}>

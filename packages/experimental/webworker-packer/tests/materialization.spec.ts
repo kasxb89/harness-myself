@@ -41,7 +41,7 @@ function fixture(
   if (installed) writePackage(pluginDirectory, PLUGIN, '2.0.0', "export const value = 'selected-v2'")
   return {
     options: {
-      config: `- name: '${PLUGIN}'\n- name: '${BUNDLE}'\n`,
+      roster: [PLUGIN, BUNDLE],
       profile: 'materialization-check', resolveFrom: root, entries: [],
       workspaces: new Map([[UNRELATED, unrelated], [BUNDLE, selected]]),
     },
@@ -116,7 +116,7 @@ function versionFixture(test: TestContext): { options: PackOptions; firstEntry: 
     symlinkSync(target, join(consumer, 'node_modules', name), process.platform === 'win32' ? 'junction' : 'dir')
   }
   return {
-    options: { config: '- name: first\n- name: second\n', profile: 'version-bindings',
+    options: { roster: ['first', 'second'], profile: 'version-bindings',
       resolveFrom: root, entries: [], workspaces: new Map([['first', a], ['second', b]]) },
     firstEntry: join(a, 'index.js'),
   }

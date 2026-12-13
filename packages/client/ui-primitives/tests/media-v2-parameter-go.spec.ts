@@ -2,9 +2,9 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { mediaV2ParameterIssues } from '../src/media-v2-parameter-conditions.ts'
-import { isMediaV2Value, mediaV2Object } from '../src/media-v2-types.ts'
-import type { MediaV2Model, MediaV2Value } from '../src/media-v2-types.ts'
+import { mediaV2ParameterIssues } from '../src/client/media-v2-parameter-conditions.ts'
+import { isMediaV2Value, mediaV2Object } from '../src/client/media-v2-types.ts'
+import type { MediaV2Model, MediaV2Value } from '../src/client/media-v2-types.ts'
 
 const model: MediaV2Model = { id: 'neutral-policy-consumer', display_name: 'Neutral policy consumer', kind: 'image', model_version: 'v1',
   enabled: true, parameters_schema: { properties: {} }, asset_fields: [],

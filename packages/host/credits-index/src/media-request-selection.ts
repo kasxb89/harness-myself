@@ -1,8 +1,9 @@
 /** Per-human-request choices and authoritative native/PTC media selection. @module */
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import type { SessionPromptAdmission } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
-import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
+import type { Session } from '@deepseek-ai/dsh-session'
+import type { ProjectionDefinition, ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { z } from 'zod'
 import { CreativeError } from './creative-store.ts'
 import type { ImageParams, MediaSpecification, ModelCapability, VideoParams } from './media.ts'
@@ -26,25 +27,37 @@ const stateSchema: z.ZodType<RequestSelectionState> = z.object({ selections: z.r
   humans: z.array(z.object({ seq: z.number().int().nonnegative(), text: z.string(),
     requestId: z.string().optional() }).strict()) }).strict()
 
-declare module '@deepseek-ai/dsh-session-projection/types' {
-  interface SessionProjectionStateMap {
-    /** Frozen personal choices joined to each real human RPC and exact source event. */
-    mediaRequestSelections: RequestSelectionState
-  }
-}
-
 /** Required execution metadata is read only through the registered incremental projection. */
 export const mediaRequestSelectionProjection: ProjectionDefinition<'mediaRequestSelections', RequestSelectionState> = {
-  key: 'mediaRequestSelections', stateVersion: 2, stateSchema, init: () => ({ selections: {}, humans: [] }),
+  key: 'mediaRequestSelections', stateVersion: 3, stateSchema, init: () => ({ selections: {}, humans: [] }),
   apply(state, event) {
     if (event.type === 'media/request-selection') return { ...state, selections: { ...state.selections,
       [event.data.requestId]: event.data } }
     if (event.type !== 'user/message' || event.data.source.kind !== 'user' && event.data.source.kind !== 'user-question-reply') return state
     const source = event.data.source
+    if ('principal' in source && source.principal !== undefined) return state
     return { ...state, humans: [...state.humans, { seq: event.seq,
       text: event.data.content.filter(block => block.type === 'text').map(block => block.text).join('\n'),
       ...source.kind === 'user' && 'rpcId' in source && typeof source.rpcId === 'string' ? { requestId: source.rpcId } : {} }] }
   },
+}
+
+const selectionReaders = new WeakMap<Context, ProjectionHandle<RequestSelectionState>>()
+
+/** Bind the host-only reader to this plugin's lifetime. */
+export async function registerMediaSelectionProjection(owner: Context): Promise<ProjectionHandle<RequestSelectionState>> {
+  const projection = await owner.sessionProjections.register(mediaRequestSelectionProjection)
+  const root = owner[Context.root]
+  owner.effect(() => {
+    selectionReaders.set(root, projection)
+    return () => { if (selectionReaders.get(root) === projection) selectionReaders.delete(root) }
+  })
+  return projection
+}
+
+/** Look up choices only while the active Host still owns their reader. */
+export function mediaSelectionState(ctx: Context, session: Session): RequestSelectionState | undefined {
+  return selectionReaders.get(ctx[Context.root])?.stateOf(session)
 }
 
 /** Captured login metadata, never persisted in a media choice event. */
@@ -56,14 +69,14 @@ export interface MediaPreferenceOwner { readonly scope: string; readonly owner: 
  * @param store - Private stable-account preferences.
  * @param current - Local sign-in read; it must not renew remotely.
  */
-export function registerMediaRequestSelection(
+export async function registerMediaRequestSelection(
   ctx: Context, store: MediaPreferencesStore, current: () => Promise<MediaPreferenceOwner | undefined>,
-): void {
-  ctx.inject(['sessionProjections'], (owner) => {
-    owner.effect(() => owner.sessionProjections.register(mediaRequestSelectionProjection))
+): Promise<void> {
+  await ctx.inject(['sessionProjections'], async (owner) => {
+    const projection = await registerMediaSelectionProjection(owner)
     owner.on('session/prompt-admission', async (admission: SessionPromptAdmission, next) => {
       const session = admission.agent.session
-      const projected = owner.sessionProjections.stateOf(session, 'mediaRequestSelections')
+      const projected = projection.stateOf(session)
       if (projected?.selections[admission.requestId] !== undefined) {
         await next()
         return
@@ -174,7 +187,7 @@ function humanFields(
  */
 export function mediaRequestSelectionOf(exec: ToolExecution): MediaRequestSelection | undefined {
   const intent = videoGenerationIntentOf(exec)
-  const state = exec.agent?.ctx.get('sessionProjections')?.stateOf(exec.agent.session, 'mediaRequestSelections')
+  const state = exec.agent === undefined ? undefined : mediaSelectionState(exec.agent.ctx, exec.agent.session)
   if (intent === undefined || state === undefined) return undefined
   const human = state.humans.find(value => value.seq === intent.grant.sourceSeq)
   return human?.requestId === undefined ? undefined : state.selections[human.requestId]
@@ -233,7 +246,7 @@ function requestChoiceInputsOf(
   exec: ToolExecution, kind: 'image' | 'video', models: readonly ModelCapability[],
 ): RequestChoiceInputs | undefined {
   const intent = videoGenerationIntentOf(exec)
-  const state = exec.agent?.ctx.get('sessionProjections')?.stateOf(exec.agent.session, 'mediaRequestSelections')
+  const state = exec.agent === undefined ? undefined : mediaSelectionState(exec.agent.ctx, exec.agent.session)
   if (intent === undefined || state === undefined) return undefined
   const human = state.humans.find(value => value.seq === intent.grant.sourceSeq)
   const snapshot = human?.requestId === undefined ? undefined : state.selections[human.requestId]

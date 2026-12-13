@@ -8,8 +8,8 @@ import Loader, { type EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { applyEntryPatches } from '@deepseek-ai/cordis-plugin-include'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import * as SkillFileSystem from '@deepseek-ai/dsh-skill-filesystem'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import ComputerUseRegistry from '@deepseek-ai/dsh-computer-use'
 import { composeEntries, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -44,8 +44,7 @@ it.each([false, true])('keeps project and explicit fixture skills with bundled p
     dshHome: join(root, 'dsh'), agentsHome: join(root, 'agents'),
     bundledSkillDir: join(root, 'bundled'), watch: false,
   })
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
+  await mountAgentLoopTestDependencies(ctx)
   ctx.skills.register({ name: 'fixture-explicit', description: 'An explicitly registered fixture skill',
     source: 'runtime', content: 'Explicit instructions.' })
   const tool = defineContentToolFixture({ name: 'fixture-credits-tool', description: 'Ordinary tool identity',
@@ -67,7 +66,7 @@ it.each([false, true])('keeps project and explicit fixture skills with bundled p
     { id: 'credits-index', name: 'cordis:credits-guidance', isolate: { 'fixture-other': 'retained-realm' } },
   ]
   const patched = applyEntryPatches(entries, replaySkillPatches(entries, bundledSkills || undefined),
-    (message) => { throw new Error(message) })
+    (message) => { throw new Error(message) }).data
   expect(patched[0]).toEqual({ ...entries[0], config: [{ ...univerEntry,
     config: { tools: true, skills: bundledSkills, telemetry: false } }] })
   const credits = patched.find(entry => entry.id === 'credits-index')
@@ -79,7 +78,7 @@ it.each([false, true])('keeps project and explicit fixture skills with bundled p
   expect(creditsOwner?.tools.get(tool.name)).toBe(tool)
   const names = (await ctx.skills.list({ cwd: project })).map(skill => skill.name)
   expect(names).toEqual(bundledSkills
-    ? ['fixture-explicit', 'fixture-project', 'yunshu-minimax-h3', 'yunshu-video-director']
+    ? ['fixture-explicit', 'fixture-project', 'yunshu-media-agent', 'yunshu-minimax-h3', 'yunshu-reference-replica', 'yunshu-video-director']
     : ['fixture-explicit', 'fixture-project'])
   expect(creditsOwner?.get('skills') === undefined).toBe(!bundledSkills)
   expect((await ctx.skills.get('fixture-project', { cwd: project }))?.content).toBe('Project instructions.')
@@ -94,14 +93,14 @@ it('isolates only the native provider in the shipped Host rows', () => {
   ].map(file => loadOverlayPatches('portable browser fixture', fileURLToPath(new URL(file, import.meta.url))))
   const entries = composeEntries(patches)
   const patched = applyEntryPatches(entries, replayNativeComputerUsePatches(),
-    (message) => { throw new Error(message) })
+    (message) => { throw new Error(message) }).data
   const native = entries.find(entry => entry.id === 'computer-use-cua-driver-native')
   expect(native).toBeDefined()
   expect(native?.disabled).not.toBe(true)
   expect(patched.find(entry => entry.id === native?.id)).toEqual({ ...native, disabled: true })
   expect(patched.filter(entry => entry.id !== native?.id)).toEqual(entries.filter(entry => entry.id !== native?.id))
   expect(applyEntryPatches(entries, replayNativeComputerUsePatches(true),
-    (message) => { throw new Error(message) })).toEqual(entries)
+    (message) => { throw new Error(message) }).data).toEqual(entries)
 })
 
 it.each([
@@ -115,8 +114,7 @@ it.each([
   ctx = new Context()
   await ctx.plugin(Loader)
   await ctx.plugin(ComputerUseRegistry)
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
+  await mountAgentLoopTestDependencies(ctx)
   const toolNames = [
     'dsh_im_return_file', 'edit_video', 'find_dsh_plugin', 'generate_image', 'generate_video',
     'generate_video_project', 'get_creation_plan', 'ipollowork_video_validate', 'list_video_models', 'query_image_task',
@@ -138,13 +136,13 @@ it.each([
     { id: 'computer-use-cua-driver-native', name: 'cordis:fixture-native-provider', disabled: productDisabled },
   ]
   const patched = applyEntryPatches(entries, replayNativeComputerUsePatches(nativeComputerUse),
-    (message) => { throw new Error(message) })
+    (message) => { throw new Error(message) }).data
   for (const entry of patched) await ctx.loader.create(entry)
   await ctx.loader.await()
   const nativeEnabled = nativeComputerUse === true && !productDisabled
   expect(fixture.creates).toBe(nativeEnabled ? 1 : 0)
   expect(fixture.calls).toEqual([])
-  expect(ctx.tools.schemas().map(tool => tool.name).sort()).toEqual([
+  expect(ctx.tools.getAll().map(tool => tool.name).sort()).toEqual([
     ...toolNames,
     ...nativeEnabled ? catalog.tools.map(tool => `cua_driver_native__${tool.name}`) : [],
   ].sort())

@@ -1,8 +1,8 @@
 /** Account- and chat-scoped speech creation with explicit price confirmation and original-task recovery. @module */
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { appPath, Button, IconChevronDownOutlineRegular, Menu, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useMemo, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { appPath, Button, IconChevronDownOutlineRegular, Menu, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AudioQuote, AudioRequest } from '@deepseek-ai/dsh-credits-index/src/audio-generation.ts'
 import { generateAudio, quoteAudio, readAudioModels, readAudioSubmissions, recoverAudio,
   type AudioModel, type AudioSubmission } from './audio-api.ts'
@@ -20,11 +20,14 @@ function Choice({ label, value, choices, change, disabled, labels }: {
   labels?: Readonly<Record<string, string>>
 }): ReactNode {
   const [open, setOpen] = useState(false)
-  return <Menu open={open} portal autoFocus selectedId={value} onClose={() => { setOpen(false) }}
+  const close = useCallback(() => { setOpen(false) }, [])
+  const choose = useCallback((id: string) => { change(id); setOpen(false) }, [change])
+  const toggle = useCallback(() => { setOpen(current => !current) }, [])
+  return <Menu open={open} portal autoFocus selectedId={value} onClose={close}
     items={choices.map(item => ({ id: item, label: labels?.[item] ?? item }))}
-    onSelect={(id) => { change(id); setOpen(false) }}
+    onSelect={choose}
     anchor={<Button variant="outline" size="sm" disabled={disabled} aria-label={label} aria-expanded={open}
-      onClick={() => { setOpen(!open) }}>{labels?.[value] ?? value}<IconChevronDownOutlineRegular /></Button>} />
+      onClick={toggle}>{labels?.[value] ?? value}<IconChevronDownOutlineRegular /></Button>} />
 }
 function errorKey(code: string): 'audio.failed' | 'audio.network' | 'audio.timeout' | 'audio.busy' | 'audio.permission' | 'audio.balance' | 'audio.invalid' | 'audio.notReady' | 'audio.storage' {
   switch (code) {
@@ -86,11 +89,11 @@ export function AudioCreation({ sessionId, t, expanded = false }: {
     && (speed === undefined || params.speedRange !== undefined && Number.isFinite(speed)
       && speed >= params.speedRange.minimum && speed <= params.speedRange.maximum)
 
-  const selectModel = (selected: AudioModel): void => {
+  const selectModel = useCallback((selected: AudioModel): void => {
     setModelId(selected.id); setVoice(selected.params.voices[0] ?? '')
     setFormat(selected.params.formats[0] === 'mp3' ? 'mp3' : 'wav')
     setSpeed(undefined); setInstructions(''); setEstimate(null); setFailure(null)
-  }
+  }, [])
   useEffect(() => {
     const abort = new AbortController()
     lifetime.current = abort
@@ -119,10 +122,10 @@ export function AudioCreation({ sessionId, t, expanded = false }: {
     return () => { clearTimeout(timer) }
   }, [estimate])
 
-  const replace = (submission: AudioSubmission): void => {
+  const replace = useCallback((submission: AudioSubmission): void => {
     setSubmissions(before => [submission, ...before.filter(item => item.submissionId !== submission.submissionId)])
-  }
-  const quote = async (): Promise<void> => {
+  }, [])
+  const quote = useCallback(async (): Promise<void> => {
     if (!valid || inFlight.current || lifetime.current === null) return
     const abort = lifetime.current
     const captured = requestKey
@@ -134,8 +137,8 @@ export function AudioCreation({ sessionId, t, expanded = false }: {
         deadlineMs: performance.now() + Math.max(0, Math.min(60_000, result.value.expires_at * 1000 - Date.now())) })
       else if (!result.ok) setFailure(result.code)
     } finally { inFlight.current = false; if (!abort.signal.aborted) setBusy(false) }
-  }
-  const generate = async (): Promise<void> => {
+  }, [accountId, request, requestKey, sessionId, valid])
+  const generate = useCallback(async (): Promise<void> => {
     if (!valid || quoted === null || inFlight.current || lifetime.current === null || consumedEstimates.current.has(quoted.quote_id)) return
     if (estimate === null || quoted.expires_at <= Date.now() / 1000 || estimate.deadlineMs <= performance.now()) {
       setEstimate(null)
@@ -153,8 +156,8 @@ export function AudioCreation({ sessionId, t, expanded = false }: {
       if (result.ok) replace(result.value)
       else { replace({ submissionId, model: captured.model, status: 'unknown', code: result.code }); setFailure(result.code) }
     } finally { if (!abort.signal.aborted) setActiveSubmissions(value => value - 1) }
-  }
-  const recover = async (submissionId: string): Promise<void> => {
+  }, [accountId, estimate, quoted, replace, request, sessionId, valid])
+  const recover = useCallback(async (submissionId: string): Promise<void> => {
     if (querying !== null || lifetime.current === null) return
     const abort = lifetime.current
     setQuerying(submissionId); setFailure(null)
@@ -164,21 +167,30 @@ export function AudioCreation({ sessionId, t, expanded = false }: {
       if (result.ok) replace(result.value)
       else setFailure(result.code)
     } finally { if (!abort.signal.aborted) setQuerying(null) }
-  }
+  }, [accountId, querying, replace, sessionId])
+  const retry = useCallback(() => { setFailure(null); setRefresh(value => value + 1) }, [])
+  const changeModel = useCallback((modelId: string) => {
+    const next = models.find(item => item.id === modelId)
+    if (next !== undefined) selectModel(next)
+  }, [models, selectModel])
+  const changeFormat = useCallback((value: string) => { if (value === 'wav' || value === 'mp3') setFormat(value) }, [])
+  const requestQuote = useCallback(() => { void quote() }, [quote])
+  const submitAudio = useCallback(() => { void generate() }, [generate])
+  const history = useMemo(() => submissions.map(item => ({
+    item,
+    checkOriginal: () => { void recover(item.submissionId) },
+  })), [submissions, recover])
   if (!expanded && models.length === 0 && submissions.length === 0) return null
   return <details className={css.root} open={expanded || undefined}>
     <summary>{t('audio.title')}</summary>
     <div className={css.body}>
       {discovery === 'loading' && <StateDot state="ongoing" />}
       {discovery === 'failed' && <Button variant="outline" size="sm" disabled={busy}
-        onClick={() => { setFailure(null); setRefresh(value => value + 1) }}>{t('retry')}</Button>}
+        onClick={retry}>{t('retry')}</Button>}
       {discovery === 'ready' && models.length === 0 && <p className={css.notice}>{t('audio.noModels')}</p>}
       {models.length > 0 && <label className={css.field}>{t('audio.model')}<Choice label={t('audio.model')} value={modelId}
         choices={models.map(item => item.id)} labels={Object.fromEntries(models.map(item => [item.id, item.displayName]))}
-        change={(modelId) => {
-          const next = models.find(item => item.id === modelId)
-          if (next !== undefined) selectModel(next)
-        }} /></label>}
+        change={changeModel} /></label>}
       {models.length === 0 ? null : params?.execution === undefined ? <p className={css.notice}>{t('audio.notReady')}</p> : <>
         <label className={css.field} htmlFor={`${id}-input`}>{t('audio.input', { count: params.maxCharacters })}
           <textarea id={`${id}-input`} className={css.input} value={input}
@@ -187,7 +199,7 @@ export function AudioCreation({ sessionId, t, expanded = false }: {
           <label className={css.field}>{t('audio.voice')}<Choice label={t('audio.voice')} value={voice}
             choices={params.voices} change={setVoice} /></label>
           <label className={css.field}>{t('audio.format')}<Choice label={t('audio.format')} value={format}
-            choices={params.formats} change={(value) => { if (value === 'wav' || value === 'mp3') setFormat(value) }} /></label>
+            choices={params.formats} change={changeFormat} /></label>
         </div>
         {params.speedRange !== undefined && <label className={css.field} htmlFor={`${id}-speed`}>{t('audio.speed')}
           <input id={`${id}-speed`} className={css.number} type="number" min={params.speedRange.minimum}
@@ -197,15 +209,15 @@ export function AudioCreation({ sessionId, t, expanded = false }: {
           <textarea id={`${id}-instructions`} className={css.input} value={instructions}
             onChange={(event) => { setInstructions(event.target.value) }} /></label>}
         <p className={css.hint}>{t('audio.quoteHint')}</p>
-        <div className={css.actions}><Button variant="outline" size="sm" disabled={!valid || busy} onClick={() => { void quote() }}>
+        <div className={css.actions}><Button variant="outline" size="sm" disabled={!valid || busy} onClick={requestQuote}>
           {t('audio.quote')}</Button>
-        <Button variant="primary" size="sm" disabled={!valid || busy || quoted === null} onClick={() => { void generate() }}>
+        <Button variant="primary" size="sm" disabled={!valid || busy || quoted === null} onClick={submitAudio}>
           {quoted === null ? t('audio.generate') : t('audio.confirm', { amount: quoted.estimated_total, currency: quoted.currency })}</Button></div>
       </>}
       {(busy || activeSubmissions > 0) && <p className={css.notice} role="status">{t('audio.working')}</p>}
       {failure !== null && <p className={css.notice} role="alert">{t(errorKey(failure))}</p>}
       {submissions.length > 0 && <section className={css.history} aria-label={t('audio.tasks')}>
-        <h3>{t('audio.tasks')}</h3>{submissions.map(item => <article className={css.task} key={item.submissionId}>
+        <h3>{t('audio.tasks')}</h3>{history.map(({ item, checkOriginal }) => <article className={css.task} key={item.submissionId}>
           <p>{item.model} · {t(item.status === 'completed' && item.code === 'AUDIO_SAVE_PENDING'
             ? 'audio.status.savePending' : `audio.status.${item.status}`)}</p>
           {item.status === 'completed' && item.mediaUrl !== undefined ? <>
@@ -214,11 +226,11 @@ export function AudioCreation({ sessionId, t, expanded = false }: {
             {item.code === 'AUDIO_SAVE_PENDING' && <>
               <p className={css.hint}>{t('audio.savePending')}</p>
               <Button variant="outline" size="sm" disabled={querying !== null}
-                onClick={() => { void recover(item.submissionId) }}>{t('audio.saveAgain')}</Button>
+                onClick={checkOriginal}>{t('audio.saveAgain')}</Button>
             </>}
           </> : item.status === 'pending' || item.status === 'unknown' ? <>
             <p className={css.hint}>{t('audio.queryHint')}</p><Button variant="outline" size="sm" disabled={querying !== null}
-              onClick={() => { void recover(item.submissionId) }}>{t('audio.query')}</Button>
+              onClick={checkOriginal}>{t('audio.query')}</Button>
           </> : <p className={css.hint}>{t('audio.failureBilling')}</p>}
         </article>)}
       </section>}

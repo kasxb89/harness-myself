@@ -51,11 +51,11 @@ describe('operation-local media output', () => {
     const session = { id: SessionId('tool-chat') }
     let boundary: { lastTurn: number; openTurnStartSeq: ReturnType<typeof SessionSeq> | null } | undefined =
       { lastTurn: 2, openTurnStartSeq: SessionSeq(8) }
-    const stateOf = vi.fn(() => boundary)
-    const exec = { agent: { session, ctx: { get: () => ({ stateOf }) } }, rootCallId: ToolCallId('root') } as never
+    const turnBoundaryOf = vi.fn(() => boundary)
+    const exec = { agent: { session, ctx: { get: (service: string) => service === 'agents' ? { turnBoundaryOf } : undefined } }, rootCallId: ToolCallId('root') } as never
     const origin = artifactOriginOf(exec)
     expect(origin).toEqual({ sessionId: session.id, turn: 2, eventSeq: 8, toolCallId: 'root' })
-    expect(stateOf).toHaveBeenCalledWith(session, 'turnBoundary')
+    expect(turnBoundaryOf).toHaveBeenCalledWith(session)
     boundary = { lastTurn: 2, openTurnStartSeq: null }
     expect(artifactOriginOf(exec)).toBeUndefined()
     boundary = undefined

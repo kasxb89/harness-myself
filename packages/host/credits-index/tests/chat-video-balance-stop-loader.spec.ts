@@ -1,3 +1,7 @@
+import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,7 +11,8 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import LlmRuntime, { createUserMessage, ToolCallId, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { type Session, SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -61,17 +66,30 @@ class BindingRuntime extends PtcRuntime {
     if (generate === undefined) throw new Error('Missing real video binding')
     await generate(prompt)
     await generate(prompt)
-    return { logs: [] }
+    return { output: [] }
   }
 }
 
-async function boot(script: StreamChunk[][], ptc = false, questions = false) {
+type JobOutputScript = (ctx: Context, owner: SessionId) => StreamChunk[]
+
+function readOriginalJob(callId: string, wait?: boolean): JobOutputScript {
+  return (ctx, sessionId) => {
+    const job = ctx.jobs.list(sessionId)[0]
+    if (job === undefined || job.kind !== 'video-project') throw new Error('Expected the original video project')
+    return toolCallResponse(callId, 'job_output', { job_id: job.id, ...wait === undefined ? {} : { wait } })
+  }
+}
+
+async function boot(script: (StreamChunk[] | JobOutputScript)[], ptc = false, questions = false) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-video-balance-loader-'))
   const ctx = new Context()
   resources.push({ ctx, directory })
   const workspace = join(directory, 'workspace')
   await mkdir(workspace)
-  const adapter = new MockAdapter(script)
+  const adapter = new MockAdapter(script.map(entry => typeof entry !== 'function' ? entry : (request) => {
+    if (request.sessionId === undefined) throw new Error('Expected a Session-bound request')
+    return entry(ctx, SessionId(request.sessionId))
+  }))
   let rejectedCode: string | undefined = 'INSUFFICIENT_BALANCE'
   let rejectInJob = false
   let preflights = 0
@@ -108,9 +126,9 @@ async function boot(script: StreamChunk[][], ptc = false, questions = false) {
     video: (id, owner) => readVideoProject(options, id, owner.sessionId, owner.workspaceRoot, owner) })
   options.creative = creative
   options.videoWorks = new VideoWorkStore({ directory: join(directory, 'works'), current: async () => provider.identity })
-  const Fixture = { name: 'balance-fixture', inject: ['llm', 'tools', 'sessionProjections'], apply(inner: Context) {
+  const Fixture = { name: 'balance-fixture', inject: ['llm', 'tools', 'sessionProjections'], async apply(inner: Context) {
     inner.effect(() => inner.llm.registerAdapter(['fixture'], adapter))
-    registerVideoGenerationIntent(inner)
+    await registerVideoGenerationIntent(inner)
     registerVideoProjectTools(inner, options)
     inner.tools.register(defineTool({
       name: 'media_balance_fixture', description: 'Exercise actual image and speech funding results',
@@ -177,12 +195,15 @@ async function boot(script: StreamChunk[][], ptc = false, questions = false) {
   const config = join(directory, 'cordis.yml')
   await writeFile(config, ['- name: sessions', '- name: projections', '- name: agents', '- name: llm', '- name: system-prompt',
     '- name: fs', '- name: working-directory',
-    '- name: tools', ...ptc ? ['  config:', '    mode: ptc', '- name: binding-runtime'] : [],
+    '- name: tools', ...ptc ? ['- name: binding-runtime'] : [],
     '- name: jobs', '- name: job-tools',
     ...questions ? ['- name: user-questions', '- name: ask-user', '  config:', '    mode: timed', '    timeout: 1'] : [],
-    '- name: agent-loop', '  config:', '    agents: []', '- name: fixture', '',
+    '- name: agent-loop', '- name: fixture', '',
   ].join('\n'))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
+  await ctx.plugin(PersistedSessionDataService)
+  if (ptc) await ctx.plugin(PtcToolRegistry, {})
+  else await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   ctx.loader.internal = {
@@ -334,8 +355,8 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
     await writeFile(actualFile, serializedSession(agent))
     const saved = await readFile(actualFile, 'utf8')
     const restoredEvents = parseSessionLog(saved)
-    const restored = Session.create(SessionId('saved-balance-session'), restoredEvents)
-    const expected = Session.create(SessionId('selected-balance-session'), events)
+    const restored = mediaSession(SessionId('saved-balance-session'), restoredEvents)
+    const expected = mediaSession(SessionId('selected-balance-session'), events)
     const modelResults = (session: Session) => session.deriveMessages().flatMap(message => message.role === 'tool'
       ? [{ content: message.content, isError: message.isError }] : [])
     expect(modelResults(restored)).toEqual(modelResults(expected))
@@ -381,8 +402,8 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
     const actualFile = join(f.directory, 'media-session.v4.jsonl')
     await writeFile(actualFile, serializedSession(agent))
     const saved = await readFile(actualFile, 'utf8')
-    const restored = Session.create(SessionId('restored-media-balance'), parseSessionLog(saved))
-    const expected = Session.create(SessionId('selected-media-balance'), events)
+    const restored = mediaSession(SessionId('restored-media-balance'), parseSessionLog(saved))
+    const expected = mediaSession(SessionId('selected-media-balance'), events)
     const toolMessages = (session: Session) => session.deriveMessages().flatMap(message => message.role === 'tool'
       ? [{ content: message.content, isError: message.isError }] : [])
     expect(toolMessages(restored)).toEqual(toolMessages(expected))
@@ -427,7 +448,7 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
 
   it('retains a background funding failure without an automatic wake and concludes a read without newer human input', async () => {
     const f = await boot([toolCallResponse('start', 'generate_video_project', prompt),
-      toolCallResponse('read', 'job_output', { job_id: 'video-project-1', wait: true })])
+      readOriginalJob('read', true)])
     f.failInJob()
     const agent = await f.create('background')
     f.send(agent)
@@ -438,19 +459,21 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
     expect(f.adapter.requests).toHaveLength(1)
     expect(agent.inbox.nextTurn).toHaveLength(0)
     expect(agent.inbox.nextStep).toHaveLength(0)
+    const originalJobId = f.ctx.jobs.list(agent.id)[0]?.id
+    expect(originalJobId).toMatch(/^video-project-[a-f0-9]{16}$/u)
     agent.followup(createUserMessage({ source: { kind: 'tool-jobs', form: 'notice', summary: 'Read original task' },
       content: [{ type: 'text', text: '查看原任务' }] }))
     await agent.whenIdle()
     expect(f.adapter.requests).toHaveLength(2)
     expect(f.submissions).toBe(1)
     expect(agent.session.snapshotEvents().filter(event => event.type === 'tool/result').at(-1)).toMatchObject({
-      data: { meta: { jobId: 'video-project-1', actionRequired: { code: 'INSUFFICIENT_BALANCE', scope } } },
+      data: { meta: { jobId: originalJobId, actionRequired: { code: 'INSUFFICIENT_BALANCE', scope } } },
     })
   })
 
   it('lets queued independent human input read an old failed job and then generate its new work', async () => {
     const f = await boot([toolCallResponse('old', 'generate_video_project', prompt),
-      toolCallResponse('read-old', 'job_output', { job_id: 'video-project-1' }),
+      readOriginalJob('read-old'),
       toolCallResponse('new', 'generate_video_project', prompt)])
     f.failInJob()
     const failed = Promise.withResolvers<undefined>()
@@ -485,7 +508,7 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
   it('lets a real later confirmation read an old funding failure without ending the confirmation turn', async () => {
     const question = { questions: [{ id: 'continue', question: '充值后继续当前要求吗？', options: [{ label: '继续' }] }] }
     const f = await boot([batchResponse('ask_user_question', question),
-      toolCallResponse('read-old', 'job_output', { job_id: 'video-project-1' }),
+      readOriginalJob('read-old'),
       textResponse('已读取原任务，可以继续本次要求。')], false, true)
     f.failInJob()
     const agent = await f.create('late-confirmation')
@@ -508,7 +531,7 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
     expect(f.ctx.jobs.list(agent.id)[0]?.actionRequired?.requestSeq).toBe(original?.seq)
     expect(agent.session.deriveMessages().at(-1)).toMatchObject({ role: 'assistant',
       content: [{ type: 'text', text: '已读取原任务，可以继续本次要求。' }] })
-    const restored = Session.create(SessionId('restored-late-confirmation'), parseSessionLog(serializedSession(agent)))
+    const restored = mediaSession(SessionId('restored-late-confirmation'), parseSessionLog(serializedSession(agent)))
     expect(restored.deriveMessages()).toEqual(agent.session.deriveMessages())
     expect(questionBalanceSession(restored, f.ctx.jobs.list(agent.id)[0]?.actionRequired)).toEqual(questionBalanceExpected.olderFailure)
   })
@@ -517,7 +540,7 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
     const question = { questions: [{ id: 'generate', question: '按当前参数生成视频吗？', options: [{ label: '生成' }] }] }
     const f = await boot([toolCallResponse('confirm', 'ask_user_question', question), textResponse('等待你的确认。'),
       toolCallResponse('after-confirmation', 'generate_video_project', prompt),
-      toolCallResponse('same-reply-read', 'job_output', { job_id: 'video-project-1' })], false, true)
+      readOriginalJob('same-reply-read')], false, true)
     f.failInJob()
     const agent = await f.create('same-confirmation')
     f.send(agent)
@@ -532,6 +555,8 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
     const reply = users.find(event => event.data.source.kind === 'user-question-reply')
     expect(reply?.seq).toBeGreaterThan(original?.seq ?? -1)
     expect(f.ctx.jobs.list(agent.id)[0]?.actionRequired?.requestSeq).toBe(reply?.seq)
+    const originalJobId = f.ctx.jobs.list(agent.id)[0]?.id
+    expect(originalJobId).toMatch(/^video-project-[a-f0-9]{16}$/u)
     agent.followup(createUserMessage({ source: { kind: 'tool-jobs', form: 'notice', summary: 'Read original task' },
       content: [{ type: 'text', text: '查看原任务' }] }))
     await agent.whenIdle()
@@ -540,7 +565,7 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
     expect(f.submissions).toBe(1)
     expect(agent.session.snapshotEvents().filter(event => event.type === 'turn/end').map(event => event.data.reason.kind))
       .toEqual(['completed', 'completed', 'completed'])
-    const restored = Session.create(SessionId('restored-same-confirmation'), parseSessionLog(serializedSession(agent)))
+    const restored = mediaSession(SessionId('restored-same-confirmation'), parseSessionLog(serializedSession(agent)))
     expect(restored.deriveMessages()).toEqual(agent.session.deriveMessages())
     expect(questionBalanceSession(restored, f.ctx.jobs.list(agent.id)[0]?.actionRequired)).toEqual(questionBalanceExpected.sameReplyFailure)
   })

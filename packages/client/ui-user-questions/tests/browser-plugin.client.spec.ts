@@ -6,7 +6,8 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InboxWireState } from '@deepseek-ai/dsh-agent/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { PendingUserQuestion, UserQuestionProjectionView } from '@deepseek-ai/dsh-user-questions/types'
 import { QuestionComposer } from '../src/client/QuestionComposer.tsx'
 import { PendingQuestion } from '../src/client/contract/slots.ts'
@@ -16,7 +17,7 @@ import { TimedQuestionWait } from '../../../interaction/user-questions/src/timed
 
 const SESSION_ID = 'session-question' as SessionId
 const SESSION_SCOPE = Symbol('question-session-scope')
-const CALL = ToolCallId('call-timed')
+const CALL = brandString<ToolCallId>('call-timed')
 const QUESTIONS = [{ id: 'mode', question: 'Choose a mode' }] as const
 const ANSWER = { answers: [{ id: 'mode', selected: ['Fast'] }] }
 const PLAN_QUESTIONS: PendingQuestion['questions'] = [{
@@ -258,6 +259,38 @@ describe('apply', () => {
     }
   })
 
+  it('marks a timed card withdrawn when the Host ends its wait before this Client settles it', async () => {
+    const b = await bench()
+    const ended = Promise.withResolvers<IteratorResult<{ remainingMs: number }>>()
+    b.remoteQuestions.attachWait.mockImplementationOnce(() => {
+      let reads = 0
+      return {
+        dispose: () => {}, send: () => {}, end: () => {},
+        [Symbol.asyncIterator]: () => ({
+          next: () => ++reads === 1
+            ? Promise.resolve({ done: false as const, value: { remainingMs: 60_000 } })
+            : ended.promise,
+        }),
+      }
+    })
+    try {
+      const result = b.invoke(b.agent, timed(), async () => ANSWER)
+      const card = b.pending.getSnapshot()[0]!
+      await vi.waitFor(() => { expect(card.snapshot().channel).toBe('waterfall') })
+
+      ended.resolve({ done: true, value: undefined })
+
+      await expect(result).rejects.toThrow('the foreground question wait ended')
+      expect(card.snapshot()).toMatchObject({ channel: 'none', closed: false })
+      expect(card.withdrawn()).toBe(true)
+      b.projection.set(view([]))
+      expect(card.snapshot().closed).toBe(true)
+      expect(card.withdrawn()).toBe(true)
+    } finally {
+      await b.fiber.dispose()
+    }
+  })
+
   it('attaches an indefinite request before publishing control back to the caller', async () => {
     const b = await bench()
     try {
@@ -336,8 +369,9 @@ describe('apply', () => {
   it('registers the late-reply conversation node with the conversation runtime', async () => {
     const b = await bench()
 
-    expect(b.registerNode).toHaveBeenCalledOnce()
+    expect(b.registerNode).toHaveBeenCalledTimes(2)
     expect(b.registerNode.mock.calls[0]![0]).toMatchObject({ kind: 'user-question-reply', target: 'chat' })
+    expect(b.registerNode.mock.calls[1]![0]).toMatchObject({ kind: 'answered-user-question', target: 'chat' })
     expect(b.slots.entries('conversation.chat.node').map(entry => entry.options.key)).toEqual(['question-reply'])
   })
 
@@ -354,7 +388,7 @@ describe('apply', () => {
     // Unbinding the Session removes its cards and stops following its projection.
     b.list.set({ ...b.list.getSnapshot(), ids: [other], byId: { [other]: { id: other } } })
     expect(b.pending.getSnapshot()).toEqual([])
-    b.projection.set(view([{ ...CONTINUED, callId: ToolCallId('call-after-unbind') }]))
+    b.projection.set(view([{ ...CONTINUED, callId: brandString<ToolCallId>('call-after-unbind') }]))
     expect(b.pending.getSnapshot()).toEqual([])
   })
 
@@ -370,7 +404,9 @@ describe('apply', () => {
     const store = entry.store as ReturnType<typeof createQuestionDraftStore>
     expect(store.create(SESSION_ID).getSnapshot()).toEqual({ progressByRequest: {} })
     const pending = b.pending.getSnapshot()[0]!
-    const face = (entry.inject as () => { keyedHooks: { questionCard: (key: string) => PendingQuestion | undefined } })()
+    const face = (entry.inject as (sessionId: SessionId) => {
+      keyedHooks: { questionCard: (key: string) => PendingQuestion | undefined }
+    })(SESSION_ID)
     expect(face.keyedHooks.questionCard(pending.key)).toBe(pending)
     expect(face.keyedHooks.questionCard('question:missing')).toBeUndefined()
     const select = entry.select as (
@@ -378,6 +414,9 @@ describe('apply', () => {
     ) => PendingQuestion | null
     expect(select({ pendingInteraction: undefined })).toBeNull()
     expect(select({ pendingInteraction: pending })).toBe(pending)
+    expect(select({ pendingInteraction: new PendingQuestion(SESSION_ID, PLAN_QUESTIONS) })?.kind).toBe('plan-review')
+    expect(select({ pendingInteraction: new PendingQuestion(SESSION_ID, [{ id: 'cua-app-access', question: 'Allow?',
+      intent: { kind: 'approval', approve: 'Allow', reject: 'Deny' } }]) })?.questions[0]?.intent?.kind).toBe('approval')
     expect(pending).toMatchObject({ kind: 'question', sessionId: SESSION_ID, questions: QUESTIONS, callId: undefined })
     expect(pending.snapshot()).toEqual({
       state: 'open', waitState: 'counting', countdown: undefined,
@@ -414,12 +453,33 @@ describe('apply', () => {
     const result = b.invoke(b.agent, { questions: QUESTIONS, signal: controller.signal }, async () => ANSWER)
     await Promise.resolve()
     expect(b.pending.getSnapshot()).toHaveLength(1)
+    const pending = b.pending.getSnapshot()[0]!
 
     controller.abort()
 
     await expect(result).rejects.toMatchObject({ code: 'ASK_ABORTED' })
     expect(b.pending.getSnapshot()).toEqual([])
+    expect(pending.snapshot()).toMatchObject({ channel: 'none', closed: true })
+    expect(pending.withdrawn()).toBe(true)
     expect(b.slots.entries('conversation.composer')).toHaveLength(1)
+  })
+
+  it('appends typed answers after the Session composer draft through its conversation input', async () => {
+    const b = await bench()
+    const requestDraftInitialization = vi.fn((_binding: unknown, _options: unknown) => 'applied')
+    const services: { conversation?: { input: { requestDraftInitialization: typeof requestDraftInitialization } } } = {}
+    const session = b.binding(SESSION_ID)!
+    const retained = { ...session, ctx: { get: (name: string) => name === 'conversation' ? services.conversation : undefined } }
+    b.binding.mockImplementation((sessionId: SessionId) => sessionId === SESSION_ID ? retained : undefined)
+    const entry = b.slots.entries('conversation.composer')[0]!
+    const appendToDraft = (sessionId: SessionId) =>
+      (entry.inject as (sessionId: SessionId) => { appendToDraft: (text: string) => void })(sessionId).appendToDraft
+
+    appendToDraft(SESSION_ID)('without a conversation service')
+    appendToDraft('session-released' as SessionId)('for a released Session')
+    services.conversation = { input: { requestDraftInitialization } }
+    appendToDraft(SESSION_ID)('kept answer')
+    expect(requestDraftInitialization).toHaveBeenCalledExactlyOnceWith(retained, { prompt: 'kept answer', whenDraftExists: 'append' })
   })
 
   it('delegates an active request when its interaction domain unloads, and settles the release only once the listener has handed it on', async () => {
@@ -604,7 +664,7 @@ describe('apply', () => {
   it('creates a continued card from the projection and answers it through the Remote path', async () => {
     const b = await bench()
 
-    b.projection.set(view([CONTINUED, { callId: ToolCallId('call-other'), questions: [...QUESTIONS], state: 'continued' }]))
+    b.projection.set(view([CONTINUED, { callId: brandString<ToolCallId>('call-other'), questions: [...QUESTIONS], state: 'continued' }]))
     const cards = b.pending.getSnapshot()
     expect(cards.map(card => card.key)).toEqual([
       `question:${SESSION_ID}:${CALL}`, `question:${SESSION_ID}:call-other`,
@@ -623,7 +683,7 @@ describe('apply', () => {
   })
 
   it('queues an older answer while a later question is waiting', async () => {
-    const currentCall = ToolCallId('call-current')
+    const currentCall = brandString<ToolCallId>('call-current')
     const b = await bench(true, [CONTINUED, { ...CONTINUED, callId: currentCall, state: 'open' }])
     const current = b.invoke(b.agent, { ...timed(), wait: { callId: currentCall, timed: true } }, async () => ANSWER)
     await vi.waitFor(() => {
@@ -642,7 +702,7 @@ describe('apply', () => {
   })
 
   it('does not reopen a queued older answer after a browser reconnect', async () => {
-    const currentCall = ToolCallId('call-current')
+    const currentCall = brandString<ToolCallId>('call-current')
     const active = [CONTINUED, { ...CONTINUED, callId: currentCall, state: 'open' as const }]
     const b = await bench(true, active)
     try {
@@ -676,7 +736,7 @@ describe('apply', () => {
   })
 
   it('ignores unrelated inbox entries and recognizes a next-turn reply', async () => {
-    const otherCall = ToolCallId('call-other')
+    const otherCall = brandString<ToolCallId>('call-other')
     const b = await bench(true, [CONTINUED, { ...CONTINUED, callId: otherCall }])
     try {
       b.inbox.set(undefined)
@@ -758,7 +818,7 @@ describe('apply', () => {
     expect(b.pending.getSnapshot()).toEqual([])
     expect(card.snapshot().closed).toBe(true)
 
-    b.projection.set(view([CONTINUED, { callId: ToolCallId('call-after-dispose'), questions: [...QUESTIONS], state: 'continued' }]))
+    b.projection.set(view([CONTINUED, { callId: brandString<ToolCallId>('call-after-dispose'), questions: [...QUESTIONS], state: 'continued' }]))
     expect(b.pending.getSnapshot()).toEqual([])
   })
 })

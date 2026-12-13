@@ -23,16 +23,22 @@
       "path": "../../host/product-telemetry-otel"
     },
     {
+      "path": "../../telemetry/host-environment"
+    },
+    {
       "path": "../../credentials/credentials"
     },
     {
-      "path": "../../credentials/deepseek-account"
+      "path": "../../account/deepseek-account"
     },
     {
       "path": "../../host/webserver"
     },
     {
       "path": "../../core/session"
+    },
+    {
+      "path": "../../core/session-store"
     },
     {
       "path": "../../compaction/compaction"

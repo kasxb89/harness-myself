@@ -1,13 +1,10 @@
 - dialog "设置":
+  - text: 设置
   - navigation:
-    - text: 设置
     - button "通用设置"
     - button "模型"
-    - button "内置插件"
     - button "Agent 预设"
-    - button "IM机器人"
-    - button "插件市场"
-    - button "皮肤市场"
+    - button "远程连接"
   - button "打开配置文件"
   - button "关闭"
   - heading "模型" [level=2]

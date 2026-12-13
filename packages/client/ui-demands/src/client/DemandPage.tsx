@@ -1,6 +1,6 @@
 /** The human-engineer service joins the existing product without creating AI sessions. */
-import { useEffect, useId, useState, type ReactNode } from 'react'
-import { Button, SegmentedTabs, IconChevronLeftOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useId, useState, type ReactNode } from 'react'
+import { Button, SegmentedTabs, IconChevronLeftOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { DemandPageProps } from './types.ts'
 import { DemandEmpty } from './DemandUI.tsx'
 import { EngineerDirectory } from './EngineerDirectory.tsx'
@@ -43,11 +43,13 @@ export function DemandPage(props: DemandPageProps): ReactNode {
     setView('requests')
     setMobileChat(true)
   }, [scope])
-  const find = () => { setView('official'); setMobileChat(false) }
-  const start = (id: string) => { startRequest(id); setView('requests'); setMobileChat(true) }
-  const startService = (id: string) => { props.startServiceRequest(id); setView('requests'); setMobileChat(true) }
-  const open = (id: string) => { openRequest(id); setView('requests'); setMobileChat(true) }
-  const openDraft = (key: string) => { props.openDraft(key); setView('requests'); setMobileChat(true) }
+  const find = useCallback(() => { setView('official'); setMobileChat(false) }, [])
+  const start = useCallback((id: string) => { startRequest(id); setView('requests'); setMobileChat(true) }, [startRequest])
+  const startService = useCallback((id: string) => {
+    props.startServiceRequest(id); setView('requests'); setMobileChat(true)
+  }, [props.startServiceRequest])
+  const open = useCallback((id: string) => { openRequest(id); setView('requests'); setMobileChat(true) }, [openRequest])
+  const openDraft = useCallback((key: string) => { props.openDraft(key); setView('requests'); setMobileChat(true) }, [props.openDraft])
   const availability = state.availability
   const services = state.directoryMode === 'services'
   const findLabel = t(services ? 'findServices' : 'findEngineers')
@@ -58,17 +60,21 @@ export function DemandPage(props: DemandPageProps): ReactNode {
     || retainedCommunity
   const unavailable = availability === 'unconfigured' || availability === 'disabled' || availability === 'login-required'
   const showUnavailable = availability === 'login-required' || (unavailable && !hasRetainedData && !communityAvailable)
+  const backToPersonal = useCallback(() => { setView('personal'); setMobileChat(false) }, [])
+  const changeTab = useCallback((next: typeof tab) => {
+    setView(next)
+    setMobileChat(false)
+  }, [])
+  const openConversations = useCallback(() => { setView('requests'); setMobileChat(false) }, [])
+  const closeMobileChat = useCallback(() => { setMobileChat(false) }, [])
   return <section className={css.page} data-view={compact ? 'requests' : view} aria-label={t('pageTitle')}>
     <div className={css.pageContent}>
       {view === 'requests' ? <div className={css.workspaceNavigation}>
         <Button size="sm" icon={<IconChevronLeftOutlineRegular size={16} />}
-          onClick={() => { setView('personal'); setMobileChat(false) }}>{t('backToPersonalRequests')}</Button>
+          onClick={backToPersonal}>{t('backToPersonalRequests')}</Button>
       </div> : null}
       <SegmentedTabs className={compact ? css.conversationNavigation : css.navigation}
-        label={t('navigation')} value={tab} onChange={(next) => {
-          setView(next)
-          setMobileChat(false)
-        }} items={[
+        label={t('navigation')} value={tab} onChange={changeTab} items={[
           { value: 'personal', label: t('demandSquare'), id: `${navigationId}-personal`, panelId: `${navigationId}-personal-panel` },
           { value: 'forum', label: t('forumTabLabel'), id: `${navigationId}-forum`, panelId: `${navigationId}-forum-panel` },
           { value: 'showcase', label: t('showcaseTab'), id: `${navigationId}-showcase`, panelId: `${navigationId}-showcase-panel` },
@@ -91,7 +97,7 @@ export function DemandPage(props: DemandPageProps): ReactNode {
                       onLegacyOrder={open} onLegacyDraft={openDraft} onOfficial={find}
                       refreshLegacy={refresh} loadMoreLegacy={props.loadMoreRequests} onChatChange={setCommunityChat} t={t} />
                     : <PersonalDemandCards state={state} open={open} openDraft={openDraft} create={find}
-                      conversations={() => { setView('requests'); setMobileChat(false) }} refresh={refresh} loadMore={props.loadMoreRequests} t={t} />
+                      conversations={openConversations} refresh={refresh} loadMore={props.loadMoreRequests} t={t} />
                     : view === 'official' ? services
                       ? <ServiceDirectory state={state} start={startService} filter={props.setServiceFilter}
                         loadMore={props.loadMoreServices} refresh={refresh} t={t} />
@@ -109,7 +115,7 @@ export function DemandPage(props: DemandPageProps): ReactNode {
                                 removeAttachment: props.removeAttachment, retryAttachment: props.retryAttachment,
                                 retryMessage: props.retryMessage, loadEarlierMessages: props.loadEarlierMessages,
                                 downloadAttachment: props.downloadAttachment, acceptDelivery: props.acceptDelivery,
-                              }} back={() => { setMobileChat(false) }} create={find} t={t} />}
+                              }} back={closeMobileChat} create={find} t={t} />}
                         </div>
                       </div>}
       </div>

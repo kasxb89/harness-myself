@@ -7,10 +7,11 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import SubagentRuntime, { NO_START_CAPABILITIES, type SubagentActivation } from '../src/index.ts'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import { managerState } from './manager-internals.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 function message(text: string) {
   return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
@@ -22,7 +23,7 @@ async function setup() {
   const starts: Promise<SubagentActivation>[] = []
   const pending: Promise<unknown>[] = []
   await mountAgentLoopTestDependencies(ctx)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await mountWorkingDirectoryFixture(ctx)
   await ctx.plugin(SubagentRuntime)
   ctx.llm.registerAdapter(['mock'], new MockAdapter(Array.from({ length: 12 }, () => textResponse('answer'))))
@@ -30,10 +31,10 @@ async function setup() {
     name: 'local',
     capabilities: NO_START_CAPABILITIES,
     inheritsParentContext: false,
-    prepareContinuable: () => Promise.resolve({}),
+    continuable: true,
   })
   const { agent: parent } = await ctx.agents.create({
-    sessionId: SessionId('parked-wait-root'),
+    sessionId: brandString<SessionId>('parked-wait-root'),
     agentOptions: { provider: 'mock', model: 'mock' },
   })
 
@@ -54,7 +55,7 @@ async function setup() {
       label: 'child task',
       delivery: 'caller',
       signal: new AbortController().signal,
-      request: { parent: owner, prompt: [{ type: 'text', text: 'child task' }] },
+      parent: owner, prompt: [{ type: 'text', text: 'child task' }],
     })
     starts.push(started)
     return started
@@ -104,7 +105,7 @@ describe('completion around parked child inboxes', () => {
       const finishMaintenance = gate()
       const maintenance = track(second.runMaintenance(async () => { await finishMaintenance.promise }))
       let settled = false
-      const waiting = track(ctx.subagents.waitForChildren(parent).then((value) => { settled = true; return value }))
+      const waiting = track(ctx.subagents.waitForTreeWork(parent).then((value) => { settled = true; return value }))
       // Drain the already queued idle observations while maintenance stays gated.
       await setImmediate()
 
@@ -141,18 +142,14 @@ describe('completion around parked child inboxes', () => {
     const { ctx, parent, gate, track } = harness
     try {
       const { child: owner } = await harness.park()
-      const preparing = gate()
-      const releasePrepare = gate()
-      ctx.subagents.registerProvider({
-        name: 'preparing',
-        capabilities: NO_START_CAPABILITIES,
-        inheritsParentContext: false,
-        prepareContinuable: async () => {
-          preparing.resolve(undefined)
-          await releasePrepare.promise
-          if (outcome === 'rollback') throw new Error('preparation rejected')
-          return {}
-        },
+      const resolving = gate()
+      const releaseDirectory = gate()
+      const ensure = ctx.workingDirectory.ensure.bind(ctx.workingDirectory)
+      vi.spyOn(ctx.workingDirectory, 'ensure').mockImplementationOnce(async (...args) => {
+        resolving.resolve(undefined)
+        await releaseDirectory.promise
+        if (outcome === 'rollback') throw new Error('directory rejected')
+        return ensure(...args)
       })
       const entered = gate()
       const releaseTurn = gate()
@@ -163,15 +160,15 @@ describe('completion around parked child inboxes', () => {
         }
         return next()
       })
-      const started = harness.start(owner, 'preparing')
-      const rejected = outcome === 'rollback' ? expect(started).rejects.toThrow('preparation rejected') : undefined
-      await preparing.promise
+      const started = harness.start(owner)
+      const rejected = outcome === 'rollback' ? expect(started).rejects.toThrow('directory rejected') : undefined
+      await resolving.promise
       let settled = false
-      const waiting = track(ctx.subagents.waitForChildren(parent).then((value) => { settled = true; return value }))
+      const waiting = track(ctx.subagents.waitForTreeWork(parent).then((value) => { settled = true; return value }))
       await setImmediate()
       expect(settled).toBe(false)
       expect(managerState(ctx).resident.size).toBe(1)
-      releasePrepare.resolve(undefined)
+      releaseDirectory.resolve(undefined)
       if (outcome === 'publish') {
         const grandchild = await started
         await entered.promise
@@ -213,7 +210,7 @@ describe('completion around parked child inboxes', () => {
       })
       let resultSettled = false
       void started.result.then(() => { resultSettled = true })
-      const waiting = track(ctx.subagents.waitForChildren(parent))
+      const waiting = track(ctx.subagents.waitForTreeWork(parent))
       await joinedResult.promise
       child.inject(message('context for a future turn'))
       await expect(waiting).resolves.toBe(true)
@@ -235,7 +232,7 @@ describe('completion around parked child inboxes', () => {
       const finishMaintenance = gate()
       const maintenance = track(parked.runMaintenance(async () => { await finishMaintenance.promise }))
       let settled = false
-      const waiting = track(ctx.subagents.waitForChildren(parent).then((value) => { settled = true; return value }))
+      const waiting = track(ctx.subagents.waitForTreeWork(parent).then((value) => { settled = true; return value }))
       await setImmediate()
 
       const creating = gate()

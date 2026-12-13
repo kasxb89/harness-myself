@@ -41,7 +41,7 @@ async function bootExtensions(args: string[]) {
   Object.assign(globalThis, { __marketStartupObserved: observed, __marketStartupApply: apply })
   const patches = ['../../base/cordis.patch.yml', '../cordis.patch.yml'].flatMap(path =>
     loadOverlayPatches('market-startup', fileURLToPath(new URL(path, import.meta.url))))
-  const rows = applyEntryPatches([], patches, (message) => { throw new Error(message) })
+  const rows = applyEntryPatches([], patches, (message) => { throw new Error(message) }).data
   const group = rows.find(row => row.id === 'product-extensions')
   if (group === undefined) throw new Error('Web bundle has no product extensions group')
   const extensions = group.config as EntryOptions[]

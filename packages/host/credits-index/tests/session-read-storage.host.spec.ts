@@ -1,4 +1,8 @@
 /** Temporary local invalidation failures preserve an unknown login and native recovery. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { mountOwner, ownerFetch } from './fixtures/owner.ts'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import * as fileSystem from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -52,6 +56,9 @@ async function fixture() {
     { name: '@deepseek-ai/dsh-credits-index', config: { stateDir, newApiBaseUrl: api, timeoutMs: 20, refreshRetryBaseDelayMs: 1 } },
   ]))
   context.baseUrl = pathToFileURL(root).href + '/'
+  await context.plugin(PersistedSessionDataService)
+  await context.plugin(SessionProjectionRegistry)
+  await context.plugin(NativeToolRegistry)
   await context.plugin(Loader)
   context.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
@@ -67,9 +74,11 @@ async function fixture() {
   } as NonNullable<typeof context.loader.internal>
   await context.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
   await context.loader.await()
+  const cookie = await mountOwner(context, root)
   const base = `http://127.0.0.1:${String(context.webServer.port)}`
-  const native = await connectDesktopWelcome(base + '/?token=fixture', async (input, init) => {
-    if (new URL(input).pathname === '/credits/api/session') return await fetch(input)
+  const native = connectDesktopWelcome(base, cookie, async (input, init) => {
+    expect(new Headers(init?.headers).get('cookie')).toBe(cookie)
+    if (new URL(input).pathname === '/credits/api/session') return await ownerFetch(context, input, init)
     if (init?.method !== 'POST') return new Response('fixture')
     if (typeof init.body !== 'string') throw new Error('Expected a native RPC JSON body')
     const request = JSON.parse(init.body) as { rpcId: string }
@@ -89,7 +98,7 @@ it.each(['expired', 'different-backend'] as const)('keeps %s login recoverable d
   await writeFile(app.file, saved)
   // The actual cross-Host lock remains owned until both HTTP and native observations settle.
   await withFileLock(app.file, async () => {
-    const response = await fetch(app.base + '/credits/api/session')
+    const response = await ownerFetch(app.context, app.base + '/credits/api/session')
     const body: unknown = await response.json()
     expect(response.status).toBe(200)
     expect(body).toMatchObject({ ok: false, code: 'ACCOUNT_UNAVAILABLE', signedIn: true, liveness: 'unknown',
@@ -101,7 +110,7 @@ it.each(['expired', 'different-backend'] as const)('keeps %s login recoverable d
     expect(await readFile(app.file, 'utf8')).toBe(saved)
   })
   // The same explicit read can clear the invalid login after the writer releases it.
-  expect(await app.native.read()).toEqual({ loggedIn: false, hasApiKey: false, writable: false, localePreference: null })
+  expect(await app.native.read()).toEqual({ loggedIn: false, hasApiKey: false, writable: false, localePreference: null, themePreference: 'system' })
   expect(JSON.parse(await readFile(app.file, 'utf8'))).toEqual({})
   expect(app.upstreamCalls.every(path => !/\/v1\/|\/user\/auth\/refresh/.test(path))).toBe(true)
 })
@@ -125,7 +134,7 @@ it('contains a failed atomic invalidation write, retains the old document, and c
     await expect(app.context.harnessAccount.resolveRelayKey(app.api + '/v1')).rejects.toMatchObject({ name: 'SessionInvalidationUnavailableError' })
     expect(await readFile(app.file, 'utf8')).toBe(saved)
   } finally { publish.mockImplementation(rename) }
-  expect(await app.native.read()).toEqual({ loggedIn: false, hasApiKey: false, writable: false, localePreference: null })
+  expect(await app.native.read()).toEqual({ loggedIn: false, hasApiKey: false, writable: false, localePreference: null, themePreference: 'system' })
   expect(JSON.parse(await readFile(app.file, 'utf8'))).toEqual({})
   expect(app.upstreamCalls.every(path => !/\/v1\/|\/user\/auth\/refresh/.test(path))).toBe(true)
 })

@@ -1,4 +1,6 @@
 /** Managed Agent recovers the current text step while preserving completed tools. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,10 +16,12 @@ import * as Retry from '@deepseek-ai/dsh-llm-retry'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai/src/adapter.ts'
 import { resolveProfiles, type PiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai/src/config.ts'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import Tools, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import Tools from '@deepseek-ai/dsh-tools'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import SessionController from '@deepseek-ai/dsh-api-session-controller'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -76,7 +80,7 @@ async function harness(scenario: Scenario, autoRecovery: boolean | 'continuous' 
   const adapter = new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => 'synthetic-key',
     auth: memoryAuth(), authorizeModelConfig: async () => owner === 'original-owner' })
   const tool = vi.fn(async () => [{ type: 'text' as const, text: 'script-output-already-written' }])
-  let mounted: ReturnType<typeof createSessionTestRemote> | undefined
+  let mounted: Awaited<ReturnType<typeof createSessionTestRemote>> | undefined
   let apiFiber: typeof ctx.fiber | undefined
   const Fixture = { name: 'pre-dispatch-retry-fixture', inject: ['llm', 'tools', 'tokenMeter', 'agentLoop'], async apply(inner: Context) {
     registerProductTextModelPolicy(inner, { revision: () => 1 })
@@ -84,8 +88,8 @@ async function harness(scenario: Scenario, autoRecovery: boolean | 'continuous' 
     inner.effect(() => inner.llm.registerAdapter([provider, 'external'], adapter))
     inner.effect(() => inner.tools.register(defineContentToolFixture({ name: 'local_script', description: 'fixture-owned local script',
       parameters: {}, execute: tool })))
-    const mount = Object.assign((context: Context) => {
-      mounted = createSessionTestRemote(context, { defaultModelSelection: () => scenario === 'external-transient' ? { provider: 'external', model: 'yunshu-flash-next' } : { provider, model }, cwd: '/tmp',
+    const mount = Object.assign(async (context: Context) => {
+      mounted = await createSessionTestRemote(context, { defaultModelSelection: () => scenario === 'external-transient' ? { provider: 'external', model: 'yunshu-flash-next' } : { provider, model }, cwd: '/tmp',
         managedTextRetry: autoRecovery === 'continuous' ? { initialDelayMs: 10, maxDelayMs: 40 }
           : autoRecovery ? { maxRetries: 5, initialDelayMs: 10, maxDelayMs: 40 } : { maxRetries: 0 } })
     }, { inject: SessionController.inject.filter(key => inner.get(key) !== undefined) })
@@ -97,9 +101,11 @@ async function harness(scenario: Scenario, autoRecovery: boolean | 'continuous' 
   ])
   const config = join(directory, 'cordis.yml')
   await writeFile(config, ['- name: llm', '- name: sessions', '- name: projections', '- name: system-prompt', '- name: tools',
-    '- name: agents', '- name: agent-loop', '  config:', '    agents: []', '- name: retry', '- name: meter', '- name: fixture', '',
+    '- name: agents', '- name: agent-loop', '- name: retry', '- name: meter', '- name: fixture', '',
   ].join('\n'))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   ctx.loader.internal = { version: 'v2', async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {

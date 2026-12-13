@@ -15,32 +15,35 @@
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
 /deepseek-ai-dsh-client-ui-model-selection/use-this-package:
-  en: 621e400ebe0a739c
-  zh: b0f0d87781ac58a9
+  en: 390be0c3f46d1223
+  zh: ea75edc57db4b816
 /deepseek-ai-dsh-client-ui-model-selection/use-this-package/model-and-effort:
-  en: 3e3470591b681bb9
-  zh: 22310b4ae952488c
+  en: 67370a5ef869051f
+  zh: d37b43bcce25a37f
+/deepseek-ai-dsh-client-ui-model-selection/use-this-package/model-label-extensions:
+  en: 8da3af8ae98adbb3
+  zh: b411b32d6b2b9e04
 /deepseek-ai-dsh-client-ui-model-selection/use-this-package/unroutable-sessions:
   en: c0690827d8659b7b
   zh: f77598a3835149de
 /deepseek-ai-dsh-client-ui-model-selection/use-this-package/selection-failures:
-  en: bbea375a6428f0bd
-  zh: ab43e76c65528c2b
+  en: 2a3d6bc135c3c26e
+  zh: 9d943fb2279478ff
 /deepseek-ai-dsh-client-ui-model-selection/understand-the-implementation:
-  en: b0ebc3fe672ff17b
-  zh: 886acf38c6d27d16
+  en: 05cf9d8d269de11e
+  zh: 6978627c573e2f4f
 /deepseek-ai-dsh-client-ui-model-selection/further-exploration:
   en: 14acd4692e923480
   zh: ff89aed852aa0da8
 /deepseek-ai-dsh-client-ui-model-selection/model-experience:
-  en: 782f79ed910f426a
-  zh: 54a2e3e32a747544
+  en: bb83f7b69b8d6764
+  zh: 17601940248a0658
 /deepseek-ai-dsh-client-ui-model-selection/model-experience/kv-cache-effect:
   en: 68e54c00412a40d1
   zh: 0ac96f57fd194d96
 /deepseek-ai-dsh-client-ui-model-selection/known-limitations-and-deferred-work:
-  en: 75b37954ceacd92a
-  zh: a49d0361486e35c4
+  en: 60e95445cc27ea60
+  zh: 7e62eec31f7d4c73
 /deepseek-ai-dsh-client-ui-model-selection/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: 3bb0c20c93f16f98

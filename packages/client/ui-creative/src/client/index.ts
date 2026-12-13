@@ -11,16 +11,16 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { IconSparkleRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconSparkleRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { readCreativeProjects } from './api.ts'
 import { CreativeController } from './controller.ts'
 import { CreativeBody, CreativeTitle, type CreativeInjected } from './CreativeBody.tsx'
 import { AudioPage, type AudioPageInjected } from './AudioPage.tsx'
 import { CreativeDraftNotice, type CreativeDraftNoticeInjected } from './CreativeDraftNotice.tsx'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { en, NS, zh, type CreativeKey } from './locales.ts'
+import { ja, es, fr, de, ru, pt, en, NS, zh, type CreativeKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Character, storyboard, real file progress and editable-draft controls. */
     creative: CreativeKey
@@ -58,7 +58,7 @@ export function apply(ctx: Context, config: Config): void {
     },
   })
   ctx.effect(() => () => controller.dispose(), 'ui-creative: supervised reads')
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-creative: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-creative: dictionaries')
   ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main', key: 'audiogen' as MainPanelId, locale: NS,
     inject: (): AudioPageInjected => ({

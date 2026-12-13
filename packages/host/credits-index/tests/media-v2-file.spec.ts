@@ -1,9 +1,10 @@
 /** Authorized media sources through real chat attachments and execution filesystem providers. */
+import { mediaSession } from './fixtures/session.ts'
 import { Context } from '@deepseek-ai/cordis'
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, open, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -36,7 +37,7 @@ async function fixture() {
   const fs = ctx.fs as LocalFileSystem
   const attachments = new LocalAttachmentStore(ctx, { dshHome: join(directory, 'attachment-home') })
   const id = SessionId('media-file-current-chat')
-  const session = Session.create(id, [], {
+  const session = mediaSession(id, [], {
     version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd: workspace,
   })
   const attachFile = async (name: string, data: Uint8Array) => {
@@ -81,7 +82,7 @@ it.each([
 it('does not treat another chat or the global attachment inventory as read authorization', async () => {
   const f = await fixture()
   const ref = await f.attachments.saveFile({ name: 'foreign.mp4', data: Buffer.concat([mp4Header, Buffer.alloc(100)]) })
-  const foreign = Session.create(SessionId('another-chat'))
+  const foreign = mediaSession(SessionId('another-chat'))
   foreign.append('user/message', createUserMessage({ content: [{ type: 'file', attachment: ref }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   const stream = vi.spyOn(f.attachments, 'readFileStream')
   const image = vi.spyOn(f.attachments, 'readImage')

@@ -1,7 +1,7 @@
 /** Read account-owned model settlements without deriving prices from model counters. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
-import type { SessionIdOf } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionIdOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** One exact, account-scoped receipt selection owned by the Host. */
 export interface ChatUsageQuery {

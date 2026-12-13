@@ -1,5 +1,5 @@
 /** Wire helpers shared by the Credits pages: the route envelopes and formatting. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 

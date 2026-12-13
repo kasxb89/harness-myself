@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import type { SessionController } from '../src/index.ts'
 import { createSessionTestController } from './test-remote.ts'
 
@@ -28,8 +28,8 @@ async function harness() {
   contexts.push(ctx)
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'logs'), compression: 'none' })
-  await ctx.plugin(AgentLoop, { agents: [] })
-  const controller = createSessionTestController(ctx, {
+  await ctx.plugin(AgentLoop, {})
+  const controller = await createSessionTestController(ctx, {
     defaultModelSelection: () => ({ provider: 'fixture', model: 'text' }), cwd,
   })
   return { ctx, controller, root, cwd }
@@ -57,7 +57,7 @@ describe('session.delete', () => {
     expect(await ctx.sessionPersistence.stat(other)).toBeDefined()
     expect(await readFile(artifact, 'utf8')).toBe('retained output')
     expect(removed).toHaveBeenCalledWith(id)
-    await expect(controller.inspect(id)).rejects.toThrow()
+    await expect(ctx.sessionQuery.observeSession(id)).rejects.toThrow()
   })
 
   it('rejects a different workspace and active work without stopping it or changing the record', async () => {

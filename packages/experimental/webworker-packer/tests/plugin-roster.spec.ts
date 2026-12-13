@@ -27,7 +27,7 @@ function fixture(test: TestContext, plugin: string, missingEntry = false): PackO
     writeFileSync(path, source)
   }
   return {
-    config: `- name: 'cordis:group'\n  config:\n    - name: '${plugin}'\n`,
+    roster: [plugin],
     profile: 'plugin-entry-check', resolveFrom: root, entries: [], workspaces: new Map(),
   }
 }

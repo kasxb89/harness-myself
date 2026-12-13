@@ -1,5 +1,5 @@
 /** Same-origin, cancellable requests to the authenticated SkillHub Host routes. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { SKILLHUB_INSTALL_PATH, SKILLHUB_INSTALLED_PATH, SKILLHUB_RECOMMENDATIONS_PATH, SKILLHUB_SEARCH_PATH } from '../paths.ts'
 import type {
   InstalledSkill, SkillHubError, SkillHubErrorCode, SkillHubInstallResponse,

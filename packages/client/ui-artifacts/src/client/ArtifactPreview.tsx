@@ -1,8 +1,8 @@
 /** Extension-driven previews; binary Office files never enter the text reader. */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { appPath, CodeBlock, FileTypeIcon, MarkdownText, TextShimmer, VideoPlayer, languageForPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { appPath, CodeBlock, FileTypeIcon, MarkdownText, TextShimmer, VideoPlayer, languageForPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ArtifactEntry, ArtifactsInjected } from './ArtifactsPage.tsx'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { useVideoPoster } from './VideoPoster.tsx'
 import { videoPosterKey, videoSourceUrl, type ReadVideoPoster } from './video-poster.ts'
 import css from './ArtifactPreview.module.css'
@@ -109,12 +109,13 @@ function MediaPreview({ entry, t, readVideoPoster }: { entry: ArtifactEntry; t: 
   const poster = useVideoPoster(entry, readVideoPoster, entry.kind === 'video')
   const version = videoPosterKey(entry)
   const url = sourceUrl(entry)
+  const failPreview = useCallback(() => { setFailed(true) }, [])
   if (failed) return <Notice entry={entry} reason="invalid" t={t} />
-  if (entry.kind === 'image') return <img className={css.media} src={url} alt={entry.name} onError={() => { setFailed(true) }} />
+  if (entry.kind === 'image') return <img className={css.media} src={url} alt={entry.name} onError={failPreview} />
   if (entry.kind === 'video') return <VideoPlayer key={version} className={css.media} src={videoSourceUrl(entry)} controls preload="metadata"
-    poster={poster.url} data-artifact-video-preview data-video-poster={poster.state} onError={() => { setFailed(true) }} />
+    poster={poster.url} data-artifact-video-preview data-video-poster={poster.state} onError={failPreview} />
   return <div className={css.audioPane}><FileTypeIcon path={entry.name} size={40} />
-    <audio className={css.audio} src={url} controls onError={() => { setFailed(true) }} /></div>
+    <audio className={css.audio} src={url} controls onError={failPreview} /></div>
 }
 
 function previewFailure(code: unknown): PreviewFailure {

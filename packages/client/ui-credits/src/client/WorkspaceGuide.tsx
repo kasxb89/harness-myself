@@ -1,8 +1,8 @@
 /** Natural-language workspace examples that only edit the current unsent draft. */
-import { useEffect, useId, useRef } from 'react'
-import { Button, IconInfoOutlineRegular, Modal, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useId, useRef } from 'react'
+import { Button, IconInfoOutlineRegular, Modal, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { useCreditsSnapshot } from './session-store.ts'
 import { cx } from './class-names.ts'
 import type { WorkspaceGuideInjected, WorkspaceGuideNotice } from './workspace-guide-store.ts'
@@ -32,17 +32,15 @@ export function WorkspaceGuide({
   const capture = useRef<{ span: Insertion; populated: boolean } | null>(null)
   const busy = session.running || input.phase !== 'plain'
 
-  const rememberInsertion = (): void => {
+  const rememberInsertion = useCallback((): void => {
     const span = inputActions.captureInsertion()
     capture.current = { span: { ...span, start: span.end }, populated: input.draft.length > 0 }
-  }
+  }, [inputActions, input.draft.length])
 
   useEffect(() => () => { release(ownerId) }, [accountId, ownerId, release])
 
-  if (accountId === undefined) return null
-
-  const close = (): void => { dismiss(ownerId); capture.current = null }
-  const insert = (text: string): void => {
+  const close = useCallback((): void => { dismiss(ownerId); capture.current = null }, [dismiss, ownerId])
+  const insert = useCallback((text: string): void => {
     if (busy) { notify('busy'); return }
     const saved = capture.current
     if (saved === null || !inputActions.insertText(saved.populated ? `\n${text}\n` : text, saved.span)) {
@@ -52,17 +50,22 @@ export function WorkspaceGuide({
     inputActions.persistDraft()
     close()
     notify('inserted')
-  }
+  }, [busy, notify, inputActions, close])
 
+  const showGuide = useCallback(() => {
+    if (accountId === undefined) return
+    if (claim(ownerId, accountId)) rememberInsertion()
+    else notify('alreadyOpen')
+  }, [accountId, claim, ownerId, rememberInsertion, notify])
+  const exampleCreate = useCallback(() => { insert(t('guide.prompt.create')) }, [insert, t])
+  const exampleEdit = useCallback(() => { insert(t('guide.prompt.edit')) }, [insert, t])
+  if (accountId === undefined) return null
   return (
     <div className={css.entry}>
       <Button
         size="sm"
         icon={<IconInfoOutlineRegular size={14} />}
-        onClick={() => {
-          if (claim(ownerId, accountId)) rememberInsertion()
-          else notify('alreadyOpen')
-        }}
+        onClick={showGuide}
       >{t('guide.entry')}</Button>
       <Modal
         open={open}
@@ -81,10 +84,10 @@ export function WorkspaceGuide({
         </ol>
         <div className={css.examples}>
           <h3>{t('guide.examples')}</h3>
-          <Button variant="outline" className={css.example} onClick={() => { insert(t('guide.prompt.create')) }}>
+          <Button variant="outline" className={css.example} onClick={exampleCreate}>
             {t('guide.example.create')}
           </Button>
-          <Button variant="outline" className={css.example} onClick={() => { insert(t('guide.prompt.edit')) }}>
+          <Button variant="outline" className={css.example} onClick={exampleEdit}>
             {t('guide.example.edit')}
           </Button>
         </div>

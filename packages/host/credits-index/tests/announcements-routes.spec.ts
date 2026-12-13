@@ -1,4 +1,8 @@
 /** Real Loader, browser-authenticated Host and credential-free public API status reads. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { mountOwner } from './fixtures/owner.ts'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -12,7 +16,6 @@ import WebServer from '@deepseek-ai/dsh-host-webserver'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import Tools from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import type { CredentialProvider, CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import * as Credits from '../src/index.ts'
 import fixtures from './fixtures/announcements-api-contract.json' with { type: 'json' }
 
@@ -63,25 +66,20 @@ it('projects the actual announcement fixtures, isolates login epochs and contain
     account: { id: '7', phone: 'fixture' }, upstream: { token: 'private-access-token', refresh: 'private-refresh-cookie',
       expiresAt: '9999-01-01T00:00:00.000Z' } }), { mode: 0o600 })
   const configPath = join(root, 'cordis.yml')
-  await writeFile(configPath, ["- name: 'fixture:credentials'", "- name: '@deepseek-ai/dsh-host-webserver'", '  config:', "    host: '127.0.0.1'", '    port: 0',
+  await writeFile(configPath, ["- name: '@deepseek-ai/dsh-host-webserver'", '  config:', "    host: '127.0.0.1'", '    port: 0',
     "- name: '@deepseek-ai/dsh-client-connection'", "- name: '@deepseek-ai/dsh-system-prompt'", "- name: '@deepseek-ai/dsh-tools'",
     "- name: '@deepseek-ai/dsh-credits-index'", '  config:', `    stateDir: '${stateDir}'`,
     `    newApiBaseUrl: 'http://127.0.0.1:${String(address.port)}/harness'`, '    timeoutMs: 1000', ''].join('\n'))
   context = new Context()
   context.baseUrl = pathToFileURL(root).href + '/'
+  await context.plugin(PersistedSessionDataService)
+  await context.plugin(SessionProjectionRegistry)
+  await context.plugin(NativeToolRegistry)
   await context.plugin(Loader)
   context.loader.builtins.include = Include
-  let credential: CredentialRecord | undefined
   const modules = new Map<string, unknown>([
     ['@deepseek-ai/dsh-host-webserver', WebServer], ['@deepseek-ai/dsh-client-connection', Connection],
     ['@deepseek-ai/dsh-system-prompt', SystemPrompt], ['@deepseek-ai/dsh-tools', Tools], ['@deepseek-ai/dsh-credits-index', Credits],
-    ['fixture:credentials', { apply(ctx: Context) { ctx.provide('credentials', {
-      resolve: async () => undefined, set: async () => {}, unset: async () => {},
-      modifyRecord: async (...[_key, modify]: Parameters<CredentialProvider['modifyRecord']>) => {
-        credential = await modify(credential) ?? credential
-        return credential
-      },
-    }) } }],
   ])
   context.loader.internal = { version: 'v2', async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {
     if (!modules.has(specifier)) throw new Error(`unexpected module: ${specifier}`)
@@ -91,12 +89,7 @@ it('projects the actual announcement fixtures, isolates login epochs and contain
   await context.loader.await()
   expect([...context.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
   const base = `http://127.0.0.1:${String(context.webServer.port)}`
-  const login = new URL(context.connection.authenticatedUrl(base))
-  const headers: Record<string, string> = {}
-  context.connection.authorizeIndex({ method: 'GET', url: login.pathname + login.search, headers: { host: login.host } }, {
-    writeHead(_status, value) { Object.assign(headers, value) }, end() {},
-  })
-  const cookie = headers['set-cookie']?.split(';')[0]
+  const cookie = await mountOwner(context, root)
   if (cookie === undefined) throw new Error('missing browser cookie')
   const read = () => fetch(base + '/credits/api/announcements?url=https://must-not-be-requested.invalid', { headers: { cookie } })
   expect((await fetch(base + '/credits/api/announcements')).status).toBe(401)

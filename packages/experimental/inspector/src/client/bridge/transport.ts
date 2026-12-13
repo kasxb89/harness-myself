@@ -67,6 +67,7 @@ export class ClientInspectorSource extends InspectorSourceConnection {
     label = document.title || 'Client',
     private readonly sourceCatalog: ClientSourceCatalog | undefined = discoverInspectorClientSourceCatalog(),
     realmSource = new ClientRealmSource(label),
+    private readonly disconnected: () => void = () => {},
   ) {
     super()
     this.realmSource = realmSource
@@ -101,7 +102,7 @@ export class ClientInspectorSource extends InspectorSourceConnection {
       if (!isJsonValue(frame) || jsonByteLength(frame) > this.bootstrap.maxFrameBytes) return
       try {
         socket.send(JSON.stringify(frame))
-      } catch {
+      } catch (_closingSocket) {
         // The socket close path resets this generation's Runtime and Console state.
       }
     }, url => this.sourceCatalog?.scriptKeyForUrl(url))
@@ -249,6 +250,7 @@ export class ClientInspectorSource extends InspectorSourceConnection {
       this.runtime.reset()
       this.queries.disconnect('Inspector Client source disconnected')
       this.lifecycle.reconnect(() => { this.connect() })
+      this.disconnected()
     })
     socket.addEventListener('error', () => {
       // `close` owns reconnection and keeps one timer.

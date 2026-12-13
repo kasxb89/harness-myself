@@ -3,8 +3,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import { allowAllAccess, responsiveHooks, themeHooks, contextMenuHook, bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { CreditsSnapshot } from '@deepseek-ai/dsh-client-ui-credits/src/client/session-store.ts'
 import { parseAnnouncementBanner, readAnnouncementBanner, type AnnouncementBannerData, type AnnouncementBannerRead } from '../src/client/announcement-banner-reader.ts'
 import { createAnnouncementBannerController, createAnnouncementDismissalStore, isBannerDismissed, type AnnouncementBannerView } from '../src/client/announcement-banner-store.ts'
@@ -18,7 +18,9 @@ function data(revision = a): AnnouncementBannerData {
     content: `Plain body ${id} <script>unsafe()</script>`, publishDate: '2026-11-01T01:00:00Z', updatedAt: null, type: 'default', extra: '' })) }
 }
 const unused = (() => { throw new Error('unused') }) as never
-const kit: GlobalStandardProps = { useSessions: unused, useSessionStatus: unused, usePanelInfo: unused,
+const kit: GlobalStandardProps = {
+  ...allowAllAccess, ...responsiveHooks(), ...themeHooks(), useContextMenu: contextMenuHook(),
+  useSessions: unused, useSessionStatus: unused, usePanelInfo: unused,
   useSessionRetainInfo: unused, useResource: unused, useWorkspaces: unused }
 function snapshot(id = '1', epoch = 1): CreditsSnapshot {
   return { accountEpoch: epoch, loaded: true, failure: null, balance: null,

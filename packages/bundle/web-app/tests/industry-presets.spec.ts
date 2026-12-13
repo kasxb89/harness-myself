@@ -6,14 +6,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { Context } from '@deepseek-ai/cordis'
 import Loader, { Group, type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
-import Include, { applyEntryPatches, entryListSchema } from '@deepseek-ai/cordis-plugin-include'
-import { initProfile, loadOverlayPatches, loadProfileDirectory, PROFILE_TEMPLATES } from '@deepseek-ai/dsh-app-boot'
+import Include, { applyEntryPatches, parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
+import { createRuntimeResolution, initProfile, loadOverlayPatches, loadProfileDirectory, PluginPackages } from '@deepseek-ai/dsh-app-boot'
 import { assembleContextFor } from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import { expect, it, onTestFinished } from 'vitest'
-import { load } from 'js-yaml'
+import { projectToolSchema } from '@deepseek-ai/dsh-tools'
 import StandardAgentTools from '../src/standard-agent-tools.ts'
 import * as Credits from '@deepseek-ai/dsh-credits-index'
 import { provideSessionRelayFixture } from './fixtures/session-relay.ts'
@@ -25,9 +25,9 @@ const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf
   exports: Record<string, unknown>
   dsh: { bundle: { patch: string[] } }
 }
-const industryRows = applyEntryPatches([], loadOverlayPatches('employee-test', join(packageRoot, 'presets/industry.patch.yml')), (message) => { throw new Error(message) })
+const industryRows = applyEntryPatches([], loadOverlayPatches('employee-test', join(packageRoot, 'presets/industry.patch.yml')), (message) => { throw new Error(message) }).data
 const definitions = industryRows.map(row => row.config as PresetDefinition)
-const standardRows = applyEntryPatches([], loadOverlayPatches('employee-test', join(packageRoot, 'presets/standard.patch.yml')), (message) => { throw new Error(message) })
+const standardRows = applyEntryPatches([], loadOverlayPatches('employee-test', join(packageRoot, 'presets/standard.patch.yml')), (message) => { throw new Error(message) }).data
 const standard = standardRows[0]?.config as PresetDefinition
 
 /** Resolve only modules the real fixture tree requests to their workspace sources. */
@@ -49,12 +49,13 @@ async function boot() {
     finally { rmSync(directory, { recursive: true, force: true }) }
   })
   const hosts = [
-    'llm', 'session', 'session-projection', 'system-prompt', 'tools', 'agent', 'agent-loop',
-    'token-meter', 'commands', 'goal', 'skill', 'working-directory', 'fs-local', process.platform === 'win32' ? 'pwsh-sandbox' : 'bash-sandbox', 'shell-env',
-    'jobs-local', 'subagent', 'ptc-runtime-node', 'sandbox-local', 'sandbox-policy', 'subprocess-local',
-    'web', 'user-questions',
+    'llm', 'session-store', 'session-data-persisted', 'session-projection', 'system-prompt',
+    'tools', 'tool-registry-native', 'agent', 'agent-loop',
+    'token-meter', 'commands', 'goal', 'skill', 'working-directory', 'working-directory-context', 'fs-local', process.platform === 'win32' ? 'pwsh-sandbox' : 'bash-sandbox', 'shell-env',
+    'jobs-local', 'subagent', 'subagent-spawn-in-process', 'subagent-fork-in-process',
+    'ptc-runtime-node', 'sandbox-local', 'sandbox-policy', 'subprocess-local',
+    'web', 'user-questions', 'cordis-host-runner',
   ].map(name => ({ name: `@deepseek-ai/dsh-${name}`,
-    ...name === 'agent-loop' ? { config: { agents: [] } } : {},
     ...name === 'system-prompt' ? { config: { personaPrefix: 'Host default identity' } } : {},
     ...name === 'fs-local' ? { config: { cwd: directory } } : {},
   }))
@@ -70,6 +71,10 @@ async function boot() {
   const sources = sourceModules()
   ctx.baseUrl = pathToFileURL(directory).href + '/'
   await ctx.plugin(Loader)
+  const installAnchor = join(repositoryRoot, 'apps/cli/package.json')
+  initProfile(directory, [])
+  const profile = loadProfileDirectory('employee-test', directory, installAnchor)
+  await ctx.plugin(PluginPackages, { resolution: await createRuntimeResolution({ installAnchor, profile, home: directory }) })
   ctx.loader.builtins.include = Include
   ctx.loader.builtins.group = Group
   ctx.loader.internal = {
@@ -85,11 +90,12 @@ async function boot() {
   } as NonNullable<typeof ctx.loader.internal>
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(config).href } })
   await ctx.loader.await()
-  expect([...ctx.loader.entries()].filter(row => !row.disabled && row.fiber === undefined)).toEqual([])
+  expect([...ctx.loader.entries()].filter(row => !row.disabled && row.fiber === undefined)
+    .map(row => ({ id: row.id, name: row.options.name }))).toEqual([])
   expect(ctx.get('webServer')).toBeDefined()
   const creditsEntry = [...ctx.loader.entries()].find(row => row.options.id === 'credits')
   await creditsEntry?.fiber?.await()
-  expect(ctx.tools.schemas().map(row => row.name)).toContain('generate_image')
+  expect(ctx.tools.getAll().map(row => row.name)).toContain('generate_image')
   return { ctx, directory }
 }
 
@@ -108,7 +114,7 @@ it('ships eighteen named roles without changing the model, account, default or e
     expect(definition.plugins[0]?.config).toMatchObject({ complete: false, includeRuntimeContext: true })
   }
   expect(industryRows.every(row => row.name === '@deepseek-ai/dsh-agent-preset')).toBe(true)
-  const shared = load(readFileSync(join(packageRoot, 'presets/standard-tools.yml'), 'utf8'), { schema: entryListSchema })
+  const shared = parseEntryYaml(readFileSync(join(packageRoot, 'presets/standard-tools.yml'), 'utf8'))
   expect(shared).toEqual(standard.plugins.filter(row => row.id !== 'persona'))
   expect(standard.plugins.some(row => row.id === 'tool-fs')).toBe(true)
   expect(standard.plugins.some(row => row.id === 'tool-bash')).toBe(true)
@@ -142,7 +148,7 @@ it('loads the shared tools outside the package directory, isolates each persona,
     rendered.push(`## ${definition.id}\n${persona.map(row => row.text).join('\n')}\n`)
     expect(persona.map(row => row.text).join('\n')).toContain(`你是云枢的${definition.name ?? ''}数字员工`)
     expect(persona.map(row => row.text).join('\n')).toContain('默认使用简体中文')
-    const tools = ctx.tools.schemas(handle.agent).map(row => row.name)
+    const tools = ctx.tools.getAll(handle.agent).map(row => row.name)
     for (const name of ['read', 'skill', 'ask_user_question', 'session_list', 'session_read', 'session_send_message',
       'list_video_models', 'generate_image', 'generate_video', 'generate_video_project', 'edit_video']) {
       expect(tools, definition.id).toContain(name)
@@ -162,7 +168,7 @@ it('loads the shared tools outside the package directory, isolates each persona,
   expect(first.options).toMatchObject({ provider: 'existing-provider', model: 'existing-model' })
   first.session.append('turn/start', { turn: 1 })
   await expect(ctx.agentPresets.select(first, 'employee-sales-consultant')).rejects.toMatchObject({ code: 'agent-preset/locked' })
-  const nativeTools = ctx.tools.schemas(first).filter(row => ['generate_image', 'generate_video', 'generate_video_project', 'edit_video'].includes(row.name))
+  const nativeTools = ctx.tools.getAll(first).map(tool => projectToolSchema(tool, false)).filter(row => ['generate_image', 'generate_video', 'generate_video_project', 'edit_video'].includes(row.name))
   await expect(JSON.stringify(nativeTools, null, 2) + '\n').toMatchFileSnapshot('./expected/industry-native-media-tools.expected.json')
   expect((await ctx.skills.get('yunshu-video-director'))?.content).toContain('generate_video_project')
   expect(ctx.agentPresets.inspectCompositions().every(row => row.leakedServices.length === 0)).toBe(true)
@@ -179,15 +185,15 @@ it('loads the shared tools outside the package directory, isolates each persona,
 it('adds industry declarations to existing Web profiles without rewriting the user layer or its default', () => {
   const directory = mkdtempSync(join(tmpdir(), 'yunshu-employee-profile-'))
   onTestFinished(() => { rmSync(directory, { recursive: true, force: true }) })
-  initProfile(directory, PROFILE_TEMPLATES.web?.bundles ?? [])
+  initProfile(directory, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'])
   const userPatch = '- id: agent-preset-registry\n  config:\n    default: standard\n    selectedDefault: cordis\n'
   const patch = join(directory, 'cordis.patch.yml')
   writeFileSync(patch, userPatch)
   const before = readFileSync(join(directory, 'package.json'), 'utf8')
-  initProfile(directory, PROFILE_TEMPLATES.web?.bundles ?? [])
+  initProfile(directory, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'])
   const profile = loadProfileDirectory('employee-test', directory, join(repositoryRoot, 'apps/cli/package.json'))
   const patches = [...profile.layers.flatMap(row => row.patches), ...profile.patches]
-  const rows = applyEntryPatches([], patches, (message) => { throw new Error(message) })
+  const rows = applyEntryPatches([], patches, (message) => { throw new Error(message) }).data
   expect(rows.filter(row => row.id?.startsWith('preset-employee-'))).toHaveLength(18)
   expect(rows.find(row => row.id === 'agent-preset-registry')?.config).toEqual({ default: 'standard', selectedDefault: 'cordis' })
   expect(readFileSync(patch, 'utf8')).toBe(userPatch)

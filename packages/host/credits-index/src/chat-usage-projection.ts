@@ -28,12 +28,6 @@ const turnSchema: z.ZodType<TurnReceipts> = z.object({
 }).strict()
 const stateSchema: z.ZodType<ChatReceiptState> = z.object({ turns: z.record(z.string().regex(/^[1-9]\d*$/u), turnSchema) }).strict()
 
-declare module '@deepseek-ai/dsh-session-projection/types' {
-  interface SessionProjectionStateMap {
-    chatReceipts: ChatReceiptState
-  }
-}
-
 /** Receipt completeness and turn state; no client projection or additional Session event. */
 export const chatReceiptProjection: ProjectionDefinition<'chatReceipts', ChatReceiptState> = {
   key: 'chatReceipts', stateVersion: 1, stateSchema,

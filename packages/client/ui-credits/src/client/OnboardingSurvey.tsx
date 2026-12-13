@@ -1,14 +1,14 @@
 /** Optional, account-bound onboarding survey shared by the root overlay and wallet entry. */
-import { useEffect, useState } from 'react'
-import { Button, Checkbox, Modal, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useEffect, useState } from 'react'
+import { Button, Checkbox, Modal, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { creditsRetrySeconds } from './read-failure.ts'
 import { surveyNoteLength } from './onboarding-survey.ts'
 import type { OnboardingSurveyInjected } from './onboarding-survey-store.ts'
 import css from './OnboardingSurvey.module.css'
 import { cx } from './class-names.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /** Root-local entry for continuing a deferred registration questionnaire. */
     'credits.onboarding-entry': { kind: 'single'; scope: 'root' }
@@ -16,6 +16,17 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 type Shared = PropsLocale<'credits'> & InjectFace<OnboardingSurveyInjected>
+
+function SurveyOption({ id, select, ...props }: {
+  id: string
+  select: Shared['selectSurveyOption']
+  checked: boolean
+  label: string
+  disabled?: boolean
+}) {
+  const onChange = useCallback((checked: boolean) => { select(id, checked) }, [id, select])
+  return <Checkbox {...props} onChange={onChange} />
+}
 
 /** @param props - Root account-owned survey controller. @returns A dismissible multi-choice questionnaire for confirmed new users. */
 export function OnboardingSurvey(props: PropsRuntime<'shell.overlay'> & Shared) {
@@ -46,15 +57,15 @@ export function OnboardingSurvey(props: PropsRuntime<'shell.overlay'> & Shared) 
     </>}>
     <fieldset className={css.choices} disabled={state.busy || state.uncertain}>
       <legend className={css.legend}>{t('survey.choose')}</legend>
-      {data.options.map(option => <Checkbox key={option.id} checked={state.selected.includes(option.id)}
-        onChange={(checked) => { selectSurveyOption(option.id, checked) }} label={english ? option.label_en : option.label}
+      {data.options.map(option => <SurveyOption key={option.id} id={option.id} select={selectSurveyOption}
+        checked={state.selected.includes(option.id)} label={english ? option.label_en : option.label}
         disabled={!state.selected.includes(option.id) && state.selected.length >= data.max_selections} />)}
     </fieldset>
     {state.configurationChanged && <p className={css.failure} role="status">{t('survey.configurationChanged')}</p>}
     {state.unavailableOptions.length > 0 && <fieldset className={cx(css.choices, css.unavailable)} disabled={state.busy || state.uncertain}>
       <legend className={css.legend}>{t('survey.unavailableChoices')}</legend>
-      {state.unavailableOptions.map(option => <Checkbox key={option.id} checked
-        onChange={(checked) => { selectSurveyOption(option.id, checked) }} label={english ? option.label_en : option.label} />)}
+      {state.unavailableOptions.map(option => <SurveyOption key={option.id} id={option.id} select={selectSurveyOption} checked
+        label={english ? option.label_en : option.label} />)}
     </fieldset>}
     <label className={css.notesLabel}>
       <span>{t('survey.notes')}</span>

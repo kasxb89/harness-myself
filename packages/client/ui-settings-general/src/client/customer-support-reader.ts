@@ -1,5 +1,5 @@
 /** Read-only customer support settings from the connected Host. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** Public display fields validated independently of the Host response. */
 export interface CustomerSupportDetails {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { appPath } from '../src/app-path.ts'
+import { appPath } from '../src/client/app-path.ts'
 
 describe('application public paths', () => {
   it.each(['https://host.invalid/', 'https://host.invalid/index.html'])('retains root routes under %s', (base) => {

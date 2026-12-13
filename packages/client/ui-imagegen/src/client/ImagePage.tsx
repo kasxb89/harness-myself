@@ -5,8 +5,8 @@ import {
   IconPlusOutlineRegular, IconSearchOutlineRegular, IconSendOutlineRegular,
   IconSparkleRegular, ImageLightbox, MediaV2Composer, ReplicaWorkbench, type ReplicaDraftRequest, type ReplicaDraftOutcome,
   productFailureKind, SegmentedTabs, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, InjectFace, PropsRenderFactories, PropsRuntime, PropsStore, StandardSourceBinding } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, InjectFace, PropsRenderFactories, PropsRuntime, PropsStore, StandardSourceBinding } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-prompt-assist/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type { LocalizedText } from '@deepseek-ai/dsh-client-creation-content/client'
@@ -688,11 +688,15 @@ export function ImagePage(props: ImagePageProps): ReactNode {
     promptField.current?.focus()
   }
 
+  const exitReplica = useCallback(() => { setReplica(false) }, [])
+  const exitNativeMedia = useCallback(() => { setMediaV2(false) }, [])
+  const switchMode = useCallback((next: string) => { if (next === 'video') openVideo(); else if (next === 'audio') openAudio?.() }, [openAudio, openVideo])
+  const closePreview = useCallback(() => { setPreview(null) }, [])
   if (replica) return <div className={css.page}><div className={css.content}><ReplicaWorkbench kind="image" language={language === 'en' ? 'en' : 'zh'} accountKey={accountIdentity}
-    onExit={() => { setReplica(false) }} onPrepareDraft={props.prepareReplicaDraft} /></div></div>
+    onExit={exitReplica} onPrepareDraft={props.prepareReplicaDraft} /></div></div>
 
   if (mediaV2) return <div className={css.page}><div className={css.content}>
-    <MediaV2Composer kind="image" accountKey={accountIdentity} language={language === 'en' ? 'en' : 'zh'} onExit={() => { setMediaV2(false) }} />
+    <MediaV2Composer kind="image" accountKey={accountIdentity} language={language === 'en' ? 'en' : 'zh'} onExit={exitNativeMedia} />
   </div></div>
 
   return (
@@ -709,7 +713,7 @@ export function ImagePage(props: ImagePageProps): ReactNode {
               { value: 'video', label: t('tab.video'), id: 'gen-mode-video', panelId: 'videogen' },
               ...audioAvailable && openAudio !== undefined ? [{ value: 'audio', label: t('tab.audio'), id: 'gen-mode-audio', panelId: 'audiogen' }] : [],
             ]}
-            value="image" onChange={(next) => { if (next === 'video') openVideo(); else if (next === 'audio') openAudio?.() }} label={t('mode.label')}
+            value="image" onChange={switchMode} label={t('mode.label')}
           />
           {isSignedIn && balance !== null && <span className={css.balance}>{t('balance', { points: balance.toLocaleString(), yuan: (balance / creditsPerYuan).toFixed(2) })}</span>}
         </header>
@@ -918,7 +922,7 @@ export function ImagePage(props: ImagePageProps): ReactNode {
             </li>)}</ul>}
         </section>
       </div>
-      {preview !== null && <ImageLightbox src={rawUrl(preview)} alt={preview.name} labels={{ dialog: t('preview'), close: t('closePreview') }} onClose={() => { setPreview(null) }} />}
+      {preview !== null && <ImageLightbox src={rawUrl(preview)} alt={preview.name} labels={{ dialog: t('preview'), close: t('closePreview') }} onClose={closePreview} />}
     </div>
   )
 }

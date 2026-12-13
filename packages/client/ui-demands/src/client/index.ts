@@ -5,21 +5,21 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-credits/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 import { createDemandController } from './controller.ts'
 import { createCommunityController } from './community-controller.ts'
 import { createForumController } from './forum-controller.ts'
 import { createShowcaseController } from './showcase-controller.ts'
 import { DemandPage } from './DemandPage.tsx'
 import { DemandPanelIcon } from './DemandPanelIcon.tsx'
-import { en, NS, zh, type DemandLocaleKey } from './locales.ts'
+import { ja, es, fr, de, ru, pt, en, NS, zh, type DemandLocaleKey } from './locales.ts'
 import type { DemandWorkspaceFace } from './types.ts'
 import { type Config, DEMANDS_CONFIG_GLOBAL, publicDemandConfig } from '../config.ts'
 
 // Browser Loader has no Host options; defaults must be applied after its public bootstrap is merged.
 export type { Config } from '../config.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Human-engineer catalog, demand chat and delivery copy. */
     demands: DemandLocaleKey
@@ -39,17 +39,20 @@ export const inject = ['slots', 'locale', 'layout', 'creditsSession']
 export function apply(ctx: Context, config: Config = {}): void {
   const page = globalThis as Partial<Record<typeof DEMANDS_CONFIG_GLOBAL, unknown>>
   const bootstrap = publicDemandConfig(page[DEMANDS_CONFIG_GLOBAL] ?? {})
+  // With no volatile Host fields the loader supplies an empty proxy. Property reads on the
+  // proxy synthesize references, so take only actual local options before applying the defaults.
+  const local = { ...config }
   const resolved = publicDemandConfig({
-    enabled: config.enabled ?? bootstrap.enabled,
-    requestTimeoutMs: config.requestTimeoutMs ?? bootstrap.requestTimeoutMs,
-    uploadTimeoutMs: config.uploadTimeoutMs ?? bootstrap.uploadTimeoutMs,
-    foregroundPollMs: config.foregroundPollMs ?? bootstrap.foregroundPollMs,
-    backgroundPollMs: config.backgroundPollMs ?? bootstrap.backgroundPollMs,
-    listPollMs: config.listPollMs ?? bootstrap.listPollMs,
-    showcaseItems: config.showcaseItems ?? bootstrap.showcaseItems,
+    enabled: local.enabled ?? bootstrap.enabled,
+    requestTimeoutMs: local.requestTimeoutMs ?? bootstrap.requestTimeoutMs,
+    uploadTimeoutMs: local.uploadTimeoutMs ?? bootstrap.uploadTimeoutMs,
+    foregroundPollMs: local.foregroundPollMs ?? bootstrap.foregroundPollMs,
+    backgroundPollMs: local.backgroundPollMs ?? bootstrap.backgroundPollMs,
+    listPollMs: local.listPollMs ?? bootstrap.listPollMs,
+    showcaseItems: local.showcaseItems ?? bootstrap.showcaseItems,
   })
   const t = ctx.locale.bind(NS)
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-demands: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-demands: dictionaries')
   const { start, dispose, setVisible, ...face } = createDemandController(ctx.creditsSession, resolved, {
     translate: t,
     openLogin: () => { ctx.layout.selectPanel('credits' as MainPanelId) },

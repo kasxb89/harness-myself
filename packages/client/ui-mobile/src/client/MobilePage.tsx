@@ -9,7 +9,7 @@
  * inject face and the page re-reads it when the service appears.
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import css from './MobilePage.module.css'
 
 /** What the plugin injects into the page. */

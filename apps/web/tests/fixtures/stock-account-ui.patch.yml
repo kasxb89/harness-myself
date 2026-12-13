@@ -1,3 +1,5 @@
 # The scenario owns the optional upstream account UI; the product uses Credits.
 - id: ui-settings-account
   disabled: false
+- id: ui-account-notifications
+  disabled: false

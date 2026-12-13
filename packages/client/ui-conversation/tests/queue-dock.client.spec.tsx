@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
+import { contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 /**
  * QueueDock rendering and operations: authoritative rows, inline editing,
  * collapse state, removal, QueueDock Steer, failure notices, and live retirement.
  */
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
@@ -12,18 +13,20 @@ import type {
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
-  bindSnapshotSelector, conversationSnapshot, makeTranslate,
+  allowAllAccess, bindSnapshotSelector, conversationSnapshot, makeTranslate,
 } from '@deepseek-ai/dsh-client-test-runtime'
-import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type { InputState } from '../src/client/contract/input.ts'
 import { zh } from '../src/client/locales.ts'
 import { QueueDock, queueDockEntry, type QueueDockInjected, type QueueDockProps } from '../src/client/queue/QueueDock.tsx'
+import type { UserTextInput } from '../src/client/index.ts'
+import { createUserTextFixture } from './user-text-component-fixture.client.tsx'
 
 // Every session-scope fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
 const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined })) as GlobalStandardProps['useResource']
@@ -53,7 +56,7 @@ interface TestSnapshot extends SessionSnapshot {
 function snapshotWith(queue: UserMessage[], nextStep: UserMessage[] = []): TestSnapshot {
   return {
     sessionId: SID, running: true, removed: false, openState: 'open', openError: null,
-    hasMore: false, loadingOlder: false, promptError: null, blank: false, subagent: null,
+    hasMore: false, loadingOlder: false, historyLoadStatus: 'idle', historyWasPartial: false, promptError: null, blank: false, subagent: null,
     pendingSubmissions: [],
     lastAgentError: null, promptAttempted: true, awaitingFirstTurn: false,
     testInbox: { 'next-turn': queue, 'next-step': nextStep },
@@ -98,8 +101,14 @@ const t: QueueDockProps['t'] = makeTranslate(zh, commonZh)
 const usePanelInfo: GlobalStandardProps['usePanelInfo'] = selector => selector({ activePanelId: null })
 
 function kitFor(snapshot: SessionSnapshot, injected: Partial<QueueDockInjected> = {}) {
+  const renderText = createUserTextFixture()
+  const renderFactorySlot: QueueDockProps['renderFactorySlot'] = (name, owner) => {
+    if (name !== 'conversation.user.text') throw new Error(`Unexpected queue Factory: ${name}`)
+    return renderText(owner as UserTextInput)
+  }
   return {
     sessionId: SID,
+    renderFactorySlot,
     t,
     usePanelInfo,
     useSessions: (() => { throw new Error('unused') }) as SnapshotSelectorHook<SessionListState>,
@@ -109,6 +118,9 @@ function kitFor(snapshot: SessionSnapshot, injected: Partial<QueueDockInjected> 
       createSnapshotStore<SessionStatusSnapshot>(new Map()),
     ),
     useWorkspaces: (() => { throw new Error('unused') }) as never,
+    ...allowAllAccess,
+    useContextMenu: contextMenuHook(),
+    ...responsiveHooks(), ...themeHooks(),
     useProjection: (() => undefined) as never,
     useConversation: bindSnapshotSelector(createSnapshotStore(conversationSnapshot())),
     useChat: (() => { throw new Error('unused') }) as QueueDockProps['useChat'],
@@ -120,6 +132,7 @@ function kitFor(snapshot: SessionSnapshot, injected: Partial<QueueDockInjected> 
     updateQueue: vi.fn(() => Promise.resolve()),
     notify: vi.fn(),
     loadImage: vi.fn(() => Promise.resolve('blob:unused')),
+    appendToDraft: vi.fn(() => true),
     ...injected,
   }
 }
@@ -139,6 +152,21 @@ function imageRow(id: string, refId: string, text = ''): UserMessage {
 }
 
 describe('QueueDock', () => {
+  it('keeps the same quote preview when a queued echo hands off to Host content', () => {
+    const requestId = 'quote-handoff' as SessionSnapshot['pendingSubmissions'][number]['requestId']
+    const content = [{ type: 'text' as const, text: '> @literal /review' }]
+    const initial = { ...snapshotWith([]), pendingSubmissions: [{ requestId, placement: 'queued' as const,
+      time: 1000, text: content[0]!.text, attachments: [] }] }
+    const source = liveSession(initial)
+    const view = render(<QueueDock {...kitFor(initial)} useSession={source.useSession} useProjection={source.useProjection} />)
+    expect(view.container.querySelector('[data-quote-preview-text]')?.textContent).toBe('@literal /review')
+    const queued: UserMessage = { ...row('accepted-quote', ''), content, source: { kind: 'user', rpcId: requestId } }
+    act(() => { source.push(snapshotWith([queued])) })
+    expect(view.container.querySelectorAll('[data-quote-preview]')).toHaveLength(1)
+    expect(view.container.querySelector('[data-quote-preview-text]')?.textContent).toBe('@literal /review')
+    expect(view.container.querySelector('[data-ref-chip]')).toBeNull()
+  })
+
   it.each(['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA'])(
     'keeps repeated queued submissions in Dock through acceptance and FIFO claims (%s)', (hostOrder) => {
       const pending: SessionSnapshot['pendingSubmissions'] = ['A', 'B', 'C'].map(id => ({
@@ -375,7 +403,7 @@ describe('QueueDock', () => {
       const single = snapshotWith([row('i-tip', 'queued draft')])
       const source = liveSession(single)
       const view = render(<QueueDock {...kitFor(single)} useSession={source.useSession} useProjection={source.useProjection} />)
-      fireEvent.mouseEnter(view.getByLabelText('删除排队消息'))
+      fireEvent.pointerEnter(view.getByLabelText('删除排队消息'))
       act(() => { vi.advanceTimersByTime(500) })
       const tooltip = view.getByRole('tooltip')
       expect(tooltip.textContent).toBe('删除排队消息')
@@ -434,12 +462,17 @@ describe('QueueDock', () => {
     expect(view.queryByText('three')).toBeNull()
   })
 
-  it('flattens and caps previews at 200 code points while preserving complete editable text', () => {
-    const text = `  before   ${'🙂'.repeat(201)}  after`
+  it('displays complete previews with compressed whitespace and CSS ellipsis while preserving editable text', () => {
+    const text = `  before \n  ${'🙂'.repeat(201)}  after`
     const snap = snapshotWith([row('long-preview', text)])
     const source = liveSession(snap)
-    const view = render(<QueueDock {...kitFor(snap)} useSession={source.useSession} useProjection={source.useProjection} />)
-    expect(view.getByText(`before ${'🙂'.repeat(193)}…`)).toBeTruthy()
+    const props = kitFor(snap)
+    const renderFactory = vi.spyOn(props, 'renderFactorySlot')
+    const view = render(<QueueDock {...props} useSession={source.useSession} useProjection={source.useProjection} />)
+    expect(renderFactory).toHaveBeenCalledWith('conversation.user.text', {
+      text, facts: { collapseWhitespace: true, trimWhitespace: true }, interactive: false, ellipsis: true,
+    })
+    expect(view.getByRole('listitem').textContent).toBe(`before ${'🙂'.repeat(201)} after`)
     fireEvent.click(view.getByLabelText('编辑排队消息'))
     expect((view.getByRole('textbox') as HTMLTextAreaElement).value).toBe(text)
   })
@@ -629,6 +662,102 @@ describe('QueueDock', () => {
     expect(getByLabelText('编辑排队消息')).toBeTruthy()
   })
 
+  it('moves a changed edit into the composer when the row leaves the queue before it is saved', () => {
+    const snap = snapshotWith([row('i-edit', 'before'), row('i-next', 'next')])
+    const source = liveSession(snap)
+    const appendToDraft = vi.fn(() => true)
+    const notify = vi.fn()
+    const view = render(
+      <QueueDock {...kitFor(snap, { appendToDraft, notify })} useSession={source.useSession} useProjection={source.useProjection} />,
+    )
+
+    fireEvent.click(view.getByRole('button', { name: '2 条排队消息' }))
+    fireEvent.click(view.getAllByLabelText('编辑排队消息')[0]!)
+    fireEvent.change(view.getByRole('textbox', { name: '编辑排队消息' }), { target: { value: 'after\nsecond line' } })
+    act(() => { source.push(snapshotWith([row('i-next', 'next')])) })
+
+    expect(appendToDraft).toHaveBeenCalledExactlyOnceWith('after\nsecond line')
+    expect(notify).not.toHaveBeenCalled()
+    expect(view.queryByRole('textbox')).toBeNull()
+    expect(view.getByText('next')).toBeTruthy()
+  })
+
+  it.each([
+    ['unchanged', 'before'],
+    ['blank', '  \n '],
+  ])('drops an %s edit when its row leaves the queue', (_name, value) => {
+    const snap = snapshotWith([row('i-edit', 'before')])
+    const source = liveSession(snap)
+    const appendToDraft = vi.fn(() => true)
+    const view = render(
+      <QueueDock {...kitFor(snap, { appendToDraft })} useSession={source.useSession} useProjection={source.useProjection} />,
+    )
+
+    fireEvent.click(view.getByLabelText('编辑排队消息'))
+    fireEvent.change(view.getByRole('textbox', { name: '编辑排队消息' }), { target: { value } })
+    act(() => { source.push(snapshotWith([])) })
+
+    expect(appendToDraft).not.toHaveBeenCalled()
+    expect(view.container.innerHTML).toBe('')
+  })
+
+  it('reports an edit the composer refuses once its row leaves the queue', () => {
+    const snap = snapshotWith([row('i-edit', 'before')])
+    const source = liveSession(snap)
+    const appendToDraft = vi.fn(() => false)
+    const notify = vi.fn()
+    const view = render(
+      <QueueDock {...kitFor(snap, { appendToDraft, notify })} useSession={source.useSession} useProjection={source.useProjection} />,
+    )
+
+    fireEvent.click(view.getByLabelText('编辑排队消息'))
+    fireEvent.change(view.getByRole('textbox', { name: '编辑排队消息' }), { target: { value: 'after' } })
+    act(() => { source.push(snapshotWith([])) })
+
+    expect(appendToDraft).toHaveBeenCalledExactlyOnceWith('after')
+    expect(notify).toHaveBeenCalledExactlyOnceWith('error', '编辑失败：这条消息可能已经开始发送。')
+  })
+
+  it.each([
+    ['moves the text once a save that lost the race fails', false],
+    ['keeps nothing extra once a racing save succeeds', true],
+  ])('%s', async (_name, saved) => {
+    const snap = snapshotWith([row('i-edit', 'before')])
+    const source = liveSession(snap)
+    const save = Promise.withResolvers<undefined>()
+    const updateQueue = vi.fn(() => save.promise)
+    const appendToDraft = vi.fn(() => true)
+    const notify = vi.fn()
+    const view = render(
+      <QueueDock
+        {...kitFor(snap, { updateQueue, appendToDraft, notify })}
+        useSession={source.useSession}
+        useProjection={source.useProjection}
+      />,
+    )
+
+    fireEvent.click(view.getByLabelText('编辑排队消息'))
+    fireEvent.change(view.getByRole('textbox', { name: '编辑排队消息' }), { target: { value: 'after' } })
+    fireEvent.click(view.getByLabelText('保存排队消息'))
+    act(() => { source.push(snapshotWith([])) })
+    expect(appendToDraft).not.toHaveBeenCalled()
+
+    await act(async () => {
+      if (saved) save.resolve(undefined)
+      else save.reject(new Error('session/queue-item-not-found'))
+      await Promise.resolve()
+    })
+
+    await waitFor(() => { expect(view.container.innerHTML).toBe('') })
+    if (saved) {
+      expect(appendToDraft).not.toHaveBeenCalled()
+      expect(notify).not.toHaveBeenCalled()
+    } else {
+      expect(notify).toHaveBeenCalledExactlyOnceWith('error', '编辑失败：这条消息可能已经开始发送。')
+      expect(appendToDraft).toHaveBeenCalledExactlyOnceWith('after')
+    }
+  })
+
   it('removes the addressed row', async () => {
     const snap = snapshotWith([row('i-1', 'one'), row('i-2', 'two')])
     const source = liveSession(snap)
@@ -673,7 +802,6 @@ describe('QueueDock', () => {
           childSessionId: SID,
           mode: 'continuable' as const,
         },
-        parentAvailable: false,
       },
     }
     const source = liveSession(snap)
@@ -696,7 +824,6 @@ describe('QueueDock', () => {
           childSessionId: SID,
           mode: 'one-shot' as const,
         },
-        parentAvailable: true,
       },
     }
     const source = liveSession(snap)
@@ -765,5 +892,26 @@ describe('QueueDock', () => {
       expect.objectContaining({ name: 'conversation.input.dock', id: 'queue', order: 20 }),
       QueueDock,
     )
+  })
+
+  it('appends an unsaved edit after the draft of its own retained Session', () => {
+    const binding = { sessionId: SID }
+    const requestDraftInitialization = vi.fn((_binding: unknown, _options: unknown) => 'applied')
+    const conversation = { input: { requestDraftInitialization } }
+    const sessions = {
+      scope: vi.fn(() => ({ get: (name: string) => name === 'conversation' ? conversation : undefined })),
+      binding: vi.fn((sessionId: SessionId) => sessionId === SID ? binding : undefined),
+    }
+    const register = vi.fn((_options: { inject: (sessionId: SessionId) => QueueDockInjected }, _component: unknown) => () => undefined)
+    queueDockEntry.apply({ slots: { inject: (_name: string, callback: () => unknown) => callback(), register }, sessions } as never)
+    const { appendToDraft } = register.mock.calls[0]![0].inject(SID)
+
+    expect(appendToDraft('kept edit')).toBe(true)
+    expect(requestDraftInitialization).toHaveBeenCalledExactlyOnceWith(binding, { prompt: 'kept edit', whenDraftExists: 'append' })
+    requestDraftInitialization.mockReturnValueOnce('blocked')
+    expect(appendToDraft('kept edit')).toBe(false)
+    sessions.binding.mockReturnValueOnce(undefined)
+    expect(appendToDraft('kept edit')).toBe(false)
+    expect(requestDraftInitialization).toHaveBeenCalledTimes(2)
   })
 })

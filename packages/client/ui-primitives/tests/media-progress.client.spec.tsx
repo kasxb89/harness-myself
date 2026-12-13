@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MediaProgress } from '../src/MediaProgress.tsx'
-import { VideoPlayer } from '../src/VideoPlayer.tsx'
+import { MediaProgress } from '../src/client/MediaProgress.tsx'
+import { VideoPlayer } from '../src/client/VideoPlayer.tsx'
 
 const labels = { seek: '播放进度', unavailable: '读取时长后可拖动', failed: '跳转未完成，请重试' }
 afterEach(() => { cleanup(); vi.restoreAllMocks() })

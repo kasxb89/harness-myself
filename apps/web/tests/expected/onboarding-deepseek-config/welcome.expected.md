@@ -1,0 +1,5 @@
+- dialog "欢迎使用云枢":
+  - heading "欢迎使用云枢" [level=2]
+  - paragraph: 从侧栏开始对话或打开工作区。
+  - paragraph: AI 可能出错，使用生成内容前请核对重要信息。
+  - button "继续"

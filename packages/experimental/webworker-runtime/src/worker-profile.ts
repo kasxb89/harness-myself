@@ -1,7 +1,5 @@
 /** Worker-only deployment overlays leave the packed Node/Web/Desktop composition intact. */
-import type { ProfileContext } from '@deepseek-ai/dsh-app-boot'
-
-type Overlay = ProfileContext['overlays'][number]
+type Overlay = { id: string; config?: Record<string, unknown>; disabled?: boolean }
 
 /**
  * Derive Worker deployment settings from the original composed rows.
@@ -13,7 +11,7 @@ export function workerProfileOverlays(rows: unknown): Overlay[] {
     if (!Array.isArray(entries)) return undefined
     for (const entry of entries as Array<Record<string, unknown>>) {
       if (entry.id === id) return entry
-      const nested = find(entry.config, id)
+      const nested = find(entry.config, id) ?? find(entry.insert, id)
       if (nested !== undefined) return nested
     }
     return undefined

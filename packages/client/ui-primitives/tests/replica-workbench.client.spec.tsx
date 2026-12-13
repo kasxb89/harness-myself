@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ReplicaWorkbench } from '../src/ReplicaWorkbench.tsx'
-import { replicaEn, replicaZh } from '../src/replica-locales.ts'
-import type { ReplicaDraftRequest, ReplicaDraftOutcome } from '../src/replica-prompt.ts'
-import { prepareReplicaDraft } from '../src/replica-handoff.ts'
+import { ReplicaWorkbench } from '../src/client/ReplicaWorkbench.tsx'
+import { replicaEn, replicaZh } from '../src/client/replica-locales.ts'
+import type { ReplicaDraftRequest, ReplicaDraftOutcome } from '../src/client/replica-prompt.ts'
+import { prepareReplicaDraft } from '../src/client/replica-handoff.ts'
 
 const image = (name = 'same.png') => new File(['image'], name, { type: 'image/png' })
 const source = () => screen.getByLabelText(replicaZh.addSource)

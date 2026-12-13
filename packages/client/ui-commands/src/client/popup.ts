@@ -13,7 +13,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { TokenSpan } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { PopupSearchLabels, PopupSearchMode, PopupSelectSpec, SelectOption } from './contract.ts'
-import { rankByName } from '@deepseek-ai/dsh-client-ui-primitives'
+import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import { groupOptions } from './option-groups.ts'
 
 /**
@@ -87,7 +87,7 @@ export interface PopupState {
 }
 
 const CLOSED: PopupState = {
-  open: false, command: null, status: 'pending', options: [], search: '', searchLabels: null, searchMode: 'substring', active: 0,
+  open: false, command: null, status: 'pending', options: [], search: '', searchLabels: null, searchMode: 'fuzzy', active: 0,
   submitting: false, confirming: null, acknowledged: false, error: null,
 }
 
@@ -96,20 +96,21 @@ const CLOSED: PopupState = {
  * Blank search keeps every row; fuzzy matching preserves group order.
  * @param options - the loaded rows.
  * @param search - the shell's search text.
- * @param mode - the command's policy; defaults to substring over label and detail.
+ * @param mode - the command's policy; defaults to fuzzy labels and substring detail.
  * @returns the original option objects in the order shown and used for selection.
  */
 export function filterOptions(
-  options: readonly SelectOption[], search: string, mode: PopupSearchMode = 'substring',
+  options: readonly SelectOption[], search: string, mode: PopupSearchMode = 'fuzzy',
 ): readonly SelectOption[] {
   const query = search.trim().toLowerCase()
   const groups = groupOptions(options)
   const ordered = groups.some(group => group.group !== undefined) ? groups.flatMap(group => group.rows) : options
   if (query === '') return ordered
-  if (mode === 'fuzzy-label') {
-    return groups.flatMap(group => rankByName(
-      group.rows.map(option => ({ name: option.label, option })), query,
-    ).map(row => row.option))
+  if (mode !== 'substring') {
+    return groups.flatMap(group =>
+      new TextSearchIndex(group.rows, option => ({
+        fuzzy: [option.label], substring: mode === 'fuzzy' ? [option.detail] : [],
+      })).search(search))
   }
   return ordered.filter(o => o.label.toLowerCase().includes(query) || (o.detail?.toLowerCase().includes(query) ?? false))
 }
@@ -173,7 +174,7 @@ export class PopupSelectController<TCtx = unknown> {
     this.binding?.abort.abort()
     const binding: OpenBinding<TCtx> = { command, spec, context, segment, abort: new AbortController() }
     this.binding = binding
-    this.state.set({ ...CLOSED, open: true, command, searchLabels, searchMode: spec.searchMode ?? 'substring' })
+    this.state.set({ ...CLOSED, open: true, command, searchLabels, searchMode: spec.searchMode ?? 'fuzzy' })
     this.load(binding)
   }
 

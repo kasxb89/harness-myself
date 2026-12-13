@@ -26,7 +26,7 @@ function fixture(
   return {
     root,
     options: {
-      config: `- name: '${SUBJECT}'\n`, profile: 'source-type-check', entries: [],
+      roster: [SUBJECT], profile: 'source-type-check', entries: [],
       workspaces: new Map([[SUBJECT, root]]), resolveFrom: root,
     },
   }

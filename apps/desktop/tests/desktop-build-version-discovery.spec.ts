@@ -11,7 +11,7 @@ const { getBucket } = vi.hoisted(() => ({ getBucket: vi.fn<(
   options: { Prefix: string; Marker?: string },
   callback: (error: null, page: { Contents: { Key: string }[]; IsTruncated: 'true' | 'false'; NextMarker?: string }) => void,
 ) => void>() }))
-vi.mock('../scripts/desktop-cos.ts', () => ({ createDesktopCos: () => ({ getBucket }), DESKTOP_COS_REGION: 'ap-beijing' }))
+vi.mock('@deepseek-ai/dsh-desktop-publisher/desktop-cos.ts', () => ({ createDesktopCos: () => ({ getBucket }), DESKTOP_COS_REGION: 'ap-beijing' }))
 
 const PRERELEASE = '0.1.6-alpha.2'
 const STABLE = '0.1.6'
@@ -85,6 +85,16 @@ describe('desktop build version discovery', () => {
     ])
     await expect(suggestDesktopBuildVersion({ productVersion: PRERELEASE, target: 'mac-arm64', environment: {}, date: DATE, artifactsRoot }))
       .resolves.toBe(`${PRERELEASE}.${DATE}.4`)
+  })
+
+  it('numbers after existing unnotarized DMG and ZIP artifacts', async () => {
+    const artifactsRoot = await artifactsWith([
+      `deepseek-harness-${PRERELEASE}.${DATE}.2-mac-arm64-unnotarized.dmg`,
+      `deepseek-harness-${PRERELEASE}.${DATE}.4-mac-arm64-unnotarized.zip`,
+      `deepseek-harness-${PRERELEASE}.${DATE}.9-mac-arm64-unnotarized.zip.blockmap`,
+    ])
+    await expect(suggestDesktopBuildVersion({ productVersion: PRERELEASE, target: 'mac-arm64', environment: {}, date: DATE, artifactsRoot }))
+      .resolves.toBe(`${PRERELEASE}.${DATE}.5`)
   })
 
   it('counts unsigned Windows artifacts written under their own suffix', async () => {

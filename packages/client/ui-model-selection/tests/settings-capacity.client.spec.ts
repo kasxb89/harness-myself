@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { ConfigForm, ConfigForms } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { ModelCatalogDirectory } from '../src/client/catalog.ts'
 import { capacityWriter } from '../src/client/settings-capacity.ts'
@@ -15,7 +15,7 @@ const value: ModelCatalog = {
 
 async function bench() {
   const read = vi.fn().mockResolvedValue({ ok: true, value })
-  const catalog = new ModelCatalogDirectory({ remote: { session: { modelCatalog: read } } } as never)
+  const catalog = new ModelCatalogDirectory({ remote: { models: { catalog: read } } } as never)
   await catalog.load()
   let revision = 3
   let writable = true

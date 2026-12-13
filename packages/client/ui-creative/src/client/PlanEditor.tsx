@@ -1,8 +1,8 @@
 /** Free structured plan editing; saving never submits a media generation. */
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { appPath, Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { appPath, Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   CreativeAsset, CreativeCharacter, CreativePlanChange, CreativeProjectView, CreativeShotPlan,
 } from '@deepseek-ai/dsh-credits-index/src/creative-types.ts'
@@ -161,7 +161,20 @@ export function PlanEditor({ project, edit, upload, saving, failure, save, close
       }
     }
   }
-  return <Modal open headless title={t(draft.adding ? `plan.add.${draft.kind}` : 'plan.edit')} onClose={() => { if (!saving) close() }}>
+  const closeEditor = useCallback(() => { if (!saving) close() }, [saving, close])
+  const changeCharacters = useCallback((ids: readonly string[]) => {
+    if (draft.kind !== 'shot') return
+    setDraft({ ...draft, value: { ...draft.value, characterIds: ids } })
+  }, [draft])
+  const changeAssets = useCallback((ids: readonly string[]) => {
+    if (draft.kind !== 'shot') return
+    setDraft({ ...draft, value: { ...draft.value, assetIds: ids } })
+  }, [draft])
+  const changeReferences = useCallback((ids: readonly string[]) => {
+    if (draft.kind !== 'character') return
+    setDraft({ ...draft, value: { ...draft.value, referenceAssetIds: ids } })
+  }, [draft])
+  return <Modal open headless title={t(draft.adding ? `plan.add.${draft.kind}` : 'plan.edit')} onClose={closeEditor}>
     <form className={css.planDialog} onSubmit={(event) => { event.preventDefault(); submit() }}>
       <h2>{t(draft.adding ? `plan.add.${draft.kind}` : 'plan.edit')}</h2>
       <p className={css.hint}>{t('plan.free')}</p>
@@ -182,9 +195,9 @@ export function PlanEditor({ project, edit, upload, saving, failure, save, close
         {field('prompt', t('plan.requiredPrompt'), draft.value.prompt,
           (value) => { setDraft({ ...draft, value: { ...draft.value, prompt: value } }) }, true)}
         <References label={t('characters')} items={project.characters} selected={draft.value.characterIds} disabled={busy}
-          change={(ids) => { setDraft({ ...draft, value: { ...draft.value, characterIds: ids } }) }} />
+          change={changeCharacters} />
         <References label={t('materials')} items={assets} selected={draft.value.assetIds} disabled={busy}
-          change={(ids) => { setDraft({ ...draft, value: { ...draft.value, assetIds: ids } }) }} />
+          change={changeAssets} />
       </> : draft.kind === 'character' ? <>
         <label className={css.field}><span>{t(uploading ? 'plan.uploading' : 'plan.uploadCharacter')}</span>
           <input type="file" multiple accept=".png,.jpg,.jpeg,.jfif,.webp,.avif,.gif,.bmp,.tif,.tiff,.heic,.heif,image/*"
@@ -200,7 +213,7 @@ export function PlanEditor({ project, edit, upload, saving, failure, save, close
           }, key !== 'name')}</div>)}
         <References label={t('references')} items={assets.filter(asset => references.some(item => item.asset.id === asset.id)
           || project.assets.some(value => value.id === asset.id && value.kind === 'image'))} selected={draft.value.referenceAssetIds} disabled={busy}
-        change={(ids) => { setDraft({ ...draft, value: { ...draft.value, referenceAssetIds: ids } }) }} />
+        change={changeReferences} />
         {references.some(item => item.result.converted === true) && <p className={css.hint}>{t('plan.uploadConverted')}</p>}
         {references.some(item => item.result.firstFrameOnly === true) && <p className={css.hint}>{t('plan.uploadFirstFrame')}</p>}
       </> : <>

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { mediaV2FormIssues } from '../src/media-v2-form.ts'
-import { mediaV2Object, parseMediaV2Catalog, parseMediaV2Record, readMediaV2Batch, readMediaV2Quantity, mediaV2TaskComplete, mediaV2QuoteBatchValid } from '../src/media-v2-types.ts'
-import type { MediaV2Model } from '../src/media-v2-types.ts'
+import { mediaV2FormIssues } from '../src/client/media-v2-form.ts'
+import { mediaV2Object, parseMediaV2Catalog, parseMediaV2Record, readMediaV2Batch, readMediaV2Quantity, mediaV2TaskComplete, mediaV2QuoteBatchValid } from '../src/client/media-v2-types.ts'
+import type { MediaV2Model } from '../src/client/media-v2-types.ts'
 
 const model: MediaV2Model = { id: 'synthetic-native-batch', kind: 'video', display_name: 'Synthetic native batch', model_version: 'v1', enabled: true,
   parameters_schema: { properties: { count: { type: 'integer', minimum: 1, maximum: 4, default: 1 },

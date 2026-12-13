@@ -14,10 +14,10 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 import { PlazaPage, type MarketControl, type PlazaInjected } from './PlazaPage.tsx'
 import { PlazaPanelIcon } from './PlazaPanelIcon.tsx'
-import { en, NS, zh, type PlazaKey } from './locales.ts'
+import { ja, es, fr, de, ru, pt, en, NS, zh, type PlazaKey } from './locales.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -29,7 +29,7 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Plaza panel copy. */
     'plaza': PlazaKey
@@ -49,7 +49,7 @@ export const inject = ['slots', 'locale']
  */
 export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-plaza: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-plaza: dictionaries')
   const marketControl = createSnapshotStore<MarketControl | null>(null)
   const face: PlazaInjected = { hooks: { marketControl } }
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS, inject: (): PlazaInjected => face }, PlazaPage))

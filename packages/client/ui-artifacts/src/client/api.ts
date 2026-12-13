@@ -1,5 +1,5 @@
 /** Cancellable artifact reads and explicit, non-retrying file mutations. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ArtifactEntry } from './ArtifactsPage.tsx'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/brand'

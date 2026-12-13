@@ -1,6 +1,6 @@
 /** Local asynchronous poster state and visibility-owned row leases. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives'
+import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ArtifactEntry } from './ArtifactsPage.tsx'
 import { videoPosterKey, type ReadVideoPoster } from './video-poster.ts'
 import css from './ArtifactsPage.module.css'

@@ -1,4 +1,6 @@
 /** Partial H3 delivery through the production credits Loader, relay, worker and local editor. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -20,7 +22,8 @@ import LlmRuntime, { createUserMessage, type StreamChunk } from '@deepseek-ai/ds
 import { deriveReplayScript, parseSessionLog } from '@deepseek-ai/dsh-llm-replay'
 import LocalSandbox from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { eventLines, toHeaderLine } from '@deepseek-ai/dsh-session-persistence-jsonl/src/format.ts'
 import { normalizeSessionSnapshot, redactSessionSnapshotIds } from '@deepseek-ai/dsh-session-snapshot'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
@@ -149,7 +152,7 @@ it.skipIf(!available)('preserves the original successful H3 clip when a peer tas
       `    stateDir: '${stateDir}'`, `    newApiBaseUrl: '${origin}'`, `    videoRuntimeRoot: '${runtimeRoot}'`,
       '    timeoutMs: 5000', '    videoProjectConcurrency: 2', '    videoProjectPollIntervalMs: 10',
       '    videoProjectTaskTimeoutMs: 30000', '    videoEditTimeoutMs: 30000', '    videoEditFps: 10',
-      '- name: agent-loop', '  config:', '    agents: []', '- name: model-fixture', '',
+      '- name: agent-loop', '- name: model-fixture', '',
     ].join('\n'))
     const modules = new Map<string, unknown>([
       ['llm', LlmRuntime], ['sessions', SessionStore], ['session-projections', SessionProjections], ['system-prompt', SystemPrompt],
@@ -158,6 +161,8 @@ it.skipIf(!available)('preserves the original successful H3 clip when a peer tas
       ['working-directory', WorkingDirectory], ['webserver', WebServer], ['credits', Credits], ['agent-loop', AgentLoop], ['model-fixture', ModelFixture],
     ])
     ctx.baseUrl = pathToFileURL(directory).href + '/'
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(Loader); ctx.loader.builtins.include = Include
     ctx.loader.internal = { version: 'v2', async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {
       if (!modules.has(specifier)) throw new Error(`Unexpected fixture module: ${specifier}`)

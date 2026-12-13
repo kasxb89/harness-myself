@@ -9,35 +9,38 @@
   en: 02bd72c12ada3218
   zh: 331b3a38b3ddfc6e
 /deepseek-ai-dsh-client-ui-chat/summary:
-  en: afcdde04a9f1b0fc
-  zh: 03785686b8baa426
+  en: 93c9266089866bf0
+  zh: 5797505c2a1fab50
 /deepseek-ai-dsh-client-ui-chat/table-of-contents:
-  en: ae9c9acdadb0840a
-  zh: f3cd69aaa7f97abc
+  en: abcb4b20651358cf
+  zh: 382418d5e78fe8cb
 /deepseek-ai-dsh-client-ui-chat/reference-previews:
-  en: 20fbb32e7edeb4dc
-  zh: 2e7a386f1f39ac54
+  en: 6c54d0f2c865fda8
+  zh: adc92b8e95f32bf7
 /deepseek-ai-dsh-client-ui-chat/hidden-chat-rows:
-  en: db3eee15e1307d2e
-  zh: 0a7d5093b68b33cd
+  en: 2195fe08a8548a70
+  zh: 87dc24a62f6aa068
 /deepseek-ai-dsh-client-ui-chat/command-and-failure-rows:
-  en: e3420cabdead3d32
-  zh: 0b7f974544bdc586
+  en: d9ae4efb9b9abfcb
+  zh: 2a899afd74e9788a
+/deepseek-ai-dsh-client-ui-chat/inherited-history-divider:
+  en: c26cf0015dd2c10f
+  zh: 8a0d8662c89a3fa8
 /deepseek-ai-dsh-client-ui-chat/session-statistics:
-  en: 20397c8ccff76b49
-  zh: 6140bda845cdce4a
+  en: c2d68fa9da2bb973
+  zh: b3ce27ef1854f8cc
 /deepseek-ai-dsh-client-ui-chat/completed-turn-footer:
-  en: b4cd36e7ab91281e
-  zh: 8ccf412b9dde61d5
+  en: 382821ca3ffa60dd
+  zh: 9840ffa07c13082a
 /deepseek-ai-dsh-client-ui-chat/turn-process-folding:
-  en: 0c63ffa8f245050e
-  zh: f421d1a569b16c3d
+  en: 7cc6692b879aa500
+  zh: e924733c88b526c9
 /deepseek-ai-dsh-client-ui-chat/grouped-rendering:
-  en: 8b2586e6b9f188a7
-  zh: 6687f9e67432d04f
+  en: 69dbaf34ddfaaee7
+  zh: cfe4e13d84d71f9b
 /deepseek-ai-dsh-client-ui-chat/scroll-ownership:
-  en: 90e486f4b5656bbf
-  zh: 587a7e6e2caa0177
+  en: ed467f933e74fc63
+  zh: 694ee5832199946a
 /deepseek-ai-dsh-client-ui-chat/model-experience:
   en: c17b4dd43a61c569
   zh: f7414309810c3a08
@@ -45,8 +48,8 @@
   en: 15a7151ff9268f15
   zh: 6eae68c718be579b
 /deepseek-ai-dsh-client-ui-chat/known-limitations-and-deferred-work:
-  en: 811787a5d2feaa90
-  zh: 3f1697bbc1fc7691
+  en: b3b03e8e2fe371a1
+  zh: c5eb8b7205e0e880
 /deepseek-ai-dsh-client-ui-chat/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: e88aeb617ffb74ea

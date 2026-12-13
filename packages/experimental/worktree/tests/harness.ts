@@ -6,19 +6,21 @@ import { promisify } from 'node:util'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createDetachedSession, unsupportedModel, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import SandboxProvider from '@deepseek-ai/dsh-sandbox'
 import type { ConfinedArgv, SandboxMode, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import LocalSandbox from '@deepseek-ai/dsh-sandbox-local'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { type SessionHeader, type SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import WorkingDirectoryService from '@deepseek-ai/dsh-working-directory'
 import WorktreeService from '../src/index.ts'
 import type { Config } from '../src/index.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 const execute = promisify(execFile)
 
@@ -37,16 +39,33 @@ export class UnusedSandbox extends SandboxProvider {
   }
 }
 
-export function testAgent(ctx: Context, cwd: string, name = 'worktree-test'): Agent {
+async function stubAgent(ctx: Context, cwd: string, name: string): Promise<Agent> {
   const scope = ctx.plugin(() => {})
-  const id = SessionId(name)
-  const session = Session.create(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd })
-  const agent: Agent = {
-    id, session, options: {}, status: 'idle', ctx: scope.ctx, inbox: unsupportedInbox(),
+  const id = brandString<SessionId>(name)
+  const header: SessionHeader = { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd }
+  const session = await createDetachedSession(ctx, { id, seed: [], header })
+  return {
+    id, session, options: {}, status: 'idle', ctx: scope.ctx, model: unsupportedModel(),
+    inbox: unsupportedInbox(),
     send() {}, followup() {}, steer() {}, inject() {}, cancel() {},
     whenIdle: async () => {}, runMaintenance: task => task(new AbortController().signal),
   }
-  ctx.agents.register(agent)
+}
+
+/**
+ * An Agent around a constructed Session. Registration starts but is not awaited;
+ * use {@link announcedAgent} when creation listeners must have finished.
+ */
+export async function testAgent(ctx: Context, cwd: string, name = 'worktree-test'): Promise<Agent> {
+  const agent = await stubAgent(ctx, cwd, name)
+  void ctx.agents.register(agent)
+  return agent
+}
+
+/** An Agent whose registration and creation listeners have finished, the linked-worktree grant's first read of `cwd` among them. */
+export async function announcedAgent(ctx: Context, cwd: string, name = 'worktree-test'): Promise<Agent> {
+  const agent = await stubAgent(ctx, cwd, name)
+  await ctx.agents.register(agent)
   return agent
 }
 
@@ -68,11 +87,15 @@ export async function repository(parent = tmpdir()): Promise<string> {
   }
 }
 
-export async function harness(root: string, config: Config = {}, mode: SandboxMode = 'danger-full-access'): Promise<Context> {
+/** Plugin config as the schema accepts it: the volatile `retainOnArchive` is given as its plain value. */
+export type HarnessConfig = Omit<Config, 'retainOnArchive'> & { retainOnArchive?: boolean }
+
+export async function harness(root: string, config: HarnessConfig = {}, mode: SandboxMode = 'danger-full-access'): Promise<Context> {
   const ctx = new Context()
   try {
-    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(LocalFileSystem, { cwd: root })
     await ctx.plugin(LocalSubprocessRuntime)

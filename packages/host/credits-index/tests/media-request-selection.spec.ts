@@ -1,3 +1,7 @@
+import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -6,17 +10,18 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import Tools, { defineContentToolFixture, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { defineContentToolFixture, executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import Tools, { type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import { projectNativeMediaDirectory } from '../src/media-native-preferences.ts'
 import type { MediaV2Model } from '../src/media-v2-protocol.ts'
 import { MediaPreferencesStore, mediaPreferencesScope } from '../src/media-preferences.ts'
 import { CreativeError } from '../src/creative-store.ts'
 import { registerMediaRequestSelection, resolveMediaRequestSelection, needsMediaRequestSelectionCatalog, mediaRequestModelChoiceOf,
-  canonicalMediaModelId, canonicalMediaRequestParameters, type MediaRequestSelectionContext } from '../src/media-request-selection.ts'
+  canonicalMediaModelId, canonicalMediaRequestParameters, type MediaRequestSelectionContext, mediaSelectionState } from '../src/media-request-selection.ts'
 import { registerVideoGenerationIntent } from '../src/video-generation-intent.ts'
 import type { MediaPreferenceSelection } from '../src/media-preferences-types.ts'
 import { preferenceModels } from './media-preferences.fixture.ts'
@@ -32,17 +37,19 @@ async function fixture() {
   let owner: string | undefined = 'a'.repeat(64)
   const ctx = new Context()
   cleanup.push(() => ctx.fiber.dispose())
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
-  await ctx.plugin(SessionProjections)
-  await ctx.plugin((owner: Context) => { registerVideoGenerationIntent(owner) })
-  await ctx.plugin((feature: Context) => { registerMediaRequestSelection(feature, store, async () =>
+  await ctx.plugin(NativeToolRegistry)
+  await ctx.plugin(async (owner: Context) => { await registerVideoGenerationIntent(owner) })
+  await ctx.plugin(async (feature: Context) => { await registerMediaRequestSelection(feature, store, async () =>
     owner === undefined ? undefined : { scope, owner }) })
-  const session = Session.create(SessionId('media-chat'), [], { version: SESSION_FORMAT_VERSION, id: SessionId('media-chat'),
+  const session = mediaSession(SessionId('media-chat'), [], { version: SESSION_FORMAT_VERSION, id: SessionId('media-chat'),
     createdAt: 0, isSeeded: false, cwd: directory })
   const unsupported = (): never => { throw new Error('fixture inbox is immutable') }
   const agent: Agent = {
-    id: session.header.id, session, ctx, options: {}, status: 'running',
+    id: session.header.id, session, ctx, options: {}, model: unsupportedModel(), status: 'running',
     inbox: { nextTurn: [], nextStep: [], clear: unsupported, append: unsupported, prepend: unsupported,
       replace: unsupported, remove: unsupported, splice: unsupported },
     send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {},
@@ -92,15 +99,18 @@ async function fixture() {
     parameters: {}, async execute(_args, exec) { return inspect(exec) } }))
   ctx.tools.register(defineContentToolFixture({ name: 'ptc', description: 'Inspect nested PTC choices.', parameters: {},
     async execute(_args, exec) {
-      await ctx.tools.execute({ agent, signal: exec.signal, rootCallId: exec.rootCallId, parent: exec.token,
-        callId: ToolCallId('nested-image'), name: 'image', arguments: {} })
+      await executeToolFixture(ctx, {
+        agent, signal: exec.signal, rootCallId: exec.rootCallId,
+        parent: { token: exec.token, host: exec.host },
+        callId: ToolCallId('nested-image'), name: 'image', arguments: {},
+      })
       return []
     } }))
   let sequence = 0
   const execute = async (name: 'image' | 'video' | 'ptc') => {
     const callId = ToolCallId(`call-${String(++sequence)}`)
     session.append('tool/call', { turn: 1, step: sequence, callId, name, arguments: '{}' })
-    return ctx.tools.execute({ agent, signal: new AbortController().signal, callId, name, arguments: {} })
+    return executeToolFixture(ctx, { agent, signal: new AbortController().signal, callId, name, arguments: {} })
   }
   session.append('turn/start', { turn: 1 })
   return { ctx, directory, store, scope, session, agent, selections, choices, failures, save, admit, execute,
@@ -149,7 +159,7 @@ describe('per-RPC personal media snapshots through native and nested execution',
     f.session.append('user/message', retry, { surfaceOp: 'append' })
     await f.execute('image')
     expect(f.selections).toEqual([{ model: 'image-b' }])
-    expect(Object.keys(f.ctx.sessionProjections.stateOf(f.session, 'mediaRequestSelections')?.selections ?? {})).toEqual(['retry'])
+    expect(Object.keys(mediaSelectionState(f.ctx, f.session)?.selections ?? {})).toEqual(['retry'])
   })
 
   it('lets explicit real human model and specification override saved defaults', async () => {
@@ -332,7 +342,7 @@ describe('per-RPC personal media snapshots through native and nested execution',
     const saved = await f.save({ model: 'image-b', parameters: {} }, null)
     await f.admit('stale', '普通文字', { scope: f.scope, revision: 'b'.repeat(64), accountOwner: 'a'.repeat(64) })
     await f.admit('other', '普通文字', { scope: f.scope, revision: saved.revision, accountOwner: 'b'.repeat(64) })
-    const state = f.ctx.sessionProjections.stateOf(f.session, 'mediaRequestSelections')
+    const state = mediaSelectionState(f.ctx, f.session)
     expect(state?.selections.stale).toMatchObject({ state: 'unavailable', code: 'MEDIA_PREFERENCES_CONFLICT' })
     expect(state?.selections.other).toMatchObject({ state: 'unavailable', code: 'ACCOUNT_CHANGED' })
   })
@@ -592,7 +602,7 @@ describe('per-RPC personal media snapshots through native and nested execution',
     f.session.append('user/message', await f.admit('legacy'), { surfaceOp: 'append' })
     await f.execute('video')
     expect(f.selections).toEqual([{ model: 'MiniMax-H3' }])
-    expect(f.ctx.sessionProjections.stateOf(f.session, 'mediaRequestSelections')?.selections).toEqual({})
+    expect(mediaSelectionState(f.ctx, f.session)?.selections).toEqual({})
     expect(f.catalogReads()).toBe(0)
   })
 
@@ -651,7 +661,7 @@ it('freezes complete native parameters for the original human request and refuse
   await f.store.save(f.scope, 'a'.repeat(64), { schema_version: 2, expected_account_owner: 'a'.repeat(64),
     expected_revision: before.revision, image: selection, video: null }, [capability], async () => {})
   const human = await f.admit('native-original')
-  const state = f.ctx.sessionProjections.stateOf(f.session, 'mediaRequestSelections')
+  const state = mediaSelectionState(f.ctx, f.session)
   expect(state?.selections['native-original']).toMatchObject({ schema_version: 2, state: 'selected', image: selection })
   f.session.append('user/message', human, { surfaceOp: 'append' })
   const result = await f.execute('image')
@@ -662,6 +672,6 @@ it('freezes complete native parameters for the original human request and refuse
   const stored = await f.store.read(f.scope)
   await f.store.save(f.scope, 'a'.repeat(64), { schema_version: 2, expected_account_owner: 'a'.repeat(64),
     expected_revision: stored.revision, image: null, video: null }, [capability], async () => {})
-  expect(f.ctx.sessionProjections.stateOf(f.session, 'mediaRequestSelections')?.selections['native-original'])
+  expect(mediaSelectionState(f.ctx, f.session)?.selections['native-original'])
     .toMatchObject({ schema_version: 2, image: selection })
 })

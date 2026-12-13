@@ -1,7 +1,7 @@
 /** Generic wire regressions; actual Go configuration fixtures are consumed separately when handed back. */
 import { expect, it } from 'vitest'
-import { mediaV2FormIssues } from '../src/media-v2-form.ts'
-import { parseMediaV2Catalog } from '../src/media-v2-types.ts'
+import { mediaV2FormIssues } from '../src/client/media-v2-form.ts'
+import { parseMediaV2Catalog } from '../src/client/media-v2-types.ts'
 
 const revision = 'b'.repeat(64)
 const row = { id: 'c'.repeat(64), parameters: { mode: 'text-to-video', duration: '30', count: 1,

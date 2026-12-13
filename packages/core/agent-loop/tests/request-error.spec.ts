@@ -1,33 +1,38 @@
 import { getEventListeners } from 'node:events'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry, { installModelSelection } from '@deepseek-ai/dsh-agent'
-import type { ModelSelectionRef } from '@deepseek-ai/dsh-agent'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import LlmRuntime, { createUserMessage, LlmError  } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import type { LlmFailure, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { MockAdapter, textResponse } from './mock-adapter.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 async function harness(adapter: MockAdapter): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   ctx.llm.registerAdapter(['mock'], adapter)
   return ctx
 }
 
 function fail(message: string, code: string): () => never {
   return () => {
-    throw new LlmError(message, code)
+    throw LlmError.fromFailure({ message: message, code: code })
   }
 }
 
@@ -42,7 +47,7 @@ describe('agent/request-error', () => {
     const preparing = Promise.withResolvers<undefined>()
     const release = Promise.withResolvers<undefined>()
     try {
-      const agent = await ctx.agentLoop.create(SessionId('continuous-retry-owner-subscription'), { provider: 'mock', model: 'mock' })
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('continuous-retry-owner-subscription'), { provider: 'mock', model: 'mock' })
       let preparations = 0
       ctx.on('agent/request', async ({ signal }, next) => {
         if (++preparations === 13) {
@@ -84,7 +89,7 @@ describe('agent/request-error', () => {
     const preparing = Promise.withResolvers<undefined>()
     const release = Promise.withResolvers<undefined>()
     try {
-      const agent = await ctx.agentLoop.create(SessionId('ordinary-retry-owner-preparation'), { provider: 'mock', model: 'mock' })
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('ordinary-retry-owner-preparation'), { provider: 'mock', model: 'mock' })
       let preparations = 0
       ctx.on('agent/request', async ({ signal }, next) => {
         if (++preparations === 2) {
@@ -116,9 +121,7 @@ describe('agent/request-error', () => {
     const adapter = new MockAdapter([fail('reselect safely', 'SYNTHETIC_ZERO_SEND'), textResponse('ok')])
     const ctx = await harness(adapter)
     try {
-      const agent = await ctx.agentLoop.create(SessionId('reassemble-model'), { provider: 'mock', model: 'first' })
-      const selected: ModelSelectionRef = { current: { provider: 'mock', model: 'first' }, assembled: undefined }
-      installModelSelection(agent.ctx, selected)
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('reassemble-model'), { provider: 'mock', model: 'first' })
       let assemblies = 0
       let preSteps = 0
       ctx.on('system-prompt/assemble', async (_assembly, _context, next) => { assemblies++; return await next() })
@@ -126,7 +129,7 @@ describe('agent/request-error', () => {
       ctx.on('agent/request-error', async ({ model, hasOutput }) => {
         expect(model).toBe('first')
         expect(hasOutput).toBe(false)
-        selected.current = { provider: 'mock', model: 'second' }
+        agent.model.select({ provider: 'mock', model: 'second' })
         return { kind: 'retry', reassemble: true }
       })
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'one human request' }], source: { kind: 'user' } }))
@@ -148,7 +151,7 @@ describe('agent/request-error', () => {
     ], textResponse('unused')])
     const ctx = await harness(adapter)
     try {
-      const agent = await ctx.agentLoop.create(SessionId('no-reassemble-after-output'), { provider: 'mock', model: 'first' })
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('no-reassemble-after-output'), { provider: 'mock', model: 'first' })
       ctx.on('agent/request-error', async ({ hasOutput }) => {
         expect(hasOutput).toBe(true)
         return { kind: 'retry', reassemble: true }
@@ -164,7 +167,7 @@ describe('agent/request-error', () => {
     const adapter = new MockAdapter([fail('reselect safely', 'SYNTHETIC_ZERO_SEND'), textResponse('first'), textResponse('second')])
     const ctx = await harness(adapter)
     try {
-      const agent = await ctx.agentLoop.create(SessionId('recovery-owner-next-turn'), { provider: 'mock', model: 'first' })
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('recovery-owner-next-turn'), { provider: 'mock', model: 'first' })
       const owner = new AbortController()
       ctx.on('agent/request-error', async () => ({ kind: 'retry', ...reassemble ? { reassemble: true } : {}, signal: owner.signal }))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'first request' }], source: { kind: 'user' } }))
@@ -181,10 +184,10 @@ describe('agent/request-error', () => {
   it('does not offer middleware failures to request recovery', async () => {
     const adapter = new MockAdapter([textResponse('unused')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(SessionId('request-error-narrow'), { provider: 'mock', model: 'mock' })
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('request-error-narrow'), { provider: 'mock', model: 'mock' })
     let recoveries = 0
     ctx.on('agent/request', () => {
-      throw new LlmError('middleware failed', 'MIDDLEWARE')
+      throw LlmError.fromFailure({ message: 'middleware failed', code: 'MIDDLEWARE' })
     })
     ctx.on('agent/request-error', async () => {
       recoveries += 1
@@ -204,7 +207,7 @@ describe('agent/request-error', () => {
       textResponse('ok'),
     ])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(SessionId('request-error-retry'), { provider: 'mock', model: 'mock' })
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('request-error-retry'), { provider: 'mock', model: 'mock' })
     const seen: {
       turn: number
       step: number
@@ -253,7 +256,7 @@ describe('agent/request-error', () => {
   it('lets cancellation win over a retry action', async () => {
     const adapter = new MockAdapter([fail('busy', 'RATE_LIMIT'), textResponse('unused')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(SessionId('request-error-cancel'), { provider: 'mock', model: 'mock' })
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('request-error-cancel'), { provider: 'mock', model: 'mock' })
     ctx.on('agent/request-error', async ({ agent: subject }) => {
       subject.cancel({ kind: 'user' })
       return { kind: 'retry' }
@@ -273,7 +276,7 @@ describe('agent/request-error', () => {
   it('does not retry when the recovery listener fails before returning its action', async () => {
     const adapter = new MockAdapter([fail('busy', 'RATE_LIMIT'), textResponse('unused')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(SessionId('request-error-recovery-failed'), {
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('request-error-recovery-failed'), {
       provider: 'mock',
       model: 'mock',
     })

@@ -3,7 +3,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { PromptAssist } from './PromptAssist.tsx'
-import { en, NS, zh, type PromptAssistKey } from './locales.ts'
+import { ja, es, fr, de, ru, pt, en, NS, zh, type PromptAssistKey } from './locales.ts'
 
 /** Creation context, guarded prompt replacement and operation state owned by each workspace. */
 export interface PromptAssistOwner {
@@ -18,7 +18,7 @@ export interface PromptAssistOwner {
   readonly onBusyChange: (busy: boolean) => void
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'prompt-assist': PromptAssistKey
   }
@@ -41,6 +41,6 @@ export const inject = ['slots', 'locale']
  * @param ctx - Client context supplying the dictionary and factory registries.
  */
 export function apply(ctx: Context): void {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-prompt-assist: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-prompt-assist: dictionaries')
   ctx.slots.registerFactory({ name: 'creation.prompt.assist', scope: 'session-maybe', locale: NS }, PromptAssist)
 }

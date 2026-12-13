@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { chromium, type Browser, type Page } from 'playwright'
 import { expect, it, onTestFinished } from 'vitest'
-import { parseMediaV2Record, type MediaV2Record, type MediaV2Request } from '../../../packages/client/ui-primitives/src/media-v2-types.ts'
+import { parseMediaV2Record, type MediaV2Record, type MediaV2Request } from '../../../packages/client/ui-primitives/src/client/media-v2-types.ts'
 import { launchWebScaffold, watchConsole, type WebScaffold } from './scaffold.ts'
 import { connectFreshWorkspace, newEnglishPage } from './support.ts'
 
@@ -194,7 +194,7 @@ it('keeps engine rules, aggregate batch pricing and original partial-to-complete
     }
     if (url.pathname === `${prefix}/save` && method === 'POST') {
       const id = object(incoming.postDataJSON()).client_operation_id
-      if (!complete || record === undefined || id !== record.request.client_operation_id || saves.length !== 0) throw new Error('Unexpected save of incomplete or different operation')
+      if (!complete || record === undefined || typeof id !== 'string' || id !== record.request.client_operation_id || saves.length !== 0) throw new Error('Unexpected save of incomplete or different operation')
       saves.push(id); await mkdir(join(root, 'simulated-host-saves'), { recursive: true })
       for (const artifact of outputs) {
         const path = join(root, 'simulated-host-saves', artifact.filename), bytes = bytesFor(artifact.key)

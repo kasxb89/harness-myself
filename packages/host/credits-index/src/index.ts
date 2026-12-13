@@ -23,6 +23,9 @@ import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
+import type {} from '@deepseek-ai/dsh-api-settings-controller'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import type { ChatReceiptState } from './chat-usage-projection.ts'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-app-boot'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -904,7 +907,7 @@ async function downloadToFile(
   }
 }
 
-export function apply(ctx: Context, config: Config): void {
+export async function apply(ctx: Context, config: Config): Promise<void> {
   const resolved = config as ResolvedConfig
   if (resolved.refreshRetryMaxDelayMs < resolved.refreshRetryBaseDelayMs) {
     throw new Error('credits-index.refreshRetryMaxDelayMs must be at least refreshRetryBaseDelayMs')
@@ -912,7 +915,7 @@ export function apply(ctx: Context, config: Config): void {
   if (resolved.generationActivityMinReportIntervalMs > resolved.generationActivityReportIntervalMs) {
     throw new Error('credits-index.generationActivityMinReportIntervalMs must not exceed generationActivityReportIntervalMs')
   }
-  registerCreationWorkflows(ctx)
+  await registerCreationWorkflows(ctx)
   const apiBaseUrl = normalizeApiBaseUrl(resolved.newApiBaseUrl)
   const stateDir = resolved.stateDir === ''
     ? join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'plugin-data', 'credits')
@@ -942,7 +945,7 @@ export function apply(ctx: Context, config: Config): void {
     const session = store.peek()
     return session?.token === undefined ? 'signed-out' : productOwner(session)
   })
-  registerMediaRequestSelection(ctx, mediaPreferences, async () => {
+  await registerMediaRequestSelection(ctx, mediaPreferences, async () => {
     const session = await store.read()
     return session?.token === undefined ? undefined
       : { scope: mediaPreferencesScope(apiBaseUrl, session.account.id), owner: productOwner(session) }
@@ -1028,8 +1031,13 @@ export function apply(ctx: Context, config: Config): void {
     settledTtlMs: resolved.chatUsageSettledTtlMs, pendingTtlMs: resolved.chatUsagePendingTtlMs,
     failureCooldownMs: resolved.accountReadFailureCooldownMs, scheduler: accountReads })
   ctx.effect(() => () => chatUsage.dispose(), 'credits-index: current-account chat ledger')
-  ctx.inject(['sessionProjections'], (projectionContext) => {
-    projectionContext.sessionProjections.register(chatReceiptProjection)
+  let receiptProjection: ProjectionHandle<ChatReceiptState> | undefined
+  await ctx.inject(['sessionProjections'], async (projectionContext) => {
+    const handle = await projectionContext.sessionProjections.register(chatReceiptProjection)
+    projectionContext.effect(() => {
+      receiptProjection = handle
+      return () => { if (receiptProjection === handle) receiptProjection = undefined }
+    })
   })
   let sessionMutations = Promise.resolve()
   /** Serialize session and credential writes so logout cannot be overwritten by an older exchange. */
@@ -3094,8 +3102,11 @@ export function apply(ctx: Context, config: Config): void {
       let discovered = await readNewApiModels(session, signal)
       let pricingRows: readonly unknown[] = []
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (!discovered.ok) throw new LlmError(discovered.message ?? '无法读取当前账号模型列表，原消息已保留。',
-          discovered.code ?? 'MODEL_CATALOG_UNAVAILABLE', discovered.httpStatus === undefined ? undefined : { status: discovered.httpStatus })
+        if (!discovered.ok) throw LlmError.fromFailure({
+          message: discovered.message ?? '无法读取当前账号模型列表，原消息已保留。',
+          code: discovered.code ?? 'MODEL_CATALOG_UNAVAILABLE',
+          ...discovered.httpStatus === undefined ? {} : { status: discovered.httpStatus },
+        })
         const pricing = await apiFetch('/api/pricing', { headers: { accept: 'application/json', ...PRODUCT_MODEL_LIMITS_HEADERS }, signal })
           .catch((error: unknown) => { throw modelCatalogReadError(error, signal) })
         if (!pricing.ok) {
@@ -3493,7 +3504,11 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: ROUTE_PREFIX,
-    handler: async (request, response) => {
+    handler: async (request, response, peer) => {
+      if (peer?.principal.kind !== 'owner' || peer.signal.aborted) {
+        json(response, 403, { ok: false, code: 'CREDITS_HOST_AUTH_REQUIRED' })
+        return
+      }
       if (!originAllowed(request.headers.origin)) {
         json(response, 403, { ok: false, code: 'FORBIDDEN_ORIGIN' })
         return
@@ -4195,7 +4210,7 @@ export function apply(ctx: Context, config: Config): void {
           }
           if (query.accountId !== undefined && query.accountId !== live.account.id) { json(response, 200, { ok: false, code: 'ACCOUNT_CHANGED' }); return }
           const attached = ctx.get('sessions')?.get(SessionId(query.sessionId))
-          const receipts = attached === undefined ? undefined : ctx.get('sessionProjections')?.stateOf(attached, 'chatReceipts')
+          const receipts = attached === undefined ? undefined : receiptProjection?.stateOf(attached)
           const outcome = attached === undefined || receipts === undefined
             ? { ok: true as const, payload: { scope: 'chat-model' as const, status: 'unavailable' as const, settledRequests: 0, totalRequests: 0 } }
             : await chatUsage.read({ identity: accountScope(live), request: accountRequest(live), account: live.account,

@@ -1,3 +1,8 @@
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mediaSession } from './fixtures/session.ts'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -9,10 +14,10 @@ import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Skills from '@deepseek-ai/dsh-skill'
-import Tools from '@deepseek-ai/dsh-tools'
+import Tools, { projectToolSchema } from '@deepseek-ai/dsh-tools'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { JobId } from '@deepseek-ai/dsh-jobs'
@@ -116,8 +121,8 @@ async function boot(production = false, workspaceIncludesState = false, managedO
     video: (id, owner) => readVideoProject(options, id, owner.sessionId, owner.workspaceRoot, owner) })
   options.creative = creative
   options.videoWorks = new VideoWorkStore({ directory: join(directory, 'video-works'), current: async () => provider.identity })
-  const VideoFixture = { name: 'video-fixture', inject: ['tools'], apply: (ctx: Context) => {
-    registerVideoGenerationIntent(ctx)
+  const VideoFixture = { name: 'video-fixture', inject: ['tools'], apply: async (ctx: Context) => {
+    await registerVideoGenerationIntent(ctx)
     registerCreativeTools(ctx, creative, async () => provider.identity)
     registerVideoProjectTools(ctx, options)
   } }
@@ -143,7 +148,9 @@ async function boot(production = false, workspaceIncludesState = false, managedO
       `    newApiBaseUrl: '${fixtureApi?.origin ?? 'http://127.0.0.1:32127/harness'}'`, ...fixtureApi?.config ?? []] : ['- name: video-fixture'], '',
   ].join('\n'))
   context = new Context()
+  await context.plugin(PersistedSessionDataService)
   context.baseUrl = pathToFileURL(directory).href + '/'
+  await context.plugin(NativeToolRegistry)
   await context.plugin(Loader)
   context.loader.builtins.include = Include
   context.loader.internal = {
@@ -156,12 +163,12 @@ async function boot(production = false, workspaceIncludesState = false, managedO
   await context.loader.await()
   expect([...context.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
   const sessionId = SessionId('chat-video')
-  const session = Session.create(sessionId, [], {
+  const session = mediaSession(sessionId, [], {
     version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 0, isSeeded: false, cwd: workspace,
   })
   const unsupported = (): never => { throw new Error('fixture Inbox is not mutable') }
   const agent: Agent = {
-    id: sessionId, session, ctx: context, options: {}, status: 'running',
+    id: sessionId, session, ctx: context, options: {}, model: unsupportedModel(), status: 'running',
     inbox: {
       nextTurn: [], nextStep: [], clear: unsupported, append: unsupported, prepend: unsupported,
       replace: unsupported, remove: unsupported, splice: unsupported,
@@ -180,7 +187,7 @@ async function boot(production = false, workspaceIncludesState = false, managedO
     const step = ++callIndex
     const callId = ToolCallId(`video-${String(step)}`)
     const logged = callerAgent.session.append('tool/call', { turn, step, callId, name, arguments: JSON.stringify(args) ?? 'null' })
-    const result = await ctx.tools.execute({ callId, name, arguments: args, agent: callerAgent, signal })
+    const result = await executeToolFixture(ctx, { callId, name, arguments: args, agent: callerAgent, signal })
     callerAgent.session.append('tool/result', { turn, step, message: createToolResultMessage({ callId,
       content: result.content, isError: result.isError }) }, { surfaceOp: 'append', sourceEventSeqs: [logged.seq] })
     return result
@@ -765,7 +772,7 @@ describe('video tools through Loader, real tool registry and jobs runtime', () =
     const generated = json((await f.call('generate_video_project', { prompt: '茶杯' })).value)
     await vi.waitFor(() => { expect(f.requests).toEqual([10]) })
     const foreignId = scope === 'chat' ? SessionId('another-chat') : f.agent.id
-    const foreignSession = Session.create(foreignId, [], { version: SESSION_FORMAT_VERSION, id: foreignId, createdAt: 0,
+    const foreignSession = mediaSession(foreignId, [], { version: SESSION_FORMAT_VERSION, id: foreignId, createdAt: 0,
       isSeeded: false, cwd: scope === 'workspace' ? join(f.workspace, 'other') : f.workspace })
     const foreign: Agent = { ...f.agent, id: foreignId, session: foreignSession }
     if (scope === 'account') f.options.acquireProvider = async () => ({ ...f.provider, identity: { accountId: 'other', sessionFingerprint: 'other' } })
@@ -1196,13 +1203,13 @@ describe('video tools through Loader, real tool registry and jobs runtime', () =
         camera: '侧面近景', dialogue: '1–3秒 S1：“明天见。”', subtitles: '1–3秒 明天见。', character_ids: ['S1'], asset_ids: ['portrait'] }],
     } })
     expect(await fixture.creative.projects({ accountId: '7', sessionId: fixture.agent.id })).toEqual(before)
-    expect(fixture.ctx.tools.schemas().find(tool => tool.name === 'get_creation_plan')).toMatchSnapshot('read-only creation plan tool')
+    expect(fixture.ctx.tools.getAll().map(definition => projectToolSchema(definition, true)).find(tool => tool.name === 'get_creation_plan')).toMatchSnapshot('read-only creation plan tool')
     const otherId = SessionId('other-creation-chat')
-    const other: Agent = { ...fixture.agent, id: otherId, session: Session.create(otherId, [], {
+    const other: Agent = { ...fixture.agent, id: otherId, session: mediaSession(otherId, [], {
       version: SESSION_FORMAT_VERSION, id: otherId, createdAt: 0, isSeeded: false, cwd: fixture.workspace,
     }) }
     await fixture.ctx.agents.register(other)
-    const refused = await fixture.ctx.tools.execute({ name: 'get_creation_plan', callId: ToolCallId('other-plan'),
+    const refused = await executeToolFixture(fixture.ctx, { name: 'get_creation_plan', callId: ToolCallId('other-plan'),
       arguments: { plan_id: created.plan_id }, agent: other, signal: new AbortController().signal })
     expect(json(refused.value)).toMatchObject({ status: 'failed', code: 'CREATIVE_ACCESS_DENIED' })
     expect(json((await fixture.call('get_creation_plan', { plan_id: '../../escape' })).value)).toMatchObject({ status: 'failed', code: 'CREATIVE_INVALID' })
@@ -1295,7 +1302,7 @@ describe('video tools through Loader, real tool registry and jobs runtime', () =
     const result = await fixture.call('generate_video_project', { prompt: '制作一个茶杯广告', total_duration_seconds: 40 })
     expect(result.isError).toBe(false)
     const value = json(result.value)
-    expect(value).toMatchObject({ status: 'background', job_id: 'video-project-1', plan_seconds: [15, 15, 10] })
+    expect(value).toMatchObject({ status: 'background', job_id: expect.stringMatching(/^video-project-[0-9a-f]{16}$/u), plan_seconds: [15, 15, 10] })
     const jobId = JobId(String(value.job_id))
     await vi.waitFor(() =>{  expect(fixture.ctx.jobs.get(jobId, fixture.agent.id).status).toBe('completed') })
     expect(fixture.requests).toEqual([15, 15, 10])
@@ -1428,8 +1435,8 @@ describe('video tools through Loader, real tool registry and jobs runtime', () =
     expect(skill?.content).toContain('For every new chat video request, use generate_video_project by default, including a single short clip')
     for (const name of ['prepare_video_works', 'append_video_works', 'generate_video', 'generate_video_project', 'video_project_status', 'resume_video_project', 'cancel_video_project', 'edit_video']) expect(fixture.ctx.tools.get(name)).toBeDefined()
     expect(fixture.ctx.tools.get('generate_video_project')?.description).toContain('40-second')
-    expect(fixture.ctx.tools.schemas().find(schema => schema.name === 'generate_video')).toMatchSnapshot('single-clip audio and dialogue contract')
-    expect(fixture.ctx.tools.schemas().filter(schema => ['prepare_video_works', 'append_video_works', 'generate_video_project', 'video_project_status', 'resume_video_project', 'edit_video'].includes(schema.name))).toMatchSnapshot()
+    expect(fixture.ctx.tools.getAll().map(definition => projectToolSchema(definition, true)).find(schema => schema.name === 'generate_video')).toMatchSnapshot('single-clip audio and dialogue contract')
+    expect(fixture.ctx.tools.getAll().map(definition => projectToolSchema(definition, true)).filter(schema => ['prepare_video_works', 'append_video_works', 'generate_video_project', 'video_project_status', 'resume_video_project', 'edit_video'].includes(schema.name))).toMatchSnapshot()
     const denied = await fixture.call('generate_video_project', { prompt: '茶杯', total_duration_seconds: 40 })
     expect(json(denied.value)).toMatchObject({ status: 'failed' })
     expect(fixture.ctx.jobs.list(fixture.agent.id)).toEqual([])

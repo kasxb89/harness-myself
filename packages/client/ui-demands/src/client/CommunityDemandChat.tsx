@@ -1,12 +1,12 @@
 /** Authorized person-to-person chat; operation identity and media access stay with its parent. */
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Button, Tooltip, IconChevronLeftOutlineRegular, IconPaperclipOutlineRegular,
-  IconPaperPlaneOutlineRegular, observeComposition } from '@deepseek-ai/dsh-client-ui-primitives'
+  IconPaperPlaneOutlineRegular, observeComposition } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { CommunityChatAuthorKind, CommunityChatView } from './community-view.ts'
 import type { DemandAttachment, DemandUploadRules } from './types.ts'
 import type { DemandLocaleKey } from './locales.ts'
 import { DemandAttachments, DemandUploads } from './DemandAttachments.tsx'
-import { DemandSkeleton, demandBytes, demandTime, type DemandTranslate } from './DemandUI.tsx'
+import { DemandRowButton, DemandSkeleton, demandBytes, demandTime, type DemandTranslate } from './DemandUI.tsx'
 import pageCss from './DemandPage.module.css'
 import css from './CommunityDemand.module.css'
 
@@ -94,6 +94,7 @@ export function CommunityDemandChat(props: {
     ? t('uploadMediaLimits', { count: rules.maxFiles,
       imageSize: demandBytes(rules.maxImageBytes, t), videoSize: demandBytes(rules.maxVideoBytes, t) })
     : t('uploadLimits', { count: rules.maxFiles, size: demandBytes(rules.maxFileBytes, t) })
+  const chooseFiles = useCallback(() => { fileInput.current?.click() }, [])
   return <section className={pageCss.chat} aria-label={t('communityChatNamed', { title: conversation.title })}>
     <header className={pageCss.chatHeader}>
       <Button size="sm" icon={<IconChevronLeftOutlineRegular size={16} />} onClick={props.onBack}>{t('communityBackToBoard')}</Button>
@@ -141,11 +142,11 @@ export function CommunityDemandChat(props: {
               {t(message.state === 'unknown' ? 'communityMessageUnknown' : message.state === 'sending' ? 'sending'
                 : message.state === 'failed' ? 'sendFailed' : 'sent')}</span>}
             {!message.isSelf || message.state !== 'failed' || message.recovery !== 'retry' ? null
-              : <Button size="sm" disabled={editingLocked || message.recovering}
-                onClick={() => { props.onRetryMessage(message.key) }}>{t('retryMessage')}</Button>}
+              : <DemandRowButton size="sm" disabled={editingLocked || message.recovering}
+                item={message.key} onChoose={props.onRetryMessage}>{t('retryMessage')}</DemandRowButton>}
             {!message.isSelf || message.state !== 'unknown' || message.recovery !== 'check' ? null
-              : <Button size="sm" disabled={message.recovering}
-                onClick={() => { props.onCheckMessage(message.key) }}>{t('communityCheckMessage')}</Button>}
+              : <DemandRowButton size="sm" disabled={message.recovering}
+                item={message.key} onChoose={props.onCheckMessage}>{t('communityCheckMessage')}</DemandRowButton>}
           </div>
           {!message.error ? null : <p className={pageCss.messageError}>{message.error}</p>}
         </article>)}
@@ -176,7 +177,7 @@ export function CommunityDemandChat(props: {
               }} />
             <Tooltip label={t('addAttachments')} portal>
               <Button size="sm" disabled={editingLocked || rules.maxFiles < 1} aria-label={t('addAttachments')}
-                onClick={() => { fileInput.current?.click() }} icon={<IconPaperclipOutlineRegular size={18} />} />
+                onClick={chooseFiles} icon={<IconPaperclipOutlineRegular size={18} />} />
             </Tooltip>
             <Button className={pageCss.sendButton} type="submit" variant="primary" disabled={!canSend}
               icon={<IconPaperPlaneOutlineRegular size={16} />}>{t(sending ? 'sending' : 'send')}</Button>

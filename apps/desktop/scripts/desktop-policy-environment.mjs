@@ -1,5 +1,5 @@
 /** Resolve an explicitly enabled policy service from the updater publication deployment. */
-import { resolveDesktopAutoUpdateEnvironment, resolveDesktopUploadProvider } from './desktop-auto-update-environment.mjs'
+import { resolveDesktopAutoUpdateEnvironment, resolveDesktopUploadProvider } from '@deepseek-ai/dsh-desktop-publisher/desktop-auto-update-environment.mjs'
 
 function origin(value, name) {
   let url

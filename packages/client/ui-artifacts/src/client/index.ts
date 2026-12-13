@@ -14,7 +14,7 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
@@ -28,9 +28,9 @@ import { ArtifactsPanelIcon } from './ArtifactsPanelIcon.tsx'
 import { OperationToast, type ArtifactNotice, type ArtifactNoticeInjected } from './OperationToast.tsx'
 import { readArtifactOrigin, readArtifacts, readRootDirectory, readStorage, readTrash, readWorkspace, renameArtifact, restoreArtifact, saveStorage, trashArtifact, type ArtifactResult } from './api.ts'
 import { generationSequence, hasGeneratingEvent } from './source-chat.ts'
-import { en, NS, zh, type ArtifactsKey } from './locales.ts'
+import { ja, es, fr, de, ru, pt, en, NS, zh, type ArtifactsKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /** Standalone PDF presentation for an already authorized artifact URL. */
     'artifacts.preview.pdf': {
@@ -63,7 +63,7 @@ export const Config: z<Config> = z.object({
 })
 
 /** Required services: the slot registries and the dictionary registry. */
-export const inject = ['slots', 'locale', 'uiSession', 'remote', 'remote.session', 'sessions', 'uiWorkspace', 'conversationViews', 'layout']
+export const inject = ['slots', 'locale', 'uiSession', 'remote', 'remote.desktopFiles', 'sessions', 'uiWorkspace', 'conversationViews', 'layout']
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
   interface SessionReferenceSourceMap { artifactNavigation: unknown }
@@ -76,7 +76,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
  */
 export function apply(ctx: ClientContext, config: Config): void {
   const t = ctx.locale.bind(NS)
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-artifacts: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-artifacts: dictionaries')
   const lifetime = new AbortController()
   ctx.effect(() => () => { lifetime.abort() }, 'ui-artifacts: operations')
   const notice = createSnapshotStore<ArtifactNotice | null>(null)
@@ -124,7 +124,7 @@ export function apply(ctx: ClientContext, config: Config): void {
       } catch { return { ok: false as const, code: 'ARTIFACT_ORIGIN_UNAVAILABLE' as const } }
     }, 'notice.openedChat'),
     readDesktop: async () => {
-      try { const value = await ctx.remote.session.canOpenWorkspacePath(); return value.ok && value.value }
+      try { const value = await ctx.remote.desktopFiles.canOpen(); return value.ok && value.value }
       catch { return false }
     },
     saveStorage: (directory, revision) => report(() => saveStorage(directory, revision, lifetime.signal), 'notice.saved'),
@@ -135,7 +135,7 @@ export function apply(ctx: ClientContext, config: Config): void {
     restore: id => report(() => restoreArtifact(id, lifetime.signal), 'notice.restored'),
     reveal: path => report(async () => {
       try {
-        const result = await ctx.remote.session.openWorkspacePath({ path, action: 'reveal' }, lifetime.signal)
+        const result = await ctx.remote.desktopFiles.open({ path, action: 'reveal' }, lifetime.signal)
         return result.ok ? { ok: true as const, value: null } : { ok: false as const, code: 'ARTIFACT_OPEN_FAILED' as const }
       } catch { return { ok: false as const, code: 'ARTIFACT_OPEN_FAILED' as const } }
     }, 'notice.revealed'),

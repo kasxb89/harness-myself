@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDesktopOss, verifyDesktopOssPublicObject } from '../scripts/desktop-oss.ts'
 import { uploadDesktopOssRelease, uploadDesktopRelease } from '../scripts/desktop-upload-run.ts'
 import type { DesktopUploadPlan } from '../scripts/desktop-upload-plan.ts'
-import { createDesktopCos } from '../scripts/desktop-cos.ts'
+import { createDesktopCos } from '@deepseek-ai/dsh-desktop-publisher/desktop-cos.ts'
 
 const roots: string[] = []
 afterEach(async () => {

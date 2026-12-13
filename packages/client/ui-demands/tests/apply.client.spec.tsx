@@ -4,7 +4,7 @@ import { Context, type Fiber } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as clientPlugin from '../src/client/index.ts'
@@ -14,7 +14,9 @@ import { exampleCommunityConfig } from './community-model-fixtures.client.ts'
 import { forumExampleConfig } from './forum-model-fixtures.client.ts'
 import * as hostPlugin from '../src/index.ts'
 import { DEMANDS_CONFIG_GLOBAL, type Config } from '../src/config.ts'
-import type { IndexInjection } from '@deepseek-ai/dsh-host-webserver'
+import type { IndexInjection, WebServer } from '@deepseek-ai/dsh-host-webserver'
+
+const PAGE_PEER = { principal: { kind: 'owner' } } as Parameters<WebServer['renderIndex']>[1]
 
 type AccountSnapshot = ReturnType<Context['creditsSession']['getSnapshot']>
 type FixtureFace = Pick<DemandWorkspaceFace, 'hooks' | 'refresh' | 'loadMoreRequests' | 'openRequest' | 'startRequest'
@@ -93,7 +95,7 @@ async function mount(state: 'signed-out' | 'loading' | 'error' | 'disabled' = 's
     const host = ctx.plugin(hostPlugin, hostConfig)
     await host.await()
     const rows: IndexInjection[] = []
-    ctx.emit('webserver/index-inject', rows)
+    ctx.emit('webserver/index-inject', rows, PAGE_PEER)
     for (const row of rows) if (row.kind === 'global') vi.stubGlobal(row.name, row.value)
   }
   const plugin = ctx.plugin(clientPlugin, enabled === undefined ? {} : { enabled })

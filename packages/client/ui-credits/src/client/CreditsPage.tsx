@@ -6,12 +6,12 @@
  * `@deepseek-ai/dsh-credits-index`; the session and the balance come from the
  * shared store, so the two pages cannot disagree about either.
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, type ChangeEvent, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button, IconChecklistOutlineRegular, IconChevronRightOutlineRegular, IconPlusOutlineRegular,
   IconRefreshOutlineRegular, IconShieldOutlineRegular, IconUserOutlineRegular, Input,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { grouped, newPhoneKey, post } from './api.ts'
 import { phoneFailureKey } from './phone-sign-in.ts'
 import { hasLocalTrunkPrefix, phoneCallingCodes, phoneE164, phoneEntry, phoneMessageKey, validPhoneEntry,
@@ -90,11 +90,11 @@ export function CreditsPage(props: PropsRuntime<'main'> & CreditsPageInjected & 
   const validPhone = validPhoneEntry(phoneInput)
   const overseas = !phone.startsWith('+86')
   const knownTrunkZero = phoneCountries.find(country => country.callingCode === phoneInput.callingCode)?.hasLocalTrunkZero === true
-  const clearPhoneRequest = (): void => {
+  const clearPhoneRequest = useCallback((): void => {
     setChallenge(null); setCode(''); setFailure(null); setNotice(null)
     challengeKey.current = null; verifyKey.current = null; restoredVerifyKey.current = false
     setDeliveryStatus(undefined); setVerificationRequired(false); setSecurityCode(''); setSecurityUnconfirmed(false)
-  }
+  }, [])
 
   useEffect(() => {
     const tick = (): void => { setReadRetrySeconds(creditsRetrySeconds(currentReadFailure)) }
@@ -310,6 +310,28 @@ export function CreditsPage(props: PropsRuntime<'main'> & CreditsPageInjected & 
     }
   }, [signOutTimeoutMs, t])
 
+  const retryRead = useCallback(() => {
+    const needsSession = currentReadFailure?.kind === 'accountChanged' || currentReadFailure?.kind === 'sessionRefresh'
+    void (needsSession ? refreshCredits() : refreshBalance())
+  }, [currentReadFailure?.kind])
+  const requestSignOut = useCallback(() => { void signOut() }, [signOut])
+  const retryCredits = useCallback(() => { void refreshCredits() }, [])
+  const changePhone = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const next = phoneEntry(event.target.value, phoneInput.callingCode)
+    clearPhoneRequest(); setPhoneInput(next)
+    if (hasLocalTrunkPrefix(next)) setFailure(t('loginLocalPrefix'))
+  }, [clearPhoneRequest, phoneInput.callingCode, t])
+  const changeCode = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    setCode(overseas ? event.target.value : event.target.value.replace(/\D/g, '').slice(0, 6))
+    if (!restoredVerifyKey.current) verifyKey.current = null
+    if (verificationRequired) { setVerificationRequired(false); setSecurityCode(''); setSecurityUnconfirmed(false) }
+  }, [overseas, verificationRequired])
+  const requestCode = useCallback(() => { void sendCode() }, [sendCode])
+  const changeSecurityCode = useCallback((event: ChangeEvent<HTMLInputElement>) => { setSecurityCode(event.target.value) }, [])
+  const restartSecurity = useCallback(() => {
+    setVerificationRequired(false); setSecurityCode(''); setSecurityUnconfirmed(false)
+    setCode(''); setChallenge(null); verifyKey.current = null; challengeKey.current = null
+  }, [])
   return (
     <div className={cx(css.page, css.balancePage)}>
       <header className={css.header}>
@@ -319,7 +341,7 @@ export function CreditsPage(props: PropsRuntime<'main'> & CreditsPageInjected & 
             className={css.headerAction}
             size="sm"
             variant="ghost"
-            onClick={() => { void signOut() }}
+            onClick={requestSignOut}
             disabled={busy}
           >
             {t('signOut')}
@@ -334,9 +356,9 @@ export function CreditsPage(props: PropsRuntime<'main'> & CreditsPageInjected & 
         <span>{t(`read.error.${currentReadFailure.kind}`)}</span>
         {readRetrySeconds > 0 && <span> {t('read.retryAfter', { seconds: String(readRetrySeconds) })}</span>}
         {signedIn && currentReadFailure.kind === 'auth' && <Button size="sm" variant="ghost" disabled={busy}
-          onClick={() => { void signOut() }}>{t('goSignIn')}</Button>}
+          onClick={requestSignOut}>{t('goSignIn')}</Button>}
         {loaded && session === null && <Button size="sm" variant="ghost" disabled={busy || refreshing || readRetrySeconds > 0}
-          onClick={() => { void refreshCredits() }}>{t('refresh')}</Button>}
+          onClick={retryCredits}>{t('refresh')}</Button>}
       </div>}
       {signedIn && notice !== null && <p className={css.banner} data-tone="success" role="status">{notice}</p>}
       {!loaded && <p className={css.hint}>{t('loading')}</p>}
@@ -386,11 +408,7 @@ export function CreditsPage(props: PropsRuntime<'main'> & CreditsPageInjected & 
                     aria-describedby={overseas ? phoneHintId : undefined}
                     maxLength={64} disabled={busy} placeholder={t(phoneInput.callingCode === 'international'
                       ? 'loginFullPhonePlaceholder' : overseas ? 'loginOverseasPhonePlaceholder' : 'loginPhonePlaceholder')}
-                    onChange={(event) => {
-                      const next = phoneEntry(event.target.value, phoneInput.callingCode)
-                      clearPhoneRequest(); setPhoneInput(next)
-                      if (hasLocalTrunkPrefix(next)) setFailure(t('loginLocalPrefix'))
-                    }} />
+                    onChange={changePhone} />
                 </div>
                 {overseas && <p id={phoneHintId} className={css.phoneHint}>
                   {t(knownTrunkZero ? 'loginTrunkZeroPhoneHint' : 'loginInternationalPhoneHint')}</p>}
@@ -402,13 +420,9 @@ export function CreditsPage(props: PropsRuntime<'main'> & CreditsPageInjected & 
                     value={code} type={overseas ? 'password' : 'text'} inputMode="numeric"
                     autoComplete={overseas ? 'off' : 'one-time-code'} maxLength={overseas ? 64 : 6}
                     disabled={busy} placeholder={phoneText('codePlaceholder')}
-                    onChange={(event) => {
-                      setCode(overseas ? event.target.value : event.target.value.replace(/\D/g, '').slice(0, 6))
-                      if (!restoredVerifyKey.current) verifyKey.current = null
-                      if (verificationRequired) { setVerificationRequired(false); setSecurityCode(''); setSecurityUnconfirmed(false) }
-                    }} />
+                    onChange={changeCode} />
                   <Button className={css.signInSend} variant="outline"
-                    onClick={() => { void sendCode() }} disabled={!recoveryAvailable || busy || resendIn > 0 || !validPhone}>
+                    onClick={requestCode} disabled={!recoveryAvailable || busy || resendIn > 0 || !validPhone}>
                     {loginAction === 'send' ? phoneText('loginSending') : resendIn > 0
                       ? t(phoneMessageKey('resendIn', phone), { seconds: String(resendIn) })
                       : deliveryStatus === 'unknown' || deliveryStatus === 'sending' ? phoneText('loginCheckDelivery') : phoneText('sendCode')}
@@ -419,7 +433,7 @@ export function CreditsPage(props: PropsRuntime<'main'> & CreditsPageInjected & 
                 <span className={css.signInFieldLabel}>{t('loginSecurityCode')}</span>
                 <Input aria-label={t('loginSecurityCode')} value={securityCode} autoComplete="one-time-code"
                   maxLength={128} disabled={busy || securityUnconfirmed} placeholder={t('loginSecurityPlaceholder')}
-                  onChange={(event) => { setSecurityCode(event.target.value) }} />
+                  onChange={changeSecurityCode} />
               </label>}
               <div className={css.signInFeedback} aria-live="polite">
                 {failure !== null ? <p role="alert" className={css.signInFailure}>{failure}</p>
@@ -434,12 +448,9 @@ export function CreditsPage(props: PropsRuntime<'main'> & CreditsPageInjected & 
                 {loginAction === 'security' ? t('loginSecurityVerifying') : loginAction === 'verify' ? t('loginVerifying') : verifyIn > 0
                   ? t('loginRetryIn', { seconds: String(verifyIn) }) : verificationRequired ? t('loginSecuritySubmit') : t('signIn')}
               </Button>
-              {!recoveryAvailable && <Button variant="outline" onClick={() => { void refreshCredits() }}>{t('refresh')}</Button>}
+              {!recoveryAvailable && <Button variant="outline" onClick={retryCredits}>{t('refresh')}</Button>}
               {verificationRequired && !securityMethods.includes('2fa') && <p role="status">{t('loginSecurityUnsupported')}</p>}
-              {securityUnconfirmed && <Button variant="outline" onClick={() => {
-                setVerificationRequired(false); setSecurityCode(''); setSecurityUnconfirmed(false)
-                setCode(''); setChallenge(null); verifyKey.current = null; challengeKey.current = null
-              }}>{t('loginSecurityRestart')}</Button>}
+              {securityUnconfirmed && <Button variant="outline" onClick={restartSecurity}>{t('loginSecurityRestart')}</Button>}
               <p className={css.signInNote}><IconShieldOutlineRegular /><span>{phoneText('loginHint')}</span></p>
             </form>
           </div>
@@ -459,7 +470,7 @@ export function CreditsPage(props: PropsRuntime<'main'> & CreditsPageInjected & 
                 size="sm"
                 variant="ghost"
                 icon={<IconRefreshOutlineRegular />}
-                onClick={() => { void (currentReadFailure?.kind === 'accountChanged' || currentReadFailure?.kind === 'sessionRefresh' ? refreshCredits() : refreshBalance()) }}
+                onClick={retryRead}
                 disabled={busy || refreshing || readRetrySeconds > 0}
               >
                 {t('refresh')}

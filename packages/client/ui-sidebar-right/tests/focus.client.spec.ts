@@ -3,15 +3,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
 import { cleanup, render } from '@testing-library/react'
-import { Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { Context } from '@deepseek-ai/cordis'
-import { activeDockPaneId, findTabPane, getPane } from '@deepseek-ai/dsh-client-ui-dockkit'
-import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import { activeDockPaneId, findTabPane, getPane } from '@deepseek-ai/dsh-client-ui-dockkit/client'
+import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { createSidebarRightController } from '../src/client/service.ts'
 import { createSidebarRightStore } from '../src/client/stores.ts'
 import { SidebarRightTabRegistry } from '../src/client/tab-registry.ts'
 import { ShortcutRegistry } from '@deepseek-ai/dsh-client-shortcuts/src/client/registry.ts'
+import { installNativeKeyboard } from '@deepseek-ai/dsh-client-shortcuts/src/client/native.ts'
+import type { DesktopShortcutInput } from '@deepseek-ai/dsh-client-shortcuts/protocol'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { registerSidebarShortcuts } from '../src/client/shortcuts.ts'
 import { en } from '../src/client/locales.ts'
@@ -174,6 +176,34 @@ describe('sidebar focus targets', () => {
     expect(getPane(h.layout(), floating.paneId).tabs).toHaveLength(1)
   })
 
+  it('closes a focused docked guide after the page it opens is revealed in its pane', () => {
+    const h = harness()
+    const guide = h.controller.active()!.id
+    h.controller.openTab('files')
+    const files = h.controller.active()!.id
+    const target = h.controller.focusedTarget(h.tabElement(guide))!
+    h.controller.openTabFromTarget('files', target)
+    expect(Object.keys(h.layout().tabs)).toEqual([files])
+    expect(h.controller.active()?.id).toBe(files)
+  })
+
+  it.each([false, true])('replaces a focused floating guide in its panel, even while a docked pane shows the page (page docked: %s)', (docked) => {
+    const h = harness()
+    h.controller.openTab('terminal')
+    if (docked) h.controller.openTab('files')
+    const guide = Object.values(h.layout().tabs).find(tab => tab.kind === 'guide')!.id
+    h.controller.float(guide)
+    const panel = findTabPane(h.layout(), guide)
+    const target = h.controller.focusedTarget(h.tabElement(guide))!
+    h.controller.openTabFromTarget('files', target)
+    expect(h.layout().tabs[guide]).toBeUndefined()
+    const files = Object.values(h.layout().tabs).filter(tab => tab.kind === 'files')
+    expect(files).toHaveLength(docked ? 2 : 1)
+    const floating = files.map(tab => findTabPane(h.layout(), tab.id)).find(pane => pane.host === 'float')!
+    expect(floating.id).toBe(panel.id)
+    expect(floating.rect).toEqual(panel.rect)
+  })
+
   it('shares split limits and fullscreen behavior while preserving floating pages', () => {
     const h = harness()
     const target = h.controller.commandTarget(null)!
@@ -181,6 +211,34 @@ describe('sidebar focus targets', () => {
     expect(h.controller.splitBlock(target)).toBe('width')
     h.room.allowed = true
     expect(h.controller.splitBlock(target)).toBeUndefined()
+    const entries = () => h.store.getSnapshot().bySession[SESSION]!.history.entries.length
+    expect(h.controller.isFullscreen()).toBe(false)
+    h.controller.exitFullscreen()
+    expect(h.layout().mode).toBe('push')
+    h.controller.enterFullscreen()
+    expect(h.layout().mode).toBe('fullscreen')
+    expect(h.controller.isFullscreen()).toBe(true)
+    const entriesAfterEnter = entries()
+    h.controller.enterFullscreen()
+    expect(entries()).toBe(entriesAfterEnter)
+    h.controller.exitFullscreen()
+    expect(h.layout().mode).toBe('push')
+    expect(h.layout().expanded).toBe(true)
+    expect(h.controller.isFullscreen()).toBe(false)
+    // Entering fullscreen from a collapsed column expands and switches mode in one undoable history entry.
+    h.store.actions.setExpanded(SESSION, false)
+    expect(h.controller.isFullscreen()).toBe(false)
+    const entriesBeforeCollapsedEnter = entries()
+    h.controller.enterFullscreen()
+    expect(h.layout().expanded).toBe(true)
+    expect(h.layout().mode).toBe('fullscreen')
+    expect(h.controller.isFullscreen()).toBe(true)
+    expect(entries()).toBe(entriesBeforeCollapsedEnter + 1)
+    h.controller._undo()
+    expect(h.layout().expanded).toBe(false)
+    expect(h.layout().mode).toBe('push')
+    h.controller._redo()
+    h.controller.exitFullscreen()
     h.controller.toggleFullscreen(target)
     expect(h.layout().mode).toBe('fullscreen')
     h.controller.toggleFullscreen(target)
@@ -194,10 +252,32 @@ describe('sidebar focus targets', () => {
     expect(h.controller.splitBlock(floated)).toBe('float')
     h.controller.toggleFullscreen(floated)
     expect(h.layout().mode).toBe('push')
+    h.controller.toggleFullscreen(target)
+    expect(h.layout().mode).toBe('fullscreen')
     h.room.autoFullscreen = true
     releases.push(h.show())
+    expect(h.controller.isFullscreen()).toBe(true)
+    const entriesBeforeAutoExit = entries()
     h.controller.toggleFullscreen(h.controller.commandTarget(null)!)
     expect(h.layout().expanded).toBe(false)
+    expect(h.layout().mode).toBe('push')
+    expect(h.controller.isFullscreen()).toBe(false)
+    expect(entries()).toBe(entriesBeforeAutoExit + 1)
+    // On a narrow viewport, enterFullscreen expands into automatic fullscreen without pinning manual fullscreen mode.
+    h.controller.enterFullscreen()
+    expect(h.layout().expanded).toBe(true)
+    expect(h.layout().mode).toBe('push')
+    expect(h.controller.isFullscreen()).toBe(true)
+    const entriesAfterAutoEnter = entries()
+    h.controller.enterFullscreen()
+    expect(entries()).toBe(entriesAfterAutoEnter)
+    h.controller.exitFullscreen()
+    expect(h.layout().expanded).toBe(false)
+    expect(h.controller.isFullscreen()).toBe(false)
+    releases.push(h.show('missing-session' as SessionId))
+    expect(h.controller.isFullscreen()).toBe(false)
+    expect(() => { h.controller.enterFullscreen() }).toThrow('no session surface is mounted')
+    expect(() => { h.controller.exitFullscreen() }).toThrow('no session surface is mounted')
   })
 
   it('rejects orphaned markup and preserves an empty pane identity until content arrives', () => {
@@ -540,6 +620,12 @@ describe('page close and refresh', () => {
       shift: false, repeat: false, composing: false, defaultPrevented: false }
     const context = { target: element, region: 'page' as const, modal: null }
     const consume = vi.fn()
+    const nativeRefresh = vi.fn()
+    const unmountPreview = occurrence.tabActions.bindCommands({ refresh: nativeRefresh })
+    registry.dispatch(gesture, context, vi.fn())
+    expect(nativeRefresh).toHaveBeenCalledOnce()
+    expect(refresh).not.toHaveBeenCalled()
+    unmountPreview()
     registry.dispatch(gesture, context, consume)
     registry.dispatch({ ...gesture, repeat: true }, context, consume)
     expect(refresh).toHaveBeenCalledTimes(1)
@@ -578,6 +664,24 @@ describe('page close and refresh', () => {
     expect(closeModal).toHaveBeenCalledTimes(2)
     expect(closeWindow).not.toHaveBeenCalled()
     expect(h.layout().expanded).toBe(true)
+  })
+
+  it.each(['macos', 'windows', 'linux'] as const)('closes the window from the Platform page above Settings on %s', (platform) => {
+    const h = harness()
+    const registry = new ShortcutRegistry('desktop', platform)
+    const closeWindow = vi.fn(), closeModal = vi.fn()
+    releases.push(registerSidebarShortcuts({ register: command => registry.register(command), runtime: 'desktop' }, h.controller, makeTranslate(en), closeWindow))
+    render(createElement(Modal, { open: true, title: 'Settings', shortcutModal: 'settings', closeLabel: 'Close', onClose: closeModal }))
+    render(createElement('div', { role: 'dialog', 'aria-modal': 'true', 'data-shortcut-modal': 'platform' }))
+    let deliver: (input: DesktopShortcutInput) => void = () => {}
+    releases.push(installNativeKeyboard(window, { subscribe: (listener) => { deliver = listener; return () => {} }, closeWindow: vi.fn() },
+      registry, () => registry.config.getSnapshot()))
+    const revision = registry.config.getSnapshot().revision
+    deliver({ kind: 'keyboard', frameName: '', revision, code: 'KeyW', control: platform !== 'macos', alt: false, shift: false,
+      meta: platform === 'macos', repeat: false })
+    deliver({ kind: 'menu', commandId: 'page.close' as ShortcutCommandId, revision })
+    expect(closeWindow).toHaveBeenCalledTimes(2)
+    expect(closeModal).not.toHaveBeenCalled()
   })
 
   it('preserves a page when cleanup fails and never falls back to closing the window', () => {

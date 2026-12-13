@@ -1,5 +1,5 @@
 /** Same-origin Host transport. Account guards are never bearer credentials. */
-import { appPath } from '@deepseek-ai/dsh-client-ui-primitives'
+import { appPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { id, object, text } from './wire.ts'
 
 /**

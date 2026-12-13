@@ -1,11 +1,11 @@
 /** Authorized media previews and upload feedback, without reading file contents in React. */
 import { useCallback, useState, type ReactNode } from 'react'
 import {
-  Button, ImageLightbox, Tooltip, IconDownloadOutlineRegular, IconPaperclipOutlineRegular,
+  ImageLightbox, Tooltip, IconDownloadOutlineRegular, IconPaperclipOutlineRegular,
   IconRefreshOutlineRegular, IconCloseOutlineRegular, VideoPlayer,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { DemandAttachment } from './types.ts'
-import { demandBytes, type DemandTranslate } from './DemandUI.tsx'
+import { DemandRowButton, demandBytes, type DemandTranslate } from './DemandUI.tsx'
 import css from './DemandPage.module.css'
 
 /**
@@ -34,9 +34,9 @@ export function DemandAttachments(props: {
       <div className={css.attachmentMeta}>
         <span><span className={css.fileName}>{attachment.name}</span><small>{demandBytes(attachment.sizeBytes, t)}</small></span>
         <Tooltip label={t('downloadAttachmentNamed', { name: attachment.name })}>
-          <Button size="sm" variant="ghost" disabled={attachment.status !== 'ready'}
+          <DemandRowButton size="sm" variant="ghost" disabled={attachment.status !== 'ready'}
             aria-label={t('downloadAttachmentNamed', { name: attachment.name })}
-            onClick={() => { download(attachment.id) }} icon={<IconDownloadOutlineRegular size={16} />} />
+            item={attachment.id} onChoose={download} icon={<IconDownloadOutlineRegular size={16} />} />
         </Tooltip>
       </div>
     </div>)}
@@ -86,12 +86,12 @@ export function DemandUploads(props: {
           {attachment.status !== 'failed' || !attachment.error ? null : <span className={css.errorCopy}>{attachment.error}</span>}
         </div>
         {attachment.status !== 'failed' ? null : <Tooltip label={t('retryAttachment')}>
-          <Button variant="ghost" size="sm" disabled={disabled} aria-label={t('retryAttachment')}
-            onClick={() => { retry(attachment.id) }} icon={<IconRefreshOutlineRegular size={16} />} />
+          <DemandRowButton variant="ghost" size="sm" disabled={disabled} aria-label={t('retryAttachment')}
+            item={attachment.id} onChoose={retry} icon={<IconRefreshOutlineRegular size={16} />} />
         </Tooltip>}
         <Tooltip label={t('removeAttachmentNamed', { name: attachment.name })}>
-          <Button variant="ghost" size="sm" disabled={disabled} aria-label={t('removeAttachmentNamed', { name: attachment.name })}
-            onClick={() => { remove(attachment.id) }} icon={<IconCloseOutlineRegular size={16} />} />
+          <DemandRowButton variant="ghost" size="sm" disabled={disabled} aria-label={t('removeAttachmentNamed', { name: attachment.name })}
+            item={attachment.id} onChoose={remove} icon={<IconCloseOutlineRegular size={16} />} />
         </Tooltip>
       </li>
     })}

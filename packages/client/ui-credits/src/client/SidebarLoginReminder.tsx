@@ -1,7 +1,7 @@
 /** A sidebar click may request sign-in without launching or resuming its feature. */
 import { useEffect, useState } from 'react'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { creditsRetrySeconds } from './read-failure.ts'
 import type { SidebarLoginInjected } from './sidebar-login-store.ts'
 

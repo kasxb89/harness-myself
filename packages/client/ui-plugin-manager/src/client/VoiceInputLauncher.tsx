@@ -1,7 +1,7 @@
 /** Composer entry for explicitly enabling and preparing the optional voice bundle. */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Button, IconMicrophoneOutlineRegular, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, type MouseEvent, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Button, IconMicrophoneOutlineRegular, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import css from './VoiceInputLauncher.module.css'
 
@@ -26,11 +26,11 @@ export type VoiceInputLauncherProps = Pick<PropsRuntime<'conversation.input.acti
 export function VoiceInputLauncher({ locked, openVoiceSetup, t }: VoiceInputLauncherProps): ReactNode {
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<'failed' | 'unavailable'>()
-  const operation = useRef<AbortController>()
+  const operation = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => { operation.current?.abort() }, [])
   useEffect(() => { if (locked) { operation.current?.abort(); setBusy(false) } }, [locked])
-  const close = (): void => { operation.current?.abort(); setOpen(false); setBusy(false) }
-  const launch = async (): Promise<void> => {
+  const close = useCallback((): void => { operation.current?.abort(); setOpen(false); setBusy(false) }, [])
+  const launch = useCallback(async (): Promise<void> => {
     const current = new AbortController()
     operation.current?.abort(); operation.current = current
     setBusy(true); setFailure(undefined)
@@ -41,19 +41,22 @@ export function VoiceInputLauncher({ locked, openVoiceSetup, t }: VoiceInputLaun
     setBusy(false)
     if (outcome === 'opened' || outcome === 'cancelled') setOpen(false)
     else setFailure(outcome)
-  }
+  }, [openVoiceSetup])
+  const keepFocus = useCallback((event: MouseEvent<HTMLButtonElement>) => { event.preventDefault() }, [])
+  const showSetup = useCallback(() => { setFailure(undefined); setOpen(true) }, [])
+  const activate = useCallback(() => { void launch() }, [launch])
   return <>
     <Tooltip label={t('voiceLauncher.trigger')} side="top" portal>
       <span className={css.anchor}>
         <Button size="sm" className={css.trigger} disabled={locked} aria-haspopup="dialog"
-          aria-label={t('voiceLauncher.trigger')} onMouseDown={(event) => { event.preventDefault() }}
-          onClick={() => { setFailure(undefined); setOpen(true) }}><IconMicrophoneOutlineRegular size={18} /></Button>
+          aria-label={t('voiceLauncher.trigger')} onMouseDown={keepFocus}
+          onClick={showSetup}><IconMicrophoneOutlineRegular size={18} /></Button>
       </span>
     </Tooltip>
     <Modal open={open} onClose={close} title={t('voiceLauncher.title')} closeLabel={t('close')}
       description={t('voiceLauncher.description')} footer={<>
         <Button variant="outline" onClick={close}>{t('cancel')}</Button>
-        <Button variant="primary" disabled={locked || busy} onClick={() => { void launch() }}>
+        <Button variant="primary" disabled={locked || busy} onClick={activate}>
           {t(busy ? 'voiceLauncher.opening' : failure ? 'retry' : 'voiceLauncher.enable')}
         </Button>
       </>}>

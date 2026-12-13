@@ -25,15 +25,15 @@ index 3231b870565ff697f890b1cd3bb4ce4c3dbf27e4..d3fe8f6f7d818887cff6b8cc6e841492
 -    "@deepseek-ai/dsh-skill": "^0.1.5-rc.3 || ^0.1.7-rc.1 || ^0.2.0-rc.1",
 -    "@deepseek-ai/dsh-tools": "^0.1.5-rc.3 || ^0.1.7-rc.1 || ^0.2.0-rc.1",
 -    "@deepseek-ai/schemastery": "^3.18.1"
-+    "@deepseek-ai/cordis": "4.0.5-alpha.1",
-+    "@deepseek-ai/dsh-attachment": "0.2.1-alpha.2",
-+    "@deepseek-ai/dsh-host-webserver": "0.2.1-alpha.2",
-+    "@deepseek-ai/dsh-llm": "0.2.1-alpha.2",
-+    "@deepseek-ai/dsh-session": "0.2.1-alpha.2",
-+    "@deepseek-ai/dsh-settings": "0.2.1-alpha.2",
-+    "@deepseek-ai/dsh-skill": "0.2.1-alpha.2",
-+    "@deepseek-ai/dsh-tools": "0.2.1-alpha.2",
-+    "@deepseek-ai/schemastery": "3.18.5-alpha.1"
++    "@deepseek-ai/cordis": "4.2.0",
++    "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
++    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.1",
++    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
++    "@deepseek-ai/dsh-session": "0.3.0-rc.1",
++    "@deepseek-ai/dsh-settings": "0.3.0-rc.1",
++    "@deepseek-ai/dsh-skill": "0.3.0-rc.1",
++    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
++    "@deepseek-ai/schemastery": "3.20.0"
 diff --git a/skills/univer/SKILL.md b/skills/univer/SKILL.md
 index 2aca0e0474ff10b340a7e418ade6e95c9dc26b92..66967f794d2aa8dd9d9f04d1e2cda8292cdaf56d 100644
 --- a/skills/univer/SKILL.md
@@ -111,3 +111,10 @@ index 6d9d03f0cf691d9a53386d7bcbf570798c34b8c0..8eaf4fdcf7a3af53eece45ee0dcdcbf9
 @@ -67 +67 @@ After every page passes its own loop, call `univer_screenshot` for every page an
 -Treat each defect as a pattern: search all page SVGs for the same mistake, fix sources, replace affected pages, rerun their inspect/lint loop, and re-screenshot the affected pages. Record an explicit PASS or FAIL with observed evidence for every checklist item; report anything that genuinely requires human redesign.
 +When a concrete defect can affect other pages, search for that same pattern, fix the affected sources together, replace only those pages, and repeat their required inspect/lint/visual checks. Reuse successful screenshots of unchanged pages. Report unresolved defects with evidence; do not invent a per-item report unless requested or start another aesthetic review once the brief and required checks pass.
+diff --git a/lib/client.js b/lib/client.js
+index ea6d8d8d8b2448bc52df25bb030bbc196729fd8e..ff6486fdff72536037e8b8032fd79f3eed57702f 100644
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -22783 +22783 @@
+-    var import_react_dom = __toESM(require_react_dom(), 1);
++    var import_react_dom = __toESM(require("react-dom"), 1);

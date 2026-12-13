@@ -15,7 +15,7 @@ export function captureSubmissionIds(ctx: Context): (exec: ToolExecution) => str
   ctx.on('tools/pre-execute', async (exec, next) => {
     const root = exec.parent === undefined
       ? exec.agent === undefined ? undefined : ctx.sessionController.peerToolCallSeq(exec.agent, exec.rootCallId)
-      : roots.get(exec.parent)
+      : roots.get(exec.parent.token)
     if (root !== undefined) roots.set(exec.token, root)
     try { return await next() } catch (error) { roots.delete(exec.token); throw error }
   }, { prepend: true })

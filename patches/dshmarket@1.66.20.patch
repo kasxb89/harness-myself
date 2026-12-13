@@ -47,6 +47,11 @@ index 28710f90fd5b5d06dc6e28ad160544fce0a2e5bb..3f8bdb0a4bf346a3c9b806b6441b05c9
  		const tagId = "dshmarket/Market.module.css";
  		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId) + "]") === null) {
  			const tag = document.createElement("style");
+@@ -15226,2 +15226,2 @@
+-			pluginsTabCtx.slots.inject("settings.plugins.tab", () => pluginsTabCtx.slots.register({
+-				name: "settings.plugins.tab",
++			pluginsTabCtx.slots.inject("plugins.tab", () => pluginsTabCtx.slots.register({
++				name: "plugins.tab",
 diff --git a/lib/index.js b/lib/index.js
 index fedef94355eef1c7b7081dd7da8b45a7321fb6bc..1e536c010032e3d3ac4c0a57072a13878a80cd51 100644
 --- a/lib/index.js
@@ -172,9 +177,9 @@ index 856bbb9692bcb97f291878b6dc2ac3bba2c61fbf..0a8fc42edede96cf7c2031e4adc8fb1a
 -    "@deepseek-ai/cordis": "^4.0.1",
 -    "@deepseek-ai/dsh-settings": "^0.1.0-rc.7 || ^0.1.1-rc.2 || ^0.1.2-alpha.2 || ^0.2.0-rc.1",
 -    "@deepseek-ai/schemastery": "^3.18.1"
-+    "@deepseek-ai/cordis": "4.0.5-alpha.1",
-+    "@deepseek-ai/dsh-settings": "0.2.1-alpha.2",
-+    "@deepseek-ai/schemastery": "3.18.5-alpha.1"
++    "@deepseek-ai/cordis": "4.2.0",
++    "@deepseek-ai/dsh-settings": "0.3.0-rc.1",
++    "@deepseek-ai/schemastery": "3.20.0"
    },
    "dsh": {
      "bundle": {
@@ -356,3 +361,17 @@ index 4e99f24cefb5d5477442a557c10dee597d5299fb..88d7142c4b905ac770e66d80aaae7b1a
    /** Profile the market installs into; matches the profile serving this UI. */
    profile: string
    /** Host-authoritative profile directory; ordinary DSH derives it from DSH_HOME. */
+diff --git a/src/client/index.ts b/src/client/index.ts
+--- a/src/client/index.ts
++++ b/src/client/index.ts
+@@ -271,8 +271,8 @@
+       register(options: Record<string, unknown>, render: () => unknown): unknown
+     }
+   }
+-  pluginsTabCtx.slots.inject('settings.plugins.tab', () => pluginsTabCtx.slots.register({
+-    name: 'settings.plugins.tab',
++  pluginsTabCtx.slots.inject('plugins.tab', () => pluginsTabCtx.slots.register({
++    name: 'plugins.tab',
+     id: NS,
+     order: 60,
+     label: () => t('nav'),

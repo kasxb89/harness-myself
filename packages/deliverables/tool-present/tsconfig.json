@@ -27,7 +27,7 @@
       "path": "../../core/session"
     },
     {
-      "path": "../../session/session-projection"
+      "path": "../../core/session-store"
     },
     {
       "path": "../../core/tools"

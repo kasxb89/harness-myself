@@ -9,11 +9,14 @@ import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import { afterEach, describe, expect, it } from 'vitest'
 import { execa } from 'execa'
-import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { assembleContextFor, type Agent } from '@deepseek-ai/dsh-agent'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
-import { unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { SESSION_FORMAT_VERSION, Session, SessionId } from '@deepseek-ai/dsh-session'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { createDetachedSession, unsupportedInbox, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
@@ -55,6 +58,7 @@ async function setup(mode = 'danger-full-access', options: object = {}) {
   ctx.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
     ['agents', AgentRegistry], ['systemPrompt', SystemPrompt], ['projections', SessionProjections],
+    ['sessionData', PersistedSessionDataService], ['native', NativeToolRegistry],
     ['skills', SkillRegistry], ['tools', ToolRuntime], ['fs', LocalFileSystem], ['subprocess', SubprocessLocal],
     ['shell', BashLocal], ['workingDirectory', WorkingDirectory], ['sandboxPolicy', SandboxPolicy], ['office', Office],
   ])
@@ -64,7 +68,8 @@ async function setup(mode = 'danger-full-access', options: object = {}) {
   } } as ModuleLoaderV2
   const config = join(root, 'cordis.yml')
   await writeFile(config, [
-    '- name: agents', '- name: systemPrompt', '- name: projections', '- name: skills', '- name: tools',
+    '- name: sessionData', '- name: projections', '- name: agents', '- name: systemPrompt',
+    '- name: skills', '- name: tools', '- name: native',
     `- name: fs\n  config:\n    cwd: ${JSON.stringify(root)}`,
     '- name: subprocess', `- name: shell\n  config:\n    cwd: ${JSON.stringify(root)}`,
     '- name: workingDirectory', `- name: sandboxPolicy\n  config:\n    mode: ${mode}\n    workspaceRoot: ${JSON.stringify(root)}`,
@@ -74,30 +79,41 @@ async function setup(mode = 'danger-full-access', options: object = {}) {
   await ctx.loader.await()
   for (const entry of ctx.loader.entries()) await entry.fiber?.await()
   let scope: Scope
-  const id = SessionId(`office-${++sequence}`)
-  const session = Session.create(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, cwd: root, isSeeded: false })
+  const id = brandString<SessionId>(`office-${++sequence}`)
+  const session = await createDetachedSession(ctx, { id, meta: { createdAt: 0, cwd: root } })
   const agent: Agent = {
-    id, session, options: {}, status: 'idle', inbox: unsupportedInbox(), get ctx() { return scope.ctx },
-    send() {}, followup() {}, inject() {}, cancel() {},
-    steer: () => ({ outcome: Promise.resolve({ status: 'rejected' as const }) }),
+    id, session, options: {}, status: 'idle', model: unsupportedModel(), inbox: unsupportedInbox(), get ctx() { return scope.ctx },
+    send() {}, followup() {}, inject() {}, cancel() {}, steer() {},
     runMaintenance: task => task(new AbortController().signal), whenIdle: () => Promise.resolve(),
   }
   await ctx.plugin(Object.assign((inner: Context) => { scope = createScope(inner, agent) }, { inject: ['tools'] }))
   await ctx.agents.register(agent)
-  const execute = (name: string, input: object) => ctx.tools.execute({ name, arguments: input,
-    callId: ToolCallId(`office-call-${++sequence}`), signal: new AbortController().signal, agent })
-  return { ctx, root, execute }
+  const execute = async (name: string, input: object): Promise<ToolExecutionResult> => {
+    const id = brandString<ToolCallId>(`office-call-${++sequence}`)
+    const batch = await ctx.tools.execute({
+      calls: [{ type: 'tool-call', id, name, arguments: JSON.stringify(input) }],
+      signal: new AbortController().signal,
+      agent,
+    })
+    expect(batch.results).toHaveLength(1)
+    return batch.results[0]!.result
+  }
+  return { ctx, root, execute, agent }
 }
 
 it('exposes all five named schemas through a real Loader and unregisters them on disposal', async () => {
-  const { ctx } = await setup()
-  expect(ctx.tools.schemas().map(entry => entry.name)).toEqual(expect.arrayContaining(['word_create', 'slides_create', 'workbook_create', 'office_inspect', 'office_patch']))
-  const creation = ctx.tools.schemas().filter(entry => ['word_create', 'slides_create', 'workbook_create'].includes(entry.name))
-    .map(entry => ({ name: entry.name, description: entry.description }))
+  const { ctx, agent } = await setup()
+  const { tools } = await ctx.systemPrompt.assemble(assembleContextFor(agent))
+  expect(tools.map(entry => entry.name)).toEqual(expect.arrayContaining(['word_create', 'slides_create', 'workbook_create', 'office_inspect', 'office_patch']))
+  // Prompt assembly sorts by name. Compare the original schema snapshot in registration order.
+  const creation = ctx.tools.getAll(agent)
+    .filter(entry => ['word_create', 'slides_create', 'workbook_create'].includes(entry.name))
+    .map(({ name }) => ({ name, description: tools.find(entry => entry.name === name)!.description }))
   expect(creation).toMatchSnapshot()
   const office = [...ctx.loader.entries()].find(entry => entry.options.name === 'office')!
   await office.fiber!.dispose()
-  expect(ctx.tools.schemas().some(entry => entry.name === 'word_create')).toBe(false)
+  const after = await ctx.systemPrompt.assemble(assembleContextFor(agent))
+  expect(after.tools.some(entry => entry.name === 'word_create')).toBe(false)
 })
 
 it('honors read-only workspace policy before preparing dependencies or creating files', async () => {

@@ -18,6 +18,7 @@ import type { createSettingsShellStore } from '../src/client/shell-store.ts'
 const SELF = '@deepseek-ai/dsh-client-ui-settings-general'
 const SIDEBAR = '@deepseek-ai/dsh-client-ui-sidebar'
 const it = createClientTest({ roster: webApp })
+const withoutSettingsAccess = createClientTest({ roster: webApp }, { access: action => action !== 'settings/describe' })
 /** The whole roster's first boot pays the cold module transform of every plugin package. */
 const COLD_BOOT_TIMEOUT_MS = 60_000
 
@@ -59,11 +60,13 @@ function updateCheckInjectedOf(injectFactory: ((...args: never[]) => Record<stri
 /** The shell's child declarations (chrome, actions, sections, and onboarding overlays). */
 const CHILD_SPECS = {
   'settings.launcher': { kind: 'single', scope: 'root' },
+  'settings.notice': { kind: 'single', scope: 'root' },
   'settings.trigger': { kind: 'single', scope: 'root' },
   'settings.header': { kind: 'single', scope: 'root' },
   'settings.action': { kind: 'list', scope: 'root' },
   'settings.close': { kind: 'single', scope: 'root' },
   'settings.section': { kind: 'list', scope: 'root' },
+  'settings.section.icon': { kind: 'list', scope: 'root', inline: true },
   'settings.onboarding': { kind: 'list', scope: 'root' },
 } as const
 const CHILD_NAMES = Object.keys(CHILD_SPECS) as Array<keyof typeof CHILD_SPECS>
@@ -72,9 +75,15 @@ const CHILD_NAMES = Object.keys(CHILD_SPECS) as Array<keyof typeof CHILD_SPECS>
  * Section ids registered by the product roster, including its enabled skin,
  * messaging, and market plugins, in navigation order.
  */
-const PRODUCT_SECTIONS: readonly string[] = [
-  'general', 'models', 'plugins', 'agent-presets', 'xmanrui-dsh-im', 'market', 'skin-market',
-]
+const WEB_SECTIONS = ['general', 'models', 'agent-presets', 'xmanrui-dsh-im', 'remote-connection', 'market', 'skin-market']
+// Remote connection is Web-only. Plugins now has its own main panel on both platforms.
+const DESKTOP_SECTIONS = ['general', 'models', 'agent-presets', 'xmanrui-dsh-im', 'market', 'skin-market']
+
+function expectPluginsPanel(c: TestClient): void {
+  expect(c.ctx.slots.entriesOfSlot('main').filter(entry => entry.options.key === 'plugins')).toHaveLength(1)
+  expect(c.ctx.slots.entriesOfSlot('sidebar.panellist').filter(entry => entry.options.id === 'plugins')).toHaveLength(1)
+}
+
 /** Onboarding steps the web-app roster registers, in coordinator order. */
 const PRODUCT_ONBOARDING: readonly { id: string; order: number }[] = [
   { id: 'deepseek-official', order: 0 },
@@ -151,7 +160,7 @@ describe('ui-settings-general shell', () => {
     const badge = (c.ctx.slots.entries('sidebar.toggle.badge')[0]!.inject as () => Pick<SettingsRootInjected, 'hooks'>)()
     const footerEntry = c.ctx.slots.entries('sidebar.footer.action').find(entry => entry.options.id === 'desktop-update-check')!
     const footer = updateCheckInjectedOf(footerEntry.inject)
-    const versionEntry = c.ctx.slots.entries('settings.general.item').find(entry => entry.options.id === 'current-version')!
+    const versionEntry = c.ctx.slots.entries('settings.general.group.updates.item').find(entry => entry.options.id === 'current-version')!
     const version = updateCheckInjectedOf(versionEntry.inject)
     expect(footerEntry.options.order).toBeLessThan(c.ctx.slots.entries('sidebar.footer.action').find(entry => entry.options.id === 'mobile')!.options.order!)
     expect(badge.hooks.desktopUpdate).toBe(row.hooks.desktopUpdate)
@@ -189,7 +198,7 @@ describe('ui-settings-general shell', () => {
   }, COLD_BOOT_TIMEOUT_MS)
 
   it('declares its services', () => {
-    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts'])
+    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
   })
 
   it('does not offer permanent manual checks with a legacy v1 preload', async ({ start }) => {
@@ -201,7 +210,7 @@ describe('ui-settings-general shell', () => {
     onTestFinished(() => { vi.unstubAllGlobals() })
     const c = await start()
     expect(c.ctx.slots.entries('sidebar.footer.action').some(entry => entry.options.id === 'desktop-update-check')).toBe(false)
-    const versionEntry = c.ctx.slots.entries('settings.general.item').find(entry => entry.options.id === 'current-version')!
+    const versionEntry = c.ctx.slots.entries('settings.general.group.updates.item').find(entry => entry.options.id === 'current-version')!
     const version = updateCheckInjectedOf(versionEntry.inject)
     expect(version.desktopUpdateAvailable).toBe(false)
     expect(() => { version.activateDesktopUpdate() }).not.toThrow()
@@ -216,15 +225,21 @@ describe('ui-settings-general shell', () => {
     expect(c.ctx.slots.entries('sidebar.settings').map(entry => entry.component)).toEqual([SettingsRoot])
     for (const name of CHILD_NAMES) expect(c.ctx.slots.spec(name)).toEqual(CHILD_SPECS[name])
     expect(c.ctx.slots.entries('sidebar.footer.action').some(entry => entry.options.id === 'desktop-update-check')).toBe(false)
-    const versionEntry = c.ctx.slots.entries('settings.general.item').find(entry => entry.options.id === 'current-version')!
+    const versionEntry = c.ctx.slots.entries('settings.general.group.updates.item').find(entry => entry.options.id === 'current-version')!
     expect(updateCheckInjectedOf(versionEntry.inject).desktopUpdateAvailable).toBe(false)
+  }, COLD_BOOT_TIMEOUT_MS)
+
+  withoutSettingsAccess('leaves sidebar.settings unoccupied while the current Peer may not read the settings description', async ({ start }) => {
+    const c = await start()
+    expect(c.ctx.slots.entries('sidebar.settings')).toEqual([])
   }, COLD_BOOT_TIMEOUT_MS)
 
   it('projects the section ledger: product sections in order, defaults for bare rows, stable snapshots', async ({ start }) => {
     const c = await start()
     const { sections } = injectedOf(c).hooks
     const product = sections.getSnapshot()
-    expect(product.map(row => row.id)).toEqual(PRODUCT_SECTIONS)
+    expect(product.map(row => row.id)).toEqual(WEB_SECTIONS)
+    expectPluginsPanel(c)
     c.ctx.slots.register({ name: 'settings.section', id: 'z', order: 1_000, label: 'Z' } as never, () => null)
     // No order and no label: both projection defaults apply, and order 0 sorts among the product rows.
     c.ctx.slots.register({ name: 'settings.section', id: 'a' } as never, () => null)
@@ -249,7 +264,8 @@ describe('ui-settings-general shell', () => {
     const c = await start()
     const { sections } = injectedOf(c).hooks
     await c.flush()
-    expect(sections.getSnapshot().map(row => row.id)).toEqual(PRODUCT_SECTIONS)
+    expect(sections.getSnapshot().map(row => row.id)).toEqual(DESKTOP_SECTIONS)
+    expectPluginsPanel(c)
     expect(c.mock.log.streams('account/watch')).toHaveLength(0)
     expect(c.ctx.slots.entries('settings.section').some(entry => entry.options.id === 'account')).toBe(false)
     expect(c.ctx.slots.entries('settings.models.sign-in')).toHaveLength(0)

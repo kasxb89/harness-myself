@@ -7,9 +7,12 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include, { applyEntryPatches } from '@deepseek-ai/cordis-plugin-include'
 import { loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { expect, it, onTestFinished } from 'vitest'
+import * as HarnessContext from '@deepseek-ai/dsh-harness-dev-context'
 import * as WebApp from '../src/index.ts'
 
 it('assembles clarification and structured media planning guidance and removes it when the Web entry unloads', async () => {
@@ -21,6 +24,7 @@ it('assembles clarification and structured media planning guidance and removes i
   })
   const configPath = join(directory, 'cordis.yml')
   await writeFile(configPath, JSON.stringify([
+    { id: 'harness-dev-context', name: 'harness-dev-context' },
     { id: 'system-prompt', name: 'system-prompt', config: { personaPrefix: '' } },
     { id: 'webserver', name: 'webserver', config: { host: '127.0.0.1', port: 0 } },
     {
@@ -29,9 +33,11 @@ it('assembles clarification and structured media planning guidance and removes i
     },
   ]))
   const modules = new Map<string, unknown>([
-    ['system-prompt', SystemPrompt], ['webserver', WebServer], ['web-app', WebApp],
+    ['harness-dev-context', HarnessContext], ['system-prompt', SystemPrompt], ['webserver', WebServer], ['web-app', WebApp],
   ])
   ctx.baseUrl = pathToFileURL(directory).href + '/'
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   ctx.loader.internal = {
@@ -117,7 +123,7 @@ it('ships the question-card UI and model question tool for every creation-capabl
     '../presets/standard.patch.yml', '../presets/ptc.patch.yml', '../presets/cordis.patch.yml',
   ]
   const patches = files.flatMap(path => loadOverlayPatches('workspace-clarification', fileURLToPath(new URL(path, import.meta.url))))
-  const rows = applyEntryPatches([], patches, (message) => { throw new Error(message) })
+  const rows = applyEntryPatches([], patches, (message) => { throw new Error(message) }).data
   for (const id of ['user-questions', 'ui-user-questions']) {
     const row = rows.find(candidate => candidate.id === id)
     expect(row, `${id} must be available to render and answer model questions`).toBeDefined()

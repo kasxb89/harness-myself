@@ -1,8 +1,8 @@
 /** Reviewed parameter predicates stay independent from material rules and never rewrite text. */
 import { expect, it } from 'vitest'
-import { mediaV2ParameterIssues } from '../src/media-v2-parameter-conditions.ts'
-import { mediaV2FormIssues } from '../src/media-v2-form.ts'
-import type { MediaV2Model, MediaV2Value } from '../src/media-v2-types.ts'
+import { mediaV2ParameterIssues } from '../src/client/media-v2-parameter-conditions.ts'
+import { mediaV2FormIssues } from '../src/client/media-v2-form.ts'
+import type { MediaV2Model, MediaV2Value } from '../src/client/media-v2-types.ts'
 
 const model: MediaV2Model = {
   id: 'synthetic-reviewed-parameters', display_name: 'Synthetic reviewed parameters', kind: 'image', model_version: 'v1', enabled: true,

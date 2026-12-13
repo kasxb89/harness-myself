@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import { Button, IconChevronDownOutlineRegular, IconLoadingOutlineRegular, IconSparkleRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Button, IconChevronDownOutlineRegular, IconLoadingOutlineRegular, IconSparkleRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { PromptAssistKey } from './locales.ts'
 import { AssistFailure, requestPrompt, verifyAccount } from './request.ts'
 import css from './PromptAssist.module.css'
@@ -42,13 +42,13 @@ export function PromptAssist({ kind, prompt, references, generation, disabled, s
   const canWrite = Boolean(prompt.trim() || imageReferences.length)
   const referenceLimitExceeded = imageReferences.length > 9
 
-  function finish(operation: WritingOperation, updateState = true): void {
+  const finish = useCallback((operation: WritingOperation, updateState = true): void => {
     if (active.current !== operation) return
     clearTimeout(operation.deadline)
     active.current = null
     if (updateState) setPhase(null)
     operation.releaseBusy()
-  }
+  }, [])
 
   function boundWaiting(operation: WritingOperation, writing = false): void {
     clearTimeout(operation.deadline)
@@ -83,13 +83,13 @@ export function PromptAssist({ kind, prompt, references, generation, disabled, s
       && latest.current.context === operation.context && latest.current.allowed
   }
 
-  function stop(): void {
+  const stop = useCallback((): void => {
     const operation = active.current
     if (operation === null) return
     operation.controller.abort()
     finish(operation)
     setNotice(operation.sent ? 'stopped' : 'stoppedLocal')
-  }
+  }, [finish])
 
   async function write(revise: boolean): Promise<void> {
     if (!allowed || active.current || referenceLimitExceeded
@@ -130,6 +130,9 @@ export function PromptAssist({ kind, prompt, references, generation, disabled, s
     }
   }
 
+  const startWriting = useCallback(() => { void write(false) }, [write])
+  const toggleFeedback = useCallback(() => { setFeedbackExpanded(current => !current) }, [])
+  const revise = useCallback(() => { void write(true) }, [write])
   const hint = !signedIn ? 'signIn' : accountIdentity === null ? 'accountChanged'
     : disabled ? 'busy' : !modelReady ? 'modelLoading' : referenceLimitExceeded ? 'referenceLimit' : !canWrite ? 'empty' : null
 
@@ -138,12 +141,12 @@ export function PromptAssist({ kind, prompt, references, generation, disabled, s
       <Button size="sm" variant="ghost" className={css.trigger}
         icon={pending ? <IconLoadingOutlineRegular size={16} className={css.spinner} /> : <IconSparkleRegular size={16} />}
         disabled={!allowed || pending || !canWrite || referenceLimitExceeded}
-        onClick={() => { void write(false) }}>{t('title')}</Button>
+        onClick={startWriting}>{t('title')}</Button>
       {pending && <Button size="sm" onClick={stop}>{t('stop')}</Button>}
       {imageReferences.length > 0 && <span className={css.hint}>{t('referenceCount', { count: String(imageReferences.length) })}</span>}
       <Button size="sm" variant="ghost" className={css.adjust}
         aria-expanded={feedbackExpanded} aria-controls={feedbackId}
-        onClick={() => { setFeedbackExpanded(!feedbackExpanded) }}>
+        onClick={toggleFeedback}>
         {t('adjust')}<IconChevronDownOutlineRegular size={14} className={feedbackExpanded ? css.expanded : undefined} />
       </Button>
     </div>
@@ -155,7 +158,7 @@ export function PromptAssist({ kind, prompt, references, generation, disabled, s
           disabled={!allowed || pending} onChange={(event) => { setFeedback(event.target.value); setNotice(null) }} />
       </label>
       <Button size="sm" variant="outline" disabled={!allowed || pending || !prompt.trim() || !feedback.trim() || referenceLimitExceeded}
-        onClick={() => { void write(true) }}>{t('revise')}</Button>
+        onClick={revise}>{t('revise')}</Button>
     </div>}
     {(error !== null || pending || notice !== null) && <div className={css.status} aria-live="polite">
       {error ? <p role="alert" className={css.error}>{t(error)}</p>

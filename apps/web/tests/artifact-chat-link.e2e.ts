@@ -7,10 +7,12 @@ import {
   ToolCallId, createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage,
 } from '@deepseek-ai/dsh-llm'
 import {
-  SESSION_FORMAT_VERSION, Session, SessionId, type SessionEvent, type SessionSeq,
+  SESSION_FORMAT_VERSION, SessionId, type SessionEvent, type SessionSeq,
 } from '@deepseek-ai/dsh-session'
 // Carries the persisted session/title event into the fixture's canonical append calls.
 import type {} from '@deepseek-ai/dsh-session-title'
+import { Context } from '@deepseek-ai/cordis'
+import { createDetachedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { chromium, type Page } from 'playwright'
 import { expect, it, onTestFinished } from 'vitest'
 import { launchWebScaffold, seedSession, watchConsole } from './scaffold.ts'
@@ -26,8 +28,11 @@ interface SourceFixture {
   readonly sourceSeq: SessionSeq
 }
 
-function createSourceFixture(prefix: string, turns: number): SourceFixture {
-  const session = Session.create(SessionId(`artifact-link-${prefix}-template`))
+async function createSourceFixture(prefix: string, turns: number): Promise<SourceFixture> {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(MemorySessionDataService)
+  const session = await createDetachedSession(ctx, { id: SessionId(`artifact-link-${prefix}-template`) })
   const events: SessionEvent[] = []
   const record = <T extends SessionEvent>(event: T): T => { events.push(event); return event }
   const callId = ToolCallId(`artifact-link-${prefix}-generate-image`)
@@ -125,8 +130,8 @@ it('returns from a trusted artifact to the exact older generating card in anothe
   })
   const scaffold = await launchWebScaffold({ extraOverlayPath: overlay })
   cleanup.scaffold = () => scaffold.close()
-  const source = createSourceFixture('SOURCE', 40)
-  const other = createSourceFixture('OTHER', 2)
+  const source = await createSourceFixture('SOURCE', 40)
+  const other = await createSourceFixture('OTHER', 2)
   const sourceId = await seedSession(scaffold, source.log, 'artifact-chat-source-e2e')
   await seedSession(scaffold, other.log, 'artifact-chat-other-e2e')
   const signal = new AbortController().signal

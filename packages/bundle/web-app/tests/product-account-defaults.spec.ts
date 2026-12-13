@@ -8,7 +8,7 @@ import { expect, it } from 'vitest'
 it('keeps product sign-in, Chat, and AI Creation defaults when bundle patches compose', () => {
   const patches = ['../../base/cordis.patch.yml', '../cordis.patch.yml'].flatMap(path =>
     loadOverlayPatches('product-account-defaults', fileURLToPath(new URL(path, import.meta.url))))
-  const rows = applyEntryPatches([], patches, (message) => { throw new Error(message) })
+  const rows = applyEntryPatches([], patches, (message) => { throw new Error(message) }).data
   const flatten = (entries: EntryOptions[]): EntryOptions[] => entries.flatMap(row =>
     row.group && Array.isArray(row.config) ? [row, ...flatten(row.config as EntryOptions[])] : [row])
   const entries = flatten(rows)

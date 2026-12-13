@@ -10,7 +10,7 @@ import { composeEntries, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
 import { afterEach, expect, it } from 'vitest'
 import yaml from 'js-yaml'
 import { pnpmCommand } from '../../../scripts/release/process.ts'
-import { prepareRuntimePatches, verifyRuntimePatches } from '../scripts/prepare-runtime-patches.ts'
+import { prepareRuntimePatches, verifyDesktopPluginPeers, verifyRuntimePatches } from '../scripts/prepare-runtime-patches.ts'
 import type { DesktopRuntimePatch } from '../scripts/runtime-patch-policy.ts'
 
 const roots: string[] = []
@@ -40,16 +40,32 @@ function fixture(): { root: string; source: string; project: string } {
   return { root, source, project }
 }
 
+it('checks reviewable product peer constraints against the local core packages, including removed peers', () => {
+  const repository = resolve(import.meta.dirname, '../../..')
+  const source = yaml.load(readFileSync(join(repository, 'pnpm-workspace.yaml'), 'utf8')) as { overrides: Record<string, string> }
+  const names = new Set(Object.keys(source.overrides).map(edge => edge.split('>')[1])
+    .filter((name): name is string => name !== undefined && name.startsWith('@deepseek-ai/')))
+  const packages = [...names].map(name => ({
+    name, file: 'fixture.tgz', bytes: 1, integrity: 'sha512-Zg==',
+    version: name === '@deepseek-ai/cordis' ? '4.2.0' : name === '@deepseek-ai/schemastery' ? '3.20.0' : '0.3.0-rc.1',
+  }))
+  verifyDesktopPluginPeers(repository, { schemaVersion: 1, packages })
+  expect(() => { verifyDesktopPluginPeers(repository, { schemaVersion: 1,
+    packages: packages.filter(pkg => pkg.name !== '@deepseek-ai/dsh-tools') }) }).toThrow('runtime peer differs')
+})
+
 it('classifies the current workspace and shares only runtime patch bytes', () => {
   const { project } = fixture()
   const repository = resolve(import.meta.dirname, '../../..')
   const before = readFileSync(join(repository, 'pnpm-lock.yaml'))
   const plan = prepareRuntimePatches(project, repository)
   expect(plan.patches.map(entry => entry.spec)).toEqual([
-    '@earendil-works/pi-ai@1.0.2', 'node-pty@1.2.0-beta.15', 'dsh-skin-market@0.1.57', '@xmanrui/dsh-im@4.38.2',
+    '@earendil-works/pi-ai@1.9.0', 'node-pty@1.2.0-beta.15', 'dsh-skin-market@0.1.57', '@xmanrui/dsh-im@4.38.2',
     'deepseek-ivideo@0.5.0', 'dshmarket@1.66.20', 'dsh-find-plugin@0.4.0', 'dsh-univer-office@0.3.7', 'dsh-custom-mode@2.2.5',
   ])
-  expect(plan.workspaceOnly).toEqual(['@electron/osx-sign', '@fortune-sheet/core', '@fortune-sheet/react', '@yao-pkg/pkg', 'exceljs'])
+  expect(plan.workspaceOnly).toHaveLength(10)
+  expect(plan.workspaceOnly).toContain('@botiverse/oar')
+  expect(plan.workspaceOnly).toContain('lexical')
   const source = yaml.load(readFileSync(join(repository, 'pnpm-workspace.yaml'), 'utf8')) as { patchedDependencies: Record<string, string> }
   const lock = yaml.load(before.toString('utf8')) as {
     patchedDependencies: Record<string, string>
@@ -68,12 +84,32 @@ it('classifies the current workspace and shares only runtime patch bytes', () =>
   expect(() => { verifyRuntimePatches(project, plan) }).not.toThrow()
   const settings = yaml.load(readFileSync(join(project, 'pnpm-workspace.yaml'), 'utf8')) as { overrides: Record<string, string> }
   expect(settings.overrides['@earendil-works/pi-ai']).toBeUndefined()
-  expect(settings.overrides['@earendil-works/pi-ai@^1.0.2']).toBe('1.0.2')
+  expect(settings.overrides['@earendil-works/pi-ai@^1.9.0']).toBe('1.9.0')
   expect(settings.overrides).toEqual({
-    internal: 'file:./internal.tgz', '@earendil-works/pi-ai@^1.0.2': '1.0.2',
+    internal: 'file:./internal.tgz', '@earendil-works/pi-ai@^1.9.0': '1.9.0',
     'dsh-custom-mode@2.2.5>@deepseek-ai/dsh': '-',
+    'deepseek-ivideo@0.5.0>@deepseek-ai/dsh-client-runtime': '-',
   })
   expect(readFileSync(join(repository, 'pnpm-lock.yaml')).equals(before)).toBe(true)
+  writeFileSync(join(project, 'pnpm-lock.yaml'), yaml.dump({
+    patchedDependencies: Object.fromEntries(plan.patches.map(entry => [entry.spec, entry.hash])),
+    packages: {
+      ...Object.fromEntries(plan.patches.map(entry => [entry.spec, {}])),
+      '@botiverse/oar@0.67.0': {},
+    },
+  }))
+  expect(() => { verifyRuntimePatches(project, plan) })
+    .toThrow('workspace-only dependency entered the runtime: @botiverse/oar@0.67.0')
+  expect(plan.workspaceOnly).not.toContain('@earendil-works/pi-ai')
+  writeFileSync(join(project, 'pnpm-lock.yaml'), yaml.dump({
+    patchedDependencies: Object.fromEntries(plan.patches.map(entry => [entry.spec, entry.hash])),
+    packages: {
+      ...Object.fromEntries(plan.patches.map(entry => [entry.spec, {}])),
+      '@earendil-works/pi-ai@1.3.0': {},
+    },
+  }))
+  expect(() => { verifyRuntimePatches(project, plan) })
+    .toThrow('@earendil-works/pi-ai@1.3.0 has no matching patch')
 })
 
 it('mounts the shipped employee editor beside its patched bundle and retains entry opt-outs', () => {

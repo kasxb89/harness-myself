@@ -1,6 +1,6 @@
 /** JSON presentation data and event callbacks for the human-engineer demand page. */
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { CommunityFace } from './community-types.ts'
 import type { ForumFace } from './forum-types.ts'
 import type { ShowcaseFace } from './showcase-types.ts'

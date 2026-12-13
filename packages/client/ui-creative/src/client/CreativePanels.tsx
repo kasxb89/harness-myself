@@ -1,7 +1,7 @@
 /** Chat project navigation and actual operation outputs. */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { appPath, Button, IconSparkleRegular, productFailureKind } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useMemo, useEffect, useRef, useState, type ReactNode } from 'react'
+import { appPath, Button, IconSparkleRegular, productFailureKind } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   CreativeOutput, CreativeProjectView, CreativeShotView, CreativeStatus, CreativeTaskView,
 } from '@deepseek-ai/dsh-credits-index/src/creative-types.ts'
@@ -51,11 +51,15 @@ export function StoryboardTimeline({ shots, selected, select, move, busy, t }: {
   t: Translate
 }): ReactNode {
   let elapsed: number | null = 0
-  const ordered = [...shots].sort((a, b) => a.order - b.order)
+  const ordered = useMemo(() => [...shots].sort((a, b) => a.order - b.order).map(shot => ({
+    shot,
+    moveUp: () => { move(shot.id, -1) },
+    moveDown: () => { move(shot.id, 1) },
+  })), [move, shots])
   return <div className={css.storyboard}>
     <div className={css.sectionHeading}><h3>{t('timeline.title')}</h3><span className={css.status}>{t('timeline.planned')}</span></div>
     <div className={css.timeline} role="list" aria-label={t('timeline.title')}>
-      {ordered.map((shot, index) => {
+      {ordered.map(({ shot, moveUp, moveDown }, index) => {
         const start = elapsed
         elapsed = elapsed === null || shot.durationSeconds === undefined ? null : elapsed + shot.durationSeconds
         const poster = thumbnail(shot.outputs)
@@ -75,9 +79,9 @@ export function StoryboardTimeline({ shots, selected, select, move, busy, t }: {
           </button>
           <div className={css.timelineActions}>
             <Button variant="ghost" size="sm" disabled={busy || index === 0}
-              aria-label={t('timeline.previous', { title: shot.title })} onClick={() => { move(shot.id, -1) }}>{t('timeline.moveUp')}</Button>
+              aria-label={t('timeline.previous', { title: shot.title })} onClick={moveUp}>{t('timeline.moveUp')}</Button>
             <Button variant="ghost" size="sm" disabled={busy || index === ordered.length - 1}
-              aria-label={t('timeline.next', { title: shot.title })} onClick={() => { move(shot.id, 1) }}>{t('timeline.moveDown')}</Button>
+              aria-label={t('timeline.next', { title: shot.title })} onClick={moveDown}>{t('timeline.moveDown')}</Button>
           </div>
         </div>
       })}
@@ -120,7 +124,7 @@ function TaskCard({ task, order, project, kind, visible, recover, t }: {
   useEffect(() => {
     if (!visible) { query.current?.abort(); query.current = null; setQuerying(false); setQueryFailed(false) }
   }, [visible])
-  const recoverOriginal = async (): Promise<void> => {
+  const recoverOriginal = useCallback(async (): Promise<void> => {
     if (task.canQuery !== true || query.current !== null) return
     const abort = new AbortController()
     query.current = abort
@@ -133,7 +137,7 @@ function TaskCard({ task, order, project, kind, visible, recover, t }: {
     } finally {
       if (query.current === abort) { query.current = null; setQuerying(false) }
     }
-  }
+  }, [recover, project.id, task.canQuery, task.id])
   const publicationFailed = task.errorCode === 'ARTIFACT_PUBLISH_FAILED'
   const failureKind = productFailureKind(task.errorCode)
   const failureText = t(TASK_FAILURE_KEYS[failureKind])
@@ -141,6 +145,7 @@ function TaskCard({ task, order, project, kind, visible, recover, t }: {
   const names = task.shotIds.map(id => project.shots.find(shot => shot.id === id)?.title ?? t('tasks.removedShot'))
   const material = task.assetId === undefined ? t('tasks.project')
     : project.assets.find(asset => asset.id === task.assetId)?.name ?? t('tasks.removedAsset')
+  const checkOriginal = useCallback(() => { void recoverOriginal() }, [recoverOriginal])
   return <article className={css.card} data-creative-task={task.id}>
     <div className={css.cardContent}>
       <div className={css.cardHeader}><h3>{t('tasks.operation', { order })}</h3><Status value={task.status} t={t} /></div>
@@ -157,7 +162,7 @@ function TaskCard({ task, order, project, kind, visible, recover, t }: {
       {task.status === 'unknown' && <p className={css.notice}>{t(task.recovery === 'image-result' ? 'tasks.resultReadyToSave' : receipt?.phase === 'accepted'
         ? 'tasks.acceptedUnconfirmed' : receipt?.phase === 'completed' ? 'tasks.resultUnsaved' : 'tasks.unknownNoReceipt')}</p>}
       {task.canQuery === true && <div className={css.actions}><Button variant="outline" size="sm" disabled={querying}
-        onClick={() => { void recoverOriginal() }}>{t(task.recovery === 'image-result'
+        onClick={checkOriginal}>{t(task.recovery === 'image-result'
           ? querying ? 'tasks.savingOriginal' : 'tasks.saveOriginal' : querying ? 'tasks.querying' : 'tasks.queryOriginal')}</Button></div>}
       {queryFailed && <p className={css.notice} role="alert">{t(task.recovery === 'image-result' ? 'tasks.saveFailed' : 'tasks.queryFailed')}</p>}
       <details className={css.details} onToggle={(event) => { setExpanded(event.currentTarget.open) }}>

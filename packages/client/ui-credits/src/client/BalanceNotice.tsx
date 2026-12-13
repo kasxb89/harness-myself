@@ -1,8 +1,8 @@
 /** Product-owned recharge action for a confirmed user-balance rejection. */
-import { useEffect, useRef } from 'react'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useRef } from 'react'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { QuotaNoticeOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { CreditsSnapshot } from './session-store.ts'
 
@@ -27,11 +27,12 @@ export function BalanceNotice({ matched, openRecharge, useCreditsSession, t }: P
     || original.current.identity !== undefined
       && (identity !== original.current.identity || snapshot.accountEpoch !== original.current.epoch)
   useEffect(() => { if (changed) matched.dismiss() }, [changed, matched.dismiss])
+  const recharge = useCallback(() => { matched.dismiss(); openRecharge() }, [matched, openRecharge])
   if (changed) return null
   return <Modal open title={t('balanceInsufficient')} closeLabel={t('close')} onClose={matched.dismiss}
     description={t('balanceInsufficientHint')}
     footer={<>
       <Button variant="outline" onClick={matched.dismiss}>{t('close')}</Button>
-      <Button variant="primary" disabled={identity === undefined} onClick={() => { matched.dismiss(); openRecharge() }}>{t('goRecharge')}</Button>
+      <Button variant="primary" disabled={identity === undefined} onClick={recharge}>{t('goRecharge')}</Button>
     </>} />
 }

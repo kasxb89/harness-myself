@@ -1,3 +1,6 @@
+import { mountOwner, ownerFetch } from './fixtures/owner.ts'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -13,7 +16,8 @@ import WebServer from '@deepseek-ai/dsh-host-webserver'
 import Tools from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import LlmRuntime, { createUserMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -41,7 +45,7 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 async function post(base: string, path: string, body: object) {
-  return object(await (await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json())
+  return object(await (await ownerFetch(context!, base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json())
 }
 async function signIn(base: string) {
   signInCount++
@@ -151,6 +155,8 @@ async function boot(models: readonly Record<string, unknown>[] = [{ id: first },
   const mount = async () => {
     context = new Context()
     context.baseUrl = pathToFileURL(root).href + '/'
+    await context.plugin(PersistedSessionDataService)
+    await context.plugin(NativeToolRegistry)
     await context.plugin(Loader)
     context.loader.builtins.include = Include
     context.loader.internal = { version: 'v2', loadCache: new Map(),
@@ -166,7 +172,7 @@ async function boot(models: readonly Record<string, unknown>[] = [{ id: first },
       { name: '@deepseek-ai/dsh-credentials-local', config: { path: join(root, 'credentials.yaml'), dshHome: root, watch: false } },
       { name: '@deepseek-ai/dsh-llm' },
       ...withAgent ? [{ name: '@deepseek-ai/dsh-session' }, { name: '@deepseek-ai/dsh-session-projection' },
-        { name: '@deepseek-ai/dsh-agent' }, { name: '@deepseek-ai/dsh-agent-loop', config: { agents: [] } }] : [],
+        { name: '@deepseek-ai/dsh-agent' }, { name: '@deepseek-ai/dsh-agent-loop' }] : [],
       { name: '@deepseek-ai/dsh-llm-pi-ai', config: { providers: { 'yunshu-local': {
         api: 'openai-completions', baseURL: api + '/v1', apiKeyEnv: reference, models,
       } } } },
@@ -174,6 +180,7 @@ async function boot(models: readonly Record<string, unknown>[] = [{ id: first },
         relayTokenEnv: reference, accountReadMinIntervalMs: 0, accountReadFailureCooldownMs: 1 } },
     ]))
     await profileComposition(context, root, configuration)
+    await mountOwner(context, root)
     expect([...context.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
     const base = `http://127.0.0.1:${context.webServer.port}/credits`
     return base

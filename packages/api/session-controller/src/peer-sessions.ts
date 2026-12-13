@@ -8,7 +8,8 @@ import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-se
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { foldSessionTitle } from '@deepseek-ai/dsh-session-title'
 import { hasApiSessionSubagentOwner, type ApiSessionAgentController } from './agent.ts'
-import { peerMessageDigest, peerSessionProjection } from './peer-projection.ts'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import { peerMessageDigest, peerSessionProjection, type PeerSessionState } from './peer-projection.ts'
 import type {
   PeerSessionConfirmation, PeerSessionErrorCode, PeerSessionListRequest, PeerSessionListValue,
   PeerSessionMessage, PeerSessionReadRequest, PeerSessionReadValue, PeerSessionSendRequest,
@@ -71,7 +72,6 @@ export class PeerSessions {
   constructor(
     private readonly ctx: Context, private readonly agents: ApiSessionAgentController, private readonly policy: PeerSessionPolicy,
   ) {
-    ctx.sessionProjections.register(peerSessionProjection)
     ctx.effect(() => async () => {
       this.lifetime.abort()
       await Promise.allSettled([...this.pending])
@@ -124,7 +124,7 @@ export class PeerSessions {
    * @returns durable root event sequence, or absence without a current human-owned call.
    */
   toolCallSeq(caller: Agent, callId: ToolCallId): number | undefined {
-    if (this.ctx.agents.get(caller.id) !== caller || hasApiSessionSubagentOwner(this.ctx, caller.session, caller)
+    if (this.ctx.agents.get(caller.id) !== caller || hasApiSessionSubagentOwner(caller.session)
       || this.ctx.workspaceRegistry.archivedSessionIds.includes(caller.id)) return undefined
     const state = this.state(caller)
     if (!state.open || state.human === undefined) return undefined
@@ -324,7 +324,7 @@ export class PeerSessions {
 
   private assertCaller(caller: Agent): void {
     if (this.ctx.agents.get(caller.id) !== caller) throw new PeerSessionError('The calling Session is no longer live.', 'PEER_CALLER_NOT_LIVE')
-    if (hasApiSessionSubagentOwner(this.ctx, caller.session, caller)) {
+    if (hasApiSessionSubagentOwner(caller.session)) {
       throw new PeerSessionError('Delegated agents must use their own parent-child messaging.', 'PEER_HUMAN_REQUEST_REQUIRED')
     }
     if (this.ctx.workspaceRegistry.archivedSessionIds.includes(caller.id)) {
@@ -352,7 +352,7 @@ export class PeerSessions {
   private authorize(caller: Agent, target: Target, action: 'read' | 'send', confirmation?: PeerSessionConfirmation): void {
     this.assertCaller(caller)
     if (target.header.origin === 'subagent'
-      || hasApiSessionSubagentOwner(this.ctx, target, this.ctx.agents.get(target.header.id))) {
+      || hasApiSessionSubagentOwner(target)) {
       throw new PeerSessionError('The selected Session belongs to subagent routing.', 'PEER_SUBAGENT_TARGET')
     }
     if (this.ctx.workspaceRegistry.archivedSessionIds.includes(target.header.id)) {
@@ -372,7 +372,7 @@ export class PeerSessions {
     try {
       using observed = await this.ctx.sessionQuery.observeSession(id, { signal, projectionMode: 'none' })
       if (observed.header.cwd === undefined) throw new PeerSessionError('The selected ordinary Session does not exist.', 'PEER_SESSION_NOT_FOUND')
-      if (observed.header.origin === 'subagent' || hasApiSessionSubagentOwner(this.ctx, observed, this.ctx.agents.get(id))) {
+      if (observed.header.origin === 'subagent' || hasApiSessionSubagentOwner(observed)) {
         throw new PeerSessionError('The selected Session belongs to subagent routing.', 'PEER_SUBAGENT_TARGET')
       }
       return { header: observed.header, events: [...observed.events], summary: this.summary(observed.header, foldSessionTitle(observed.events)?.title ?? '') }
@@ -390,10 +390,20 @@ export class PeerSessions {
     return { sessionId: header.id, title, cwd: header.cwd, running: this.ctx.agents.get(header.id)?.status === 'running' }
   }
 
-  private state(agent: Agent) {
-    const state = this.ctx.sessionProjections.stateOf(agent.session, 'peerSessionRelay')
-    if (state === undefined) throw new Error('Required peer Session projection is unavailable')
-    return state
+  private projection!: ProjectionHandle<PeerSessionState>
+
+  /** Register the authority fold before the first operator request. */
+  async initialize(): Promise<void> {
+    this.projection = await this.ctx.sessionProjections.register(peerSessionProjection)
+  }
+
+  /**
+   * Read relay authority at the latest committed event.
+   * @param agent - live Session owner.
+   * @returns current human and delivered message identities.
+   */
+  state(agent: Agent): PeerSessionState {
+    return this.projection.stateOf(agent.session)
   }
 
   private limit(value: number | undefined, maximum: number): number {

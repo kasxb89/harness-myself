@@ -1,7 +1,7 @@
 /** Explicit public publication form; uploads and operation identity stay with the owner. */
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useId, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react'
 import clsx from 'clsx'
-import { Button, Checkbox, FileTypeIcon, Input, Menu, Modal, IconPaperclipOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Checkbox, FileTypeIcon, Input, Menu, Modal, IconPaperclipOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { CommunityOperationView, CommunityPublishDraft, CommunityServiceChoice } from './community-view.ts'
 import type { DemandAttachment } from './types.ts'
 import { DemandUploads } from './DemandAttachments.tsx'
@@ -52,7 +52,31 @@ export function CommunityDemandPublish(props: {
   const validService = services.length === 0 || selected !== undefined && selected.disabled !== true
   const ready = canPublish && !editingLocked && allowPublic && draft.title.trim() !== '' && draft.brief.trim() !== ''
     && validService && attachments.every(item => item.status === 'ready')
-  const update = (patch: Partial<CommunityPublishDraft>) => { if (!editingLocked) props.onChange(patch) }
+  const update = useCallback((patch: Partial<CommunityPublishDraft>) => {
+    if (!editingLocked) props.onChange(patch)
+  }, [editingLocked, props.onChange])
+  const changeTitle = useCallback((event: ChangeEvent<HTMLInputElement>) => { update({ title: event.target.value }) }, [update])
+  const chooseFiles = useCallback(() => { files.current?.click() }, [])
+  const dragOver = useCallback((event: DragEvent<HTMLButtonElement>) => {
+    if (uploadLocked || !Array.from(event.dataTransfer.types).includes('Files')) return
+    event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDragging(true)
+  }, [uploadLocked])
+  const dragLeave = useCallback((event: DragEvent<HTMLButtonElement>) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+    setDragging(false)
+  }, [])
+  const dropFiles = useCallback((event: DragEvent<HTMLButtonElement>) => {
+    event.preventDefault(); setDragging(false)
+    if (!uploadLocked && event.dataTransfer.files.length > 0) props.onAddAttachments(Array.from(event.dataTransfer.files))
+  }, [uploadLocked, props.onAddAttachments])
+  const changeBudget = useCallback((event: ChangeEvent<HTMLInputElement>) => { update({ publicBudget: event.target.value }) }, [update])
+  const changeDate = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    update({ expectedDeliveryDate: event.target.value })
+  }, [update])
+  const closeServiceMenu = useCallback(() => { setServiceMenu(false) }, [])
+  const selectService = useCallback((id: string) => { update({ serviceId: id }); setServiceMenu(false) }, [update])
+  const toggleServiceMenu = useCallback(() => { setServiceMenu(value => !value) }, [])
+  const changeConsent = useCallback((value: boolean) => { update({ allowPublic: value }) }, [update])
   return <Modal open={open} onClose={props.onClose} title={t('communityPublishTitle')} closeLabel={t('close')}
     className={clsx(css.dialog)} contentClassName={clsx(css.dialogContent)} footer={<div className={css.actions}>
       {props.onOfficialCustomization === undefined ? null : <Button disabled={editingLocked}
@@ -70,7 +94,7 @@ export function CommunityDemandPublish(props: {
     }}>
       <label className={css.field} htmlFor={`${formId}-title`}><span>{t('titleLabel')}</span>
         <Input id={`${formId}-title`} value={draft.title} disabled={editingLocked} required
-          onChange={(event) => { update({ title: event.target.value }) }} /></label>
+          onChange={changeTitle} /></label>
       <label className={css.field} htmlFor={`${formId}-brief`}><span>{t('communityBrief')}</span>
         <textarea id={`${formId}-brief`} value={draft.brief} disabled={editingLocked} required rows={4}
           onChange={(event) => { update({ brief: event.target.value }) }} /></label>
@@ -78,17 +102,8 @@ export function CommunityDemandPublish(props: {
         <span>{t('communityPublicAttachments')}</span>
         <Button type="button" variant="outline" className={css.uploadTarget} disabled={uploadLocked}
           data-dragging={dragging && !uploadLocked} aria-labelledby={`${formId}-upload-label`}
-          aria-describedby={`${formId}-upload-hint`} onClick={() => { files.current?.click() }}
-          onDragOver={(event) => {
-            if (uploadLocked || !Array.from(event.dataTransfer.types).includes('Files')) return
-            event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDragging(true)
-          }} onDragLeave={(event) => {
-            if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
-            setDragging(false)
-          }} onDrop={(event) => {
-            event.preventDefault(); setDragging(false)
-            if (!uploadLocked && event.dataTransfer.files.length > 0) props.onAddAttachments(Array.from(event.dataTransfer.files))
-          }}>
+          aria-describedby={`${formId}-upload-hint`} onClick={chooseFiles}
+          onDragOver={dragOver} onDragLeave={dragLeave} onDrop={dropFiles}>
           <span className={css.uploadMediaIcons} aria-hidden="true">
             {allowsImages ? <FileTypeIcon kind="image" size={32} /> : null}
             {allowsVideos ? <FileTypeIcon kind="video" size={32} /> : null}
@@ -110,23 +125,23 @@ export function CommunityDemandPublish(props: {
       <div className={css.publishTerms} data-single={draft.expectedDeliveryDate === undefined}>
         <label className={css.field} htmlFor={`${formId}-budget`}><span>{t('communityBudget')}</span>
           <Input id={`${formId}-budget`} value={draft.publicBudget ?? ''} disabled={editingLocked} maxLength={100}
-            onChange={(event) => { update({ publicBudget: event.target.value }) }} /></label>
+            onChange={changeBudget} /></label>
         {draft.expectedDeliveryDate === undefined ? null : <label className={css.field} htmlFor={`${formId}-delivery`}>
           <span>{t('communityExpectedDelivery')}</span>
           <Input id={`${formId}-delivery`} type="date" value={draft.expectedDeliveryDate} disabled={editingLocked}
-            onChange={(event) => { update({ expectedDeliveryDate: event.target.value }) }} /></label>}
+            onChange={changeDate} /></label>}
       </div>
       {services.length === 0 ? null : <div className={css.field}>
         <span id={`${formId}-service`}>{t('communityService')}</span>
         <Menu open={serviceMenu && !editingLocked} portal selectedId={draft.serviceId}
           items={services.map(item => ({ id: item.id, label: item.label, disabled: item.disabled ?? false }))}
-          onClose={() => { setServiceMenu(false) }} onSelect={(id) => { update({ serviceId: id }); setServiceMenu(false) }}
+          onClose={closeServiceMenu} onSelect={selectService}
           anchor={<Button variant="outline" disabled={editingLocked} aria-labelledby={`${formId}-service ${formId}-service-value`}
-            aria-haspopup="menu" aria-expanded={serviceMenu && !editingLocked} onClick={() => { setServiceMenu(value => !value) }}>
+            aria-haspopup="menu" aria-expanded={serviceMenu && !editingLocked} onClick={toggleServiceMenu}>
             <span id={`${formId}-service-value`}>{selected?.label ?? t('communityChooseService')}</span></Button>} />
       </div>}
       <Checkbox checked={allowPublic} disabled={editingLocked} label={t('communityPublicConsent')}
-        onChange={(value) => { update({ allowPublic: value }) }} />
+        onChange={changeConsent} />
       <p className={css.note}>{t('communityPublicScope')}</p>
       {allowPublic ? <section className={css.preview} aria-label={t('communityPublicationPreview')}>
         <h3>{t('communityPublicationPreview')}</h3><strong>{draft.title}</strong><p className={css.brief}>{draft.brief}</p>

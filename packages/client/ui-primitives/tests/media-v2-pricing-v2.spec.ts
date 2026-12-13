@@ -1,6 +1,6 @@
 /** Strict typed retail rows; these are synthetic contracts, never real prices or qualification evidence. */
 import { expect, it } from 'vitest'
-import { parseMediaV2Catalog, readMediaV2SpecificationPricing } from '../src/media-v2-types.ts'
+import { parseMediaV2Catalog, readMediaV2SpecificationPricing } from '../src/client/media-v2-types.ts'
 
 const revision = 'a'.repeat(64)
 const row = { id: 'b'.repeat(64), parameters: { count: 1 }, billing_unit: 'per_call', quantity: 1,

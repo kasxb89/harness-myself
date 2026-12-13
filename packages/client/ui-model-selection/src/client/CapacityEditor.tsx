@@ -1,6 +1,7 @@
 /** Two explicit capacity preferences; blank fields continue following the platform. */
-import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useMemo, type ChangeEvent } from 'react'
+import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import css from './SettingsModelCatalog.module.css'
 
 /** The only user-owned fields the capacity form changes. */
@@ -30,7 +31,12 @@ export interface CapacityEditorProps extends PropsLocale<'model'> {
 export function CapacityEditor({
   open, model, values, maxima, busy, disabled, invalid, error, onChange, onSave, onReset, onClose, t,
 }: CapacityEditorProps) {
-  return <Modal open={open} onClose={busy ? () => {} : onClose}
+  const dismiss = useCallback(() => { if (!busy) onClose() }, [busy, onClose])
+  const fields = useMemo(() => (['contextWindow', 'maxTokens'] as const).map(field => ({
+    field,
+    change: (event: ChangeEvent<HTMLInputElement>) => { onChange(field, event.target.value) },
+  })), [onChange])
+  return <Modal open={open} onClose={dismiss}
     title={t('capacity.title')} description={model} closeLabel={t('capacity.close')}
     footer={<div className={css.editorActions}>
       <Button size="sm" variant="ghost" disabled={disabled || busy} onClick={onReset}>{t('capacity.reset')}</Button>
@@ -40,7 +46,7 @@ export function CapacityEditor({
       </Button>
     </div>}>
     <div className={css.editorFields}>
-      {(['contextWindow', 'maxTokens'] as const).map((field, index) => {
+      {fields.map(({ field, change }, index) => {
         const maximum = maxima[field]
         return <label key={field} className={css.editorField}>
           <span>{t(field === 'contextWindow' ? 'capacity.contextWindow' : 'capacity.maxTokens')}</span>
@@ -48,7 +54,7 @@ export function CapacityEditor({
             aria-label={t(field === 'contextWindow' ? 'capacity.contextWindow' : 'capacity.maxTokens')}
             data-modal-autofocus={index === 0 ? true : undefined}
             placeholder={t('capacity.followPlatform')}
-            onChange={(event) => { onChange(field, event.target.value) }} />
+            onChange={change} />
           <span className={css.limit}>{maximum === undefined ? t('capacity.unreported')
             : t('capacity.platformMax', { tokens: maximum })}</span>
         </label>

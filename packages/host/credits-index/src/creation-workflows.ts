@@ -126,8 +126,8 @@ const MEDIA_AGENT_WORKFLOW = [
  * Publish lazy creation skills through the existing optional skill registry.
  * @param ctx - Credits plugin context owning registration and its disposal.
  */
-export function registerCreationWorkflows(ctx: Context): void {
-  registerVideoGenerationIntent(ctx)
+export async function registerCreationWorkflows(ctx: Context): Promise<void> {
+  const intentReady = registerVideoGenerationIntent(ctx)
   ctx.inject(['skills'], (owner) => {
     owner.skills.register({
       name: 'yunshu-video-director',
@@ -154,4 +154,5 @@ export function registerCreationWorkflows(ctx: Context): void {
       content: MINIMAX_H3_PROMPT_GUIDANCE,
     })
   })
+  await intentReady
 }

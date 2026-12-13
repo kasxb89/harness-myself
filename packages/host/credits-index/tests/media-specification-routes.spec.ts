@@ -1,3 +1,9 @@
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { mountOwner, ownerFetch } from './fixtures/owner.ts'
+import { browserCookie } from '../../authentication-token/tests/entry-cookie.ts'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
@@ -15,7 +21,8 @@ import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import Tools from '@deepseek-ai/dsh-tools'
-import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
@@ -70,7 +77,7 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 async function post(base: string, path: string, body: object, headers: Record<string, string> = {}) {
-  return object(await (await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })).json())
+  return object(await (await ownerFetch(context!, base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })).json())
 }
 afterEach(async () => {
   await context?.fiber.dispose()
@@ -201,6 +208,9 @@ async function boot(visibleModels: readonly string[] = rows.map(row => row.model
   ])
   context = new Context()
   context.baseUrl = pathToFileURL(root).href + '/'
+  await context.plugin(PersistedSessionDataService)
+  await context.plugin(NativeToolRegistry)
+  await context.plugin(SessionProjectionRegistry)
   await context.plugin(Loader)
   context.loader.builtins.include = Include
   context.loader.internal = { version: 'v2', loadCache: new Map(),
@@ -226,6 +236,7 @@ async function boot(visibleModels: readonly string[] = rows.map(row => row.model
       ...retainedImage === undefined ? {} : { imagePollIntervalMs: 1 } } },
   ]))
   await profileComposition(context, root, configuration)
+  await mountOwner(context, root)
   expect([...context.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
   const base = `http://127.0.0.1:${context.webServer.port}/credits`
   if (!authenticated) return base
@@ -238,7 +249,7 @@ async function boot(visibleModels: readonly string[] = rows.map(row => row.model
 describe('complete media specifications through the shipped Host Loader', () => {
   it('limits signed-in creation menus to the account relay model directory without submitting generation', async () => {
     const base = await boot([imageId])
-    const current = object(await (await fetch(base + '/api/media/catalog')).json())
+    const current = object(await (await ownerFetch(context!, base + '/api/media/catalog')).json())
     expect(current.ok).toBe(true)
     const catalog = object(current.payload)
     expect(catalog.image).toEqual([expect.objectContaining({ id: imageId })])
@@ -246,14 +257,9 @@ describe('complete media specifications through the shipped Host Loader', () => 
     expect(catalog.audio).toEqual([])
     const active = context
     if (active === undefined) throw new Error('Expected current Host')
-    const login = new URL(active.connection.authenticatedUrl(new URL(base).origin))
-    const headers: Record<string, string> = {}
-    active.connection.authorizeIndex({ method: 'GET', url: login.pathname + login.search, headers: { host: login.host } }, {
-      writeHead(_status, values) { Object.assign(headers, values) }, end() {},
-    })
-    const cookie = headers['set-cookie']?.split(';')[0]
+    const cookie = await browserCookie(active, base)
     if (cookie === undefined) throw new Error('Expected authenticated Host cookie')
-    const preference = object(await (await fetch(base + '/api/media/preferences/catalog', { headers: { cookie } })).json())
+    const preference = object(await (await ownerFetch(context!, base + '/api/media/preferences/catalog', { headers: { cookie } })).json())
     expect(preference, JSON.stringify(preference)).toMatchObject({ ok: true })
     const defaults = object(object(preference.payload).defaults)
     expect(defaults.image).toMatchObject({ model: imageId, configured: true, available: true })
@@ -264,7 +270,7 @@ describe('complete media specifications through the shipped Host Loader', () => 
 
   it('keeps unsigned public draft menus available without reading a relay model list', async () => {
     const base = await boot([], false)
-    const current = object(await (await fetch(base + '/api/media/catalog')).json())
+    const current = object(await (await ownerFetch(context!, base + '/api/media/catalog')).json())
     expect(current.ok).toBe(true)
     const catalog = object(current.payload)
     expect(catalog.image).toEqual([expect.objectContaining({ id: imageId })])
@@ -358,7 +364,7 @@ describe('explicit image size declarations through the shipped Host Loader', () 
       n: { enum: [1] }, reference_images: { maxItems: 0 },
     } } }]
     const base = await boot([model], true, legacy)
-    const catalog = object(object(await (await fetch(base + '/api/media/catalog')).json()).payload)
+    const catalog = object(object(await (await ownerFetch(context!, base + '/api/media/catalog')).json()).payload)
     if (!Array.isArray(catalog.image)) throw new Error('Expected image catalog')
     expect(catalog.image).toHaveLength(1)
     const capability = object(catalog.image[0])
@@ -459,17 +465,13 @@ describe('retained image recovery through the shipped Host HTTP and file IO', ()
     const base = await boot([row.model_name], true, [row], { body: 'gateway-error', bytes: pngBytes, unknownReads: 1 })
     const active = context, root = directory
     if (active === undefined || root === undefined) throw new Error('Expected active Host and isolated files')
-    active.sessions.create(SessionId(sessionId), { meta: { cwd: await realpath(root) } })
-    const login = new URL(active.connection.authenticatedUrl(new URL(base).origin)), headers: Record<string, string> = {}
-    active.connection.authorizeIndex({ method: 'GET', url: login.pathname + login.search, headers: { host: login.host } }, {
-      writeHead(_status, values) { Object.assign(headers, values) }, end() {},
-    })
-    const cookie = headers['set-cookie']?.split(';')[0]
+    await createLiveSession(active, { id: SessionId(sessionId), meta: { cwd: await realpath(root) } })
+    const cookie = await browserCookie(active, base)
     if (cookie === undefined) throw new Error('Expected authenticated Host cookie')
     const result = await post(base, '/api/image/generate', { session_id: sessionId, account_id: '7', model: row.model_name,
       prompt: 'One synthetic YCAPI recovery image' }, { cookie })
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, submission_state: 'completed', task_id: retainedTaskId })
-    const projects = object(object(await (await fetch(base + '/api/creative/projects?session_id=' + sessionId,
+    const projects = object(object(await (await ownerFetch(context!, base + '/api/creative/projects?session_id=' + sessionId,
       { headers: { cookie } })).json()).payload).projects
     if (!Array.isArray(projects)) throw new Error('Expected client project projection')
     const project = projects.map(object).find(value => value.id === result.plan_id)
@@ -537,12 +539,7 @@ describe('retained image recovery through the shipped Host HTTP and file IO', ()
     if (active === undefined || root === undefined || address === undefined || address === null || typeof address === 'string') {
       throw new Error('Expected current Host, private directory and loopback listener')
     }
-    const login = new URL(active.connection.authenticatedUrl(new URL(base).origin))
-    const authorization: Record<string, string> = {}
-    active.connection.authorizeIndex({ method: 'GET', url: login.pathname + login.search, headers: { host: login.host } }, {
-      writeHead(_status, values) { Object.assign(authorization, values) }, end() {},
-    })
-    const cookie = authorization['set-cookie']?.split(';')[0]
+    const cookie = await browserCookie(active, base)
     if (cookie === undefined) throw new Error('Expected authenticated Host cookie')
     const owner = { accountId: '7', sessionFingerprint: createHash('sha256').update('fixture-access').digest('hex'),
       sessionId: 'original-image-chat', workspaceRoot: await realpath(root) }
@@ -582,7 +579,7 @@ describe('retained image recovery through the shipped Host HTTP and file IO', ()
     expect(recovering, JSON.stringify(recovering)).toMatchObject({ ok: true })
     let completed: Record<string, unknown> = {}
     await expect.poll(async () => {
-      completed = object(await (await fetch(base + '/api/creative/projects?session_id=' + owner.sessionId, { headers: { cookie } })).json())
+      completed = object(await (await ownerFetch(context!, base + '/api/creative/projects?session_id=' + owner.sessionId, { headers: { cookie } })).json())
       const projects = object(completed.payload).projects
       if (!Array.isArray(projects)) throw new Error('Expected projects from the actual Host route')
       const project = projects.map(object).find(value => value.id === operation.projectId)
@@ -937,12 +934,8 @@ describe.skipIf(observedEditFixtures.length === 0)('actual gateway image-edit de
     const active = context, root = directory
     if (active === undefined || root === undefined) throw new Error('Expected isolated client Host')
     const sessionId = 'observed-image-edit-client'
-    active.sessions.create(SessionId(sessionId), { meta: { cwd: await realpath(root) } })
-    const login = new URL(active.connection.authenticatedUrl(new URL(base).origin)), headers: Record<string, string> = {}
-    active.connection.authorizeIndex({ method: 'GET', url: login.pathname + login.search, headers: { host: login.host } }, {
-      writeHead(_status, values) { Object.assign(headers, values) }, end() {},
-    })
-    const cookie = headers['set-cookie']?.split(';')[0]
+    await createLiveSession(active, { id: SessionId(sessionId), meta: { cwd: await realpath(root) } })
+    const cookie = await browserCookie(active, base)
     if (cookie === undefined) throw new Error('Expected authenticated client cookie')
     const refs = join(root, 'credits', 'refs')
     await mkdir(refs, { recursive: true })
@@ -964,7 +957,7 @@ describe.skipIf(observedEditFixtures.length === 0)('actual gateway image-edit de
     if (typeof payload.path !== 'string') throw new Error('Expected saved original image path')
     const savedHash = createHash('sha256').update(await readFile(payload.path)).digest('hex')
     expect(savedHash).toBe(fixture.image_sha256)
-    const listing = object(object(await (await fetch(base + '/api/creative/projects?session_id=' + sessionId, { headers: { cookie } })).json()).payload)
+    const listing = object(object(await (await ownerFetch(context!, base + '/api/creative/projects?session_id=' + sessionId, { headers: { cookie } })).json()).payload)
     if (!Array.isArray(listing.projects)) throw new Error('Expected visible image project')
     const project = listing.projects.map(object).find(project => project.id === result.plan_id)
     expect(project).toMatchObject({ kind: 'image', tasks: [expect.objectContaining({ status: 'completed' })] })

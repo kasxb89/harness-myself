@@ -1,14 +1,39 @@
 /** Shared presentation inside the demand page; no transport or business state. */
-import type { ReactNode } from 'react'
+import { useCallback, type ComponentProps, type ReactNode } from 'react'
 import {
-  Button, IconNewChatOutlineRegular, IconUserOutlineRegular, IconUsersOutlineRegular, IconChecklistOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+  Button, Pill, IconNewChatOutlineRegular, IconUserOutlineRegular, IconUsersOutlineRegular, IconChecklistOutlineRegular,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { DemandEngineer, DemandPageProps, DemandServiceProfile, DemandStatus } from './types.ts'
 import type { DemandLocaleKey } from './locales.ts'
 import css from './DemandPage.module.css'
 
 /** The locale seat supplied by the page's own registration. */
 export type DemandTranslate = DemandPageProps['t']
+
+interface Choice<T> {
+  item: T
+  onChoose: (item: T) => void
+}
+
+/**
+ * Bind a row action to the displayed record, keeping its identity out of the DOM.
+ * @param props - Row identity, owner action and button presentation.
+ * @returns A button tied to the current row.
+ */
+export function DemandRowButton<T>({ item, onChoose, ...button }: Choice<T> & Omit<ComponentProps<typeof Button>, 'onClick'>): ReactNode {
+  const choose = useCallback(() => { onChoose(item) }, [item, onChoose])
+  return <Button {...button} onClick={choose} />
+}
+
+/**
+ * Keep a filter's typed value, including a nullable all-categories choice.
+ * @param props - Current value, filtering command and pill presentation.
+ * @returns The filter with its own stable click handler.
+ */
+export function DemandFilterPill<T>({ item, onChoose, ...pill }: Choice<T> & Omit<ComponentProps<typeof Pill>, 'onClick'>): ReactNode {
+  const choose = useCallback(() => { onChoose(item) }, [item, onChoose])
+  return <Pill {...pill} onClick={choose} />
+}
 
 const statusKeys: Record<DemandStatus, DemandLocaleKey> = {
   pending: 'statusPending', communicating: 'statusCommunicating', in_progress: 'statusInProgress',

@@ -1,3 +1,7 @@
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { mountOwner, ownerFetch } from './fixtures/owner.ts'
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -153,6 +157,9 @@ async function boot(options: {
   ].join('\n'))
   context = new Context()
   context.baseUrl = pathToFileURL(root).href + '/'
+  await context.plugin(PersistedSessionDataService)
+  await context.plugin(SessionProjectionRegistry)
+  await context.plugin(NativeToolRegistry)
   await context.plugin(Loader)
   context.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
@@ -180,6 +187,7 @@ async function boot(options: {
   } as NonNullable<typeof context.loader.internal>
   await context.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
   await context.loader.await()
+  await mountOwner(context, root)
   expect([...context.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
   return { base: `http://127.0.0.1:${String(context.webServer.port)}`, stateDir }
 }
@@ -192,7 +200,7 @@ function input(): Record<string, unknown> {
 async function post(
   base: string, body: Record<string, unknown>, headers: Record<string, string> = {},
 ): Promise<Record<string, unknown> | null> {
-  const response = await fetch(`${base}/credits/api/prompt/assist`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
+  const response = await ownerFetch(context!, `${base}/credits/api/prompt/assist`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
   expect(response.headers.get('cache-control')).toBe('no-store')
   return object(await response.json())
 }
@@ -398,7 +406,7 @@ describe('prompt assistance through the real Loader and account-owned HTTP route
     const sessionFile = join(stateDir, 'session.json')
     const original = await readFile(sessionFile)
     duringCompletion = async () => {
-      const logout = await fetch(`${base}/credits/api/session/logout`, { method: 'POST' })
+      const logout = await ownerFetch(context!, `${base}/credits/api/session/logout`, { method: 'POST' })
       await logout.body?.cancel()
       await writeFile(sessionFile, original, { mode: 0o600 })
     }
@@ -458,10 +466,10 @@ describe('prompt assistance through the real Loader and account-owned HTTP route
         expect((await stat(join(auditDir, entry, 'request.json'))).mode & 0o777).toBe(0o600)
       }
     }
-    expect((await fetch(`${base}/credits/api/prompt/assist`, { method: 'POST', headers: { origin: 'https://untrusted.example' }, body: JSON.stringify(input()) })).status).toBe(403)
+    expect((await ownerFetch(context!, `${base}/credits/api/prompt/assist`, { method: 'POST', headers: { origin: 'https://untrusted.example' }, body: JSON.stringify(input()) })).status).toBe(403)
     const fiber = [...(context?.loader.entries() ?? [])].find(entry => entry.options.name === '@deepseek-ai/dsh-credits-index')?.fiber
     await fiber?.dispose()
-    expect((await fetch(`${base}/credits/api/prompt/assist`, { method: 'POST', body: JSON.stringify(input()) })).status).toBe(404)
+    expect((await ownerFetch(context!, `${base}/credits/api/prompt/assist`, { method: 'POST', body: JSON.stringify(input()) })).status).toBe(404)
   })
 
   it.each([
@@ -644,7 +652,7 @@ describe('prompt assistance through the real Loader and account-owned HTTP route
     const { base, stateDir } = await boot()
     mode = 'timeout'
     const controller = new AbortController()
-    const pending = fetch(`${base}/credits/api/prompt/assist`, {
+    const pending = ownerFetch(context!, `${base}/credits/api/prompt/assist`, {
       method: 'POST', body: JSON.stringify(input()), signal: controller.signal,
     })
     const rejected = expect(pending).rejects.toThrow()
@@ -667,12 +675,13 @@ describe('prompt assistance through the real Loader and account-owned HTTP route
     const fiber = [...(context?.loader.entries() ?? [])].find(entry => entry.options.name === '@deepseek-ai/dsh-credits-index')?.fiber
     await fiber?.dispose()
     expect(await second).toMatchObject({ ok: false, code: 'PROMPT_ASSIST_RESULT_UNKNOWN' })
-    expect((await fetch(`${base}/credits/api/prompt/assist`, { method: 'POST' })).status).toBe(404)
+    expect((await ownerFetch(context!, `${base}/credits/api/prompt/assist`, { method: 'POST' })).status).toBe(404)
   })
 
   it.each([false, true])('retains account relay credentials only after a same-account refresh (mismatch: %s)', async (mismatch) => {
-    const { base, stateDir } = await boot({ renew: true })
+    // Credential refresh may start during Host activation, before the first route request.
     mode = mismatch ? 'refresh-account-mismatch' : 'success'
+    const { base, stateDir } = await boot({ renew: true })
     expect(await post(base, input())).toMatchObject(mismatch ? { ok: false, code: 'SESSION_REQUIRED' } : { ok: true })
     await expect.poll(() => calls.some(call => call.path === '/api/user/auth/refresh')).toBe(true)
     const sessionFile = join(stateDir, 'session.json')

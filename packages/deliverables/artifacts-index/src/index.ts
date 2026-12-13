@@ -18,7 +18,8 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
-import type {} from '@deepseek-ai/dsh-tools/types'
+import type {} from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-tool-registry-ptc'
 import type {} from '@deepseek-ai/dsh-tool-present/types'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import z from '@deepseek-ai/schemastery'
@@ -457,12 +458,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const unregister = ctx.webServer.register({
       kind: 'prefix',
       path: ROUTE_PREFIX,
-      handler: async (request, response) => {
+      handler: async (request, response, peer) => {
+        if (peer?.principal.kind !== 'owner' || peer.signal.aborted) {
+          json(response, 403, { code: 'ARTIFACT_AUTH_REQUIRED' })
+          return
+        }
         const disconnected = new AbortController()
         const stop = (): void => { disconnected.abort() }
         request.once('aborted', stop)
         response.once('close', stop)
-        const signal = AbortSignal.any([lifetime.signal, disconnected.signal])
+        const signal = AbortSignal.any([lifetime.signal, disconnected.signal, peer.signal])
         const operation = (async () => {
           try {
             if (!originAllowed(request)) {

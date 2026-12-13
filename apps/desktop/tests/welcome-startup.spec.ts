@@ -1,4 +1,6 @@
-vi.mock('../src/web-document.ts', () => ({ authenticateWebHost: async () => 'test-cookie', serveWebDocument: vi.fn(), forwardWebRequest: vi.fn() }))
+vi.mock('../src/web-document.ts', () => ({
+  serveWebDocument: vi.fn(), forwardWebRequest: vi.fn(), removeLegacyHostCookies: async () => {},
+}))
 /** Welcome startup uses the Host before transitioning to the workspace. */
 
 import { afterEach, expect, it, vi } from 'vitest'
@@ -24,7 +26,7 @@ const state = vi.hoisted(() => ({
   }),
   quit: vi.fn(),
   dialogShow: vi.fn(),
-  startHost: vi.fn().mockResolvedValue({ url: 'http://127.0.0.1:3080/?token=test', injections: [] }),
+  startHost: vi.fn().mockResolvedValue({ url: 'http://127.0.0.1:3080/', injections: [], authenticationCookie: 'dsh-desktop-session=fixture' }),
   stopHost: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   loadWorkspace: vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined),
   showWorkspace: vi.fn(),
@@ -36,6 +38,7 @@ const state = vi.hoisted(() => ({
   welcomeClosed: [] as (() => void)[],
   welcomeLocale: undefined as DesktopLocale | undefined,
   preference: 'zh',
+  themePreference: 'system',
   hasApiKey: false,
   loggedIn: false,
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -44,7 +47,7 @@ const state = vi.hoisted(() => ({
   windowOptions: undefined as BrowserWindowConstructorOptions | undefined,
   menu: vi.fn(),
   operations: undefined as WelcomeOperations | undefined,
-  nativeTheme: { themeSource: 'system', shouldUseDarkColors: false },
+  nativeTheme: { themeSource: 'system', shouldUseDarkColors: false, on: vi.fn(), removeListener: vi.fn() },
 }))
 
 vi.mock('../src/crash-report.ts', async importOriginal => ({
@@ -91,13 +94,14 @@ vi.mock('electron', () => ({
     moveTop = state.moveTopWorkspace
     hide = vi.fn()
     destroy = vi.fn()
+    setBackgroundColor = vi.fn()
     show = state.showWorkspace
     showInactive = state.showInactiveWorkspace
     async loadURL(url: string) { state.contents = this.webContents; await state.loadWorkspace(url); this.ready?.() }
   },
-  net: { fetch: vi.fn() },
   nativeTheme: state.nativeTheme,
   session: { defaultSession: {
+    on: vi.fn(), cookies: {},
     setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(), webRequest: { onBeforeSendHeaders: vi.fn() },
   } },
   protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
@@ -130,50 +134,57 @@ vi.mock('../src/host-process.ts', () => ({
     fetch() {
       return Promise.resolve(Response.json({
         loggedIn: state.loggedIn, hasApiKey: state.hasApiKey, writable: true, localePreference: state.preference,
+        themePreference: state.themePreference,
       }))
     }
   },
 }))
-vi.mock('../src/welcome-backend.ts', async importOriginal => ({
-  connectDesktopWelcome: async () => {
-    if (state.realWelcome) {
-      const original = await importOriginal<typeof import('../src/welcome-backend.ts')>()
-      const actual = await original.connectDesktopWelcome('http://127.0.0.1:3080/', async (input, init) => {
-        if (new URL(input).pathname === '/credits/api/session') return state.sessionRead()
-        if (init?.method !== 'POST') return new Response('owned index')
-        if (typeof init.body !== 'string') throw new Error('fixture RPC requires a JSON string')
-        const { rpcId, method } = JSON.parse(init.body) as { rpcId: string; method: string }
-        return Response.json({ type: 'server-response', rpcId, result: { ok: true,
-          value: method === 'settings/describe' ? { namespaces: [{ ns: 'locale', value: { preference: 'zh' } }] } : false } })
-      })
-      return { ...actual, account: { ...actual.account, watch: (
-        listener: (value: AccountView) => void, _failed: () => void, expired: () => void,
-      ) => {
-        state.accountListener = listener
-        state.expiryListener = expired
-        return () => {}
-      } } }
-    }
-    return {
-      dispose: () => {},
-      analyticsEnabled: async () => false,
-      readLocalePreference: async () => state.preference,
-      read: async () => {
-        await state.beforeRead()
-        return { loggedIn: state.loggedIn, hasApiKey: state.hasApiKey, writable: true, localePreference: state.preference }
-      },
-      save: async () => ({ ok: true }),
-      account: {
-        watch: (listener: (value: AccountView) => void, _failed: () => void, expired: () => void) => {
+vi.mock('../src/welcome-backend.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../src/welcome-backend.ts')>()
+  return {
+    connectDesktopWelcome: () => {
+      if (state.realWelcome) {
+        const actual = original.connectDesktopWelcome('http://127.0.0.1:3080/', 'dsh-desktop-session=fixture', async (input, init) => {
+          if (new URL(input).pathname === '/credits/api/session') return state.sessionRead()
+          if (init?.method !== 'POST') return new Response('owned index')
+          if (typeof init.body !== 'string') throw new Error('fixture RPC requires a JSON string')
+          const { rpcId, method } = JSON.parse(init.body) as { rpcId: string; method: string }
+          return Response.json({ type: 'server-response', rpcId, result: { ok: true,
+            value: method === 'settings/describe' ? { namespaces: [{ ns: 'locale', value: { preference: 'zh' } }] } : false } })
+        })
+        return { ...actual, account: { ...actual.account, watch: (
+          listener: (value: AccountView) => void, _failed: () => void, expired: () => void,
+        ) => {
           state.accountListener = listener
           state.expiryListener = expired
           return () => {}
+        } } }
+      }
+      return {
+        dispose: () => {},
+        analyticsEnabled: async () => false,
+        readLocalePreference: async () => state.preference,
+        read: async () => {
+          await state.beforeRead()
+          return {
+            loggedIn: state.loggedIn, hasApiKey: state.hasApiKey, writable: true,
+            localePreference: state.preference, themePreference: state.themePreference,
+          }
         },
-        state: state.accountState,
-      },
-    }
-  },
-}))
+        save: async () => ({ ok: true }),
+        account: {
+          watch: (listener: (value: AccountView) => void, _failed: () => void, expired: () => void) => {
+            state.accountListener = listener
+            state.expiryListener = expired
+            return () => {}
+          },
+          state: state.accountState,
+        },
+      }
+    },
+  }
+})
+vi.mock('../src/locale-cache.ts', () => ({ readDesktopLocaleCache: () => undefined, writeDesktopLocaleCache: vi.fn() }))
 vi.mock('node:fs/promises', async importOriginal => ({
   ...await importOriginal<typeof import('node:fs/promises')>(),
   readFile: vi.fn(async () => '{}'),
@@ -314,6 +325,7 @@ it.each([false, true])('starts welcome onboarding without carrying update focus 
   vi.resetModules()
   vi.clearAllMocks()
   state.preference = 'zh'
+  state.themePreference = updated ? 'dark' : 'light'
   state.hasApiKey = false
   state.loggedIn = false
   state.operations = undefined
@@ -333,7 +345,10 @@ it.each([false, true])('starts welcome onboarding without carrying update focus 
   const reading = Promise.withResolvers<undefined>()
   const loading = Promise.withResolvers<undefined>()
   state.beforeRead.mockReturnValueOnce(reading.promise)
-  state.beforeWelcome.mockReturnValueOnce(loading.promise)
+  state.beforeWelcome.mockImplementationOnce(async () => {
+    expect(state.nativeTheme.themeSource).toBe(state.themePreference)
+    await loading.promise
+  })
   const activate = () => {
     state.appListeners.get('second-instance')!()
     state.appListeners.get('open-url')!({ preventDefault: vi.fn() }, 'dsh://open')

@@ -1,7 +1,7 @@
 /** Actual saved media, localized facts and explicit generation states. */
-import { useEffect, useState, type ReactNode } from 'react'
-import { appPath, ImageLightbox, StateDot, VideoPlayer, type StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { appPath, ImageLightbox, StateDot, VideoPlayer, type StateDotState } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { CreativeOutput, CreativeStatus } from '@deepseek-ai/dsh-credits-index/src/creative-types.ts'
 import type {} from './locales.ts'
 import css from './CreativeBody.module.css'
@@ -37,16 +37,18 @@ export function SavedMedia({ output, visible, t }: { output: CreativeOutput; vis
   const frames = output.kind === 'video' ? output.frames ?? [] : []
   useEffect(() => { setFailed(false); setPreview(null) }, [output.url])
   useEffect(() => { if (!visible) setPreview(null) }, [visible])
+  const failMedia = useCallback(() => { setFailed(true) }, [])
+  const closePreview = useCallback(() => { setPreview(null) }, [])
   return <figure className={css.media} data-creative-output={output.kind}>
     {failed ? <p className={css.notice}>{t('mediaFailed')}</p>
       : output.kind === 'image'
         ? <button type="button" className={css.imageButton} aria-label={t('preview')}
           onClick={() => { setPreview({ url: output.url, name: output.name }) }}>
-          <img src={appPath(output.url)} alt={output.name} loading="lazy" onError={() => { setFailed(true) }} />
+          <img src={appPath(output.url)} alt={output.name} loading="lazy" onError={failMedia} />
         </button>
         : output.kind === 'video'
           ? <VideoPlayer controls preload="metadata" src={appPath(output.url)} poster={output.posterUrl === undefined ? undefined : appPath(output.posterUrl)} aria-label={output.name}
-            onError={() => { setFailed(true) }} />
+            onError={failMedia} />
           : <audio controls preload="metadata" src={appPath(output.url)} aria-label={output.name} onError={() => { setFailed(true) }} />}
     <figcaption className={css.mediaFooter}>
       <span className={css.mediaName}>{output.name}</span>
@@ -62,6 +64,6 @@ export function SavedMedia({ output, visible, t }: { output: CreativeOutput; vis
       </figure>)}</div>
     </> : <p className={css.notice}>{t(output.previewUnavailable === true ? 'framesUnavailable' : 'framePending')}</p>)}
     {preview !== null && <ImageLightbox src={appPath(preview.url)} alt={preview.name}
-      labels={{ dialog: t('preview'), close: t('close') }} onClose={() => { setPreview(null) }} />}
+      labels={{ dialog: t('preview'), close: t('close') }} onClose={closePreview} />}
   </figure>
 }

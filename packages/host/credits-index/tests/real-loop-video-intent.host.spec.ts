@@ -1,4 +1,6 @@
 /** Video request ownership through production loop admission and tool scheduling. */
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -8,7 +10,8 @@ import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import type {} from '@deepseek-ai/dsh-subagent'
 import LlmRuntime, { LlmAdapter, ToolCallId, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -21,6 +24,7 @@ import Subprocess from '@deepseek-ai/dsh-subprocess-local'
 import Sandbox from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
+import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
 import NodePtcRuntime from '@deepseek-ai/dsh-ptc-runtime-node'
 import { JobId } from '@deepseek-ai/dsh-jobs'
 import { CreativeStore } from '../src/creative-store.ts'
@@ -95,6 +99,7 @@ async function boot(mode: 'native' | 'ptc' = 'native', restore?: { directory: st
   const ctx = new Context()
   cleanup.push(async () => { await ctx.fiber.dispose() })
   await ctx.plugin(LlmRuntime)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
@@ -106,7 +111,9 @@ async function boot(mode: 'native' | 'ptc' = 'native', restore?: { directory: st
     await ctx.plugin(WorkingDirectory)
     await ctx.plugin(NodePtcRuntime)
   }
-  await ctx.plugin(Tools, { mode })
+  await ctx.plugin(Tools)
+  if (mode === 'ptc') await ctx.plugin(PtcToolRegistry, {})
+  else await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(LocalJobs)
   await ctx.plugin(JobTools, { completionDelivery: 'quiet' })
@@ -160,10 +167,10 @@ async function boot(mode: 'native' | 'ptc' = 'native', restore?: { directory: st
   const creative = new CreativeStore({ directory: join(directory, 'creative'), current: async () => identity,
     video: (id, owner) => readVideoProject(options, id, owner.sessionId, owner.workspaceRoot, owner) })
   options.creative = creative
-  registerVideoGenerationIntent(ctx)
+  await registerVideoGenerationIntent(ctx)
   registerCreativeTools(ctx, creative, async () => identity)
   registerVideoProjectTools(ctx, options)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   const script: ScriptStep[] = []
   ctx.llm.registerAdapter(['local-script'], new ScriptAdapter(script))
   const agent = restore === undefined
@@ -667,7 +674,7 @@ describe('production AgentLoop human video request ownership', () => {
 
   it('does not treat a delegated child user-labelled message as a new human work source', async () => {
     const f = await boot()
-    const child = (await f.ctx.agents.create({ sessionId: SessionId('delegated-video-child'), parentAgent: f.agent,
+    const child = (await f.ctx.agents.create({ sessionId: SessionId('delegated-video-child'),
       meta: { cwd: f.workspace, origin: 'subagent', parentSession: f.agent.id },
       agentOptions: { provider: 'local-script', model: 'local-script' } })).agent
     f.script.push(() => toolReply('child-prepare', 'prepare_video_works', { count: 3 }), finalReply)

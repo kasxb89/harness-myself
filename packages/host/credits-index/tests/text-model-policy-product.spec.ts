@@ -1,3 +1,5 @@
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { randomBytes } from 'node:crypto'
@@ -15,9 +17,10 @@ import WebServer from '@deepseek-ai/dsh-host-webserver'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import LlmRuntime, { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
-import AgentRegistry, { installModelSelection, type Agent, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import * as PiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import * as Credits from '../src/index.ts'
@@ -111,6 +114,8 @@ async function boot(options: { declaration?: Record<string, unknown>; toolRound?
     ['@deepseek-ai/dsh-agent-loop', AgentLoop], ['@deepseek-ai/dsh-llm-pi-ai', PiAi], ['@deepseek-ai/dsh-credits-index', Credits],
   ])
   ctx.baseUrl = pathToFileURL(directory).href + '/'
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   ctx.loader.internal = { version: 'v2', loadCache: new Map(), async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {
@@ -121,7 +126,7 @@ async function boot(options: { declaration?: Record<string, unknown>; toolRound?
   await writeFile(config, JSON.stringify([
     { name: '@deepseek-ai/dsh-host-webserver', config: { host: '127.0.0.1', port: 0 } }, { name: '@deepseek-ai/dsh-tools' }, { name: '@deepseek-ai/dsh-system-prompt' },
     { name: '@deepseek-ai/dsh-credentials-local', config: { path: join(directory, 'credentials.yaml'), dshHome: directory, watch: false } },
-    { name: '@deepseek-ai/dsh-llm' }, { name: '@deepseek-ai/dsh-session' }, { name: '@deepseek-ai/dsh-session-projection' }, { name: '@deepseek-ai/dsh-agent' }, { name: '@deepseek-ai/dsh-agent-loop', config: { agents: [] } },
+    { name: '@deepseek-ai/dsh-llm' }, { name: '@deepseek-ai/dsh-session' }, { name: '@deepseek-ai/dsh-session-projection' }, { name: '@deepseek-ai/dsh-agent' }, { name: '@deepseek-ai/dsh-agent-loop' },
     { name: '@deepseek-ai/dsh-llm-pi-ai', config: { providers: { 'yunshu-local': { api: 'openai-completions', baseURL: api + '/v1', apiKeyEnv: reference,
       models: models.map(({ id }) => ({ id })) } } } },
     { name: '@deepseek-ai/dsh-credits-index', config: { stateDir: state, newApiBaseUrl: api, relayTokenEnv: reference,
@@ -159,10 +164,8 @@ describe('declared text policy through the complete credits Host and actual Pi t
   it('keeps a smaller explicit output budget and restores normal tools after switching to an undeclared model', async () => {
     const f = await boot()
     const agent = await f.create('product-switch', plain, 2048)
-    const ref: ModelSelectionRef = { current: { provider: 'yunshu-local', model: plain }, assembled: undefined }
-    installModelSelection(agent.ctx, ref)
     f.send(agent, '先进行纯文本交流。'); await agent.whenIdle()
-    ref.current = { provider: 'yunshu-local', model: legacy }
+    agent.model.select({ provider: 'yunshu-local', model: legacy })
     f.send(agent, '继续交流。'); await agent.whenIdle()
     expect(f.calls).toHaveLength(2)
     expect(f.calls.map(request => request.max_tokens)).toEqual([2048, 2048])
@@ -219,6 +222,7 @@ describe('version2 positive capability through actual product composition', () =
     expect(end?.type === 'turn/end' && end.data.reason.kind === 'error' ? end.data.reason.error.code : undefined)
       .toBe('MODEL_CAPABILITY_INPUT_UNAVAILABLE')
     expect(image.content.some(block => block.type === 'image')).toBe(true)
+    expect(blocked.inbox.nextTurn).toEqual([image])
     let executions = 0
     f.ctx.effect(() => f.ctx.tools.register(defineTool({ name: 'capability_echo', description: 'Echo the local file-handle probe.', parameters: {},
       output: { schema: { type: 'string' }, render: (_args, result) => [{ type: 'text', text: result }] },
@@ -262,9 +266,7 @@ describe('version2 positive capability through actual product composition', () =
       async execute() { executions += 1; return 'always-on-echo-4826' },
     })))
     const agent = await f.create('v2-always-on-high-auto', plain, 2048)
-    const selection: ModelSelectionRef = { current: { provider: 'yunshu-local', model: plain, reasoningEffort: ReasoningEffortId('high') },
-      assembled: undefined }
-    installModelSelection(agent.ctx, selection)
+    agent.model.select({ provider: 'yunshu-local', model: plain, reasoningEffort: ReasoningEffortId('high') })
     f.send(agent, 'Call capability_echo once at the selected effort and report the result.')
     await agent.whenIdle()
     expect(executions).toBe(1)
@@ -276,7 +278,7 @@ describe('version2 positive capability through actual product composition', () =
     }
     expect(JSON.stringify(f.calls[1]?.messages)).toContain('always-on-echo-4826')
     expect(JSON.stringify(f.calls[0]?.messages)).toContain('Reasoning is always on; no off control is offered.')
-    selection.current = { provider: 'yunshu-local', model: plain }
+    agent.model.select({ provider: 'yunshu-local', model: plain })
     f.send(agent, 'Continue with Auto on the same model.')
     await agent.whenIdle()
     expect(f.calls).toHaveLength(3)

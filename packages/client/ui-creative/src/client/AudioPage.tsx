@@ -1,8 +1,8 @@
 /** Main AI creation speech panel using the ordinary account and conversation sources. @module */
-import { useId, type ReactNode } from 'react'
+import { useCallback, useId, type ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime, StandardSourceBinding } from '@deepseek-ai/dsh-client-ui-slots'
-import { SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime, StandardSourceBinding } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {} from '@deepseek-ai/dsh-client-ui-credits/client'
 import { AudioCreation } from './AudioCreation.tsx'
 import type {} from './locales.ts'
@@ -22,6 +22,7 @@ export type AudioPageProps = PropsRuntime<'main'> & PropsLocale<'creative'> & In
 export function AudioPage(props: AudioPageProps): ReactNode {
   const tabsId = useId()
   const sessionId = props.useCreationSession(value => value.key)
+  const switchMode = useCallback((value: string) => { if (value === 'image') props.openImage(); else if (value === 'video') props.openVideo() }, [props])
   const accountId = props.useCreditsSession(value => value.session?.signedIn === true ? value.session.account?.id ?? null : null)
   const epoch = props.useCreditsSession(value => value.accountEpoch)
   const t = props.t
@@ -30,7 +31,7 @@ export function AudioPage(props: AudioPageProps): ReactNode {
       <header className={css.header}><h1 className={css.title}>{t('audio.creationTitle')}</h1>
         <SegmentedControl id={tabsId} label={t('audio.modes')} value="audio"
           options={[{ value: 'image', label: t('kind.image') }, { value: 'video', label: t('kind.video') }, { value: 'audio', label: t('kind.audio') }]}
-          onChange={(value) => { if (value === 'image') props.openImage(); else if (value === 'video') props.openVideo() }} />
+          onChange={switchMode} />
       </header>
       {accountId === null ? <p>{t('signedOut')}</p> : sessionId === undefined ? <p>{t('chooseSession')}</p>
         : <AudioCreation key={`${accountId}:${epoch}:${sessionId}`} sessionId={sessionId} t={t} expanded />}

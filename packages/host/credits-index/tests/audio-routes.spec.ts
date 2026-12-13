@@ -1,3 +1,9 @@
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { mountOwner, ownerFetch } from './fixtures/owner.ts'
+import { tokenEntryUrl } from '../../authentication-token/tests/entry-cookie.ts'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -17,7 +23,8 @@ import LlmRuntime from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import * as Credits from '../src/index.ts'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import type { ArtifactStorageService, ArtifactWriteRequest } from '@deepseek-ai/dsh-artifacts-index'
 import { audioRequestFingerprint, type AudioRequest } from '../src/audio-generation.ts'
@@ -50,7 +57,7 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 async function post(base: string, path: string, body: object, cookie?: string, signal?: AbortSignal) {
-  return object(await (await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json',
+  return object(await (await ownerFetch(context!, base + path, { method: 'POST', headers: { 'content-type': 'application/json',
     ...cookie === undefined ? {} : { cookie } }, body: JSON.stringify(body), ...signal === undefined ? {} : { signal } })).json())
 }
 async function get(base: string, path: string, cookie: string) {
@@ -197,14 +204,12 @@ async function boot(managedOutput = false) {
     ['@deepseek-ai/dsh-fs-local', LocalFileSystem], ['@deepseek-ai/dsh-credits-index', Credits],
     ['@deepseek-ai/dsh-session', SessionStore], ['@deepseek-ai/dsh-client-connection', Connection],
     ['fixture-audio-output', { name: 'fixture-audio-output', apply(ctx: Context) { ctx.provide('artifactStorage', storage) } }],
-    ['fixture-audio-auth-index', { name: 'fixture-audio-auth-index', inject: ['webServer', 'connection'], apply(ctx: Context) {
-      ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/', handler: (request, response) => {
-        if (ctx.connection.authorizeIndex(request, response)) response.end('ready')
-      } }), 'audio fixture browser authentication')
-    } }],
   ])
   context = new Context()
   context.baseUrl = pathToFileURL(root).href + '/'
+  await context.plugin(PersistedSessionDataService)
+  await context.plugin(NativeToolRegistry)
+  await context.plugin(SessionProjectionRegistry)
   await context.plugin(Loader)
   context.loader.builtins.include = Include
   context.loader.internal = { version: 'v2', loadCache: new Map(),
@@ -219,7 +224,7 @@ async function boot(managedOutput = false) {
     { name: '@deepseek-ai/dsh-tools' }, { name: '@deepseek-ai/dsh-system-prompt' },
     { name: '@deepseek-ai/dsh-fs-local', config: { cwd: root } },
     { name: '@deepseek-ai/dsh-credentials-local', config: { path: join(root, 'credentials.yaml'), dshHome: root, watch: false } },
-    { name: '@deepseek-ai/dsh-session' }, { name: '@deepseek-ai/dsh-client-connection' }, { name: 'fixture-audio-auth-index' },
+    { name: '@deepseek-ai/dsh-session' }, { name: '@deepseek-ai/dsh-client-connection' },
     ...managedOutput ? [{ name: 'fixture-audio-output' }] : [],
     { name: '@deepseek-ai/dsh-llm' },
     { name: '@deepseek-ai/dsh-llm-pi-ai', config: { providers: { 'yunshu-local': {
@@ -229,12 +234,13 @@ async function boot(managedOutput = false) {
       relayTokenEnv: reference, accountReadMinIntervalMs: 0, accountReadFailureCooldownMs: 1, mediaCatalogCacheTtlMs: 0 } },
   ]))
   await profileComposition(context, root, configuration)
+  await mountOwner(context, root)
   expect([...context.loader.entries()].filter(entry => entry.fiber === undefined && !entry.disabled)).toEqual([])
   const base = `http://127.0.0.1:${context.webServer.port}/credits`
   await signIn(base)
-  context.sessions.create(SessionId(sessionId), { meta: { cwd: root } })
-  context.sessions.create(SessionId('audio-other-chat'), { meta: { cwd: root } })
-  const authorization = await fetch(context.connection.authenticatedUrl(new URL(base).origin + '/'), { redirect: 'manual' })
+  await createLiveSession(context, { id: SessionId(sessionId), meta: { cwd: root } })
+  await createLiveSession(context, { id: SessionId('audio-other-chat'), meta: { cwd: root } })
+  const authorization = await fetch(tokenEntryUrl(context, new URL(base).origin + '/'), { redirect: 'manual' })
   const cookie = authorization.headers.get('set-cookie')?.split(';')[0]
   if (cookie === undefined) throw new Error('Expected authenticated Host cookie')
   const models = await get(base, '/api/audio/models', cookie)
@@ -385,7 +391,9 @@ describe('speech through the real authenticated Host Loader', () => {
   it('rejects missing Host authentication, stale account selection and expired estimates before any speech dispatch', async () => {
     const { base, cookie, accountId } = await boot()
     const body = { account_id: accountId, session_id: sessionId, ...request }
-    expect(await post(base, '/api/audio/quote', body)).toMatchObject({ ok: false, code: 'CREATIVE_HOST_AUTH_REQUIRED' })
+    const anonymous = await fetch(base + '/api/audio/quote', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    expect(anonymous.status).toBe(401)
+    expect(await anonymous.text()).toBe('unauthorized')
     const estimate = await post(base, '/api/audio/quote', body, cookie)
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
     expect(await post(base, '/api/audio/generate', { ...body, quote_id: object(estimate.quote).quote_id, submission_id: randomUUID() }, cookie))

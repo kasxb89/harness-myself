@@ -8,11 +8,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type {
-  ContinuableCreateSpec,
-  SubagentCapabilities,
-  SubagentProvider,
-} from '@deepseek-ai/dsh-subagent'
+import type { SubagentCapabilities, SubagentProvider } from '@deepseek-ai/dsh-subagent'
 
 export const name = 'subagent-spawn-in-process'
 // `tools` is deliberately not injected: the child factory already provides it during setup,
@@ -33,27 +29,20 @@ export const Config: z<Config> = z.object({
  * The spawn provider. Supports every start-time capability: `depthLimit` (it
  * constructs the child, so it can enforce a recursion cap), `outputSchema`
  * (the scoped structured runtime), `agentOptions` (merged over the parent
- * route), and `toolFilter`/`persona` (scoped `restrict()` and a scoped
- * shadowing persona section, applied in the child's creation window).
+ * route). The selected preset owns persona and tool composition.
  */
 class SpawnInProcessProvider implements SubagentProvider {
   readonly capabilities: SubagentCapabilities = {
     agentOptions: true,
+    agentPreset: true,
     outputSchema: true,
     depthLimit: true,
-    toolFilter: true,
-    persona: true,
   }
   // Context contract: a spawned child starts fresh — it never sees the parent conversation.
   readonly inheritsParentContext = false
+  readonly continuable = true
 
   constructor(readonly name: string) {}
-
-  prepareContinuable(): Promise<ContinuableCreateSpec> {
-    // A spawned child starts fresh, so it contributes no seed; the continuation
-    // manager owns every later operation on it.
-    return Promise.resolve({})
-  }
 }
 
 export function apply(ctx: Context, config: Config): void {

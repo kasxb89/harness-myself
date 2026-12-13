@@ -1,7 +1,7 @@
 /** Optional media viewer for the public better-sidebar 0.19.1/0.25 custom-loader API. */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId, WorkspaceSource } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { pathPartsOf } from '@deepseek-ai/dsh-util-workspace-path'
@@ -78,9 +78,11 @@ function LegacyMediaBody(props: { readonly data: LegacyMediaLoad; readonly t: Tr
     })
     return () => { controller.abort() }
   }, [attempt, pending, props.data])
+  const ignoreMediaEvent = useCallback(() => {}, [])
+  const reload = useCallback(() => { setAttempt(value => value + 1) }, [])
   return <MediaPlayer key={attempt} name={props.data.name} revision={String(attempt)}
     signal={props.data.signal} file={pending ? undefined : prepared.file} pending={pending} t={props.t}
-    loaded={() => {}} failed={() => {}} reload={() => { setAttempt(value => value + 1) }} />
+    loaded={ignoreMediaEvent} failed={ignoreMediaEvent} reload={reload} />
 }
 
 /**
@@ -93,7 +95,7 @@ export function registerLegacyMediaViewer(ctx: Context, extensions: readonly str
     const candidate: unknown = scope.get('betterSidebar')
     if (!isLegacyViewerService(candidate)) return
     const service = candidate
-    const t = scope.locale.bind('sidebarMedia')
+    const viewerLocale: PropsLocale<'sidebarMedia'> = { t: scope.locale.bind('sidebarMedia') }
     scope.effect(() => {
       const controller = new AbortController()
       let loadSequence = 0
@@ -113,7 +115,7 @@ export function registerLegacyMediaViewer(ctx: Context, extensions: readonly str
         return request
       }
       const unregister = service.registerFileViewer({
-        id: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/media', title: () => t('title'),
+        id: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/media', title: () => viewerLocale.t('title'),
         exts: extensions, priority: 10, fetchStrategy: 'custom',
         load: async (path, address, hostSignal) => {
           const signal = hostSignal === undefined ? controller.signal : AbortSignal.any([controller.signal, hostSignal])
@@ -125,7 +127,7 @@ export function registerLegacyMediaViewer(ctx: Context, extensions: readonly str
         },
         component: ({ customData }) => {
           if (!(customData instanceof LegacyMediaLoad)) throw new Error('document-media: invalid legacy loader result')
-          return <LegacyMediaBody key={customData.id} data={customData} t={t} />
+          return <LegacyMediaBody key={customData.id} data={customData} t={viewerLocale.t} />
         },
       })
       return async () => {
