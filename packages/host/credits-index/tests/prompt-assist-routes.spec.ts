@@ -16,7 +16,7 @@ import Tools from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/types'
 import * as Credits from '../src/index.ts'
-import { CREATION_LANGUAGE_GUIDANCE, VIDEO_DIRECTOR_PROMPT } from '../src/creation-workflows.ts'
+import { CREATION_LANGUAGE_GUIDANCE, MEDIA_REVISION_GUIDANCE, VIDEO_DIRECTOR_PROMPT } from '../src/creation-workflows.ts'
 import { COMMUNITY_VIDEO_DIRECTION } from '../src/creation-director-knowledge.ts'
 import { MINIMAX_H3_PROMPT_GUIDANCE } from '../src/video-prompt-format.ts'
 
@@ -230,6 +230,7 @@ describe('prompt assistance through the real Loader and account-owned HTTP route
     const system = object(messages[0])?.content
     expect(typeof system).toBe('string')
     expect(system).toContain(CREATION_LANGUAGE_GUIDANCE)
+    expect(system).toContain(MEDIA_REVISION_GUIDANCE)
     expect(system).not.toContain('Use the language of the draft or revision feedback')
     expect(system).not.toContain('unless the selected generation model requires another structural language')
     if (usesDirector) {

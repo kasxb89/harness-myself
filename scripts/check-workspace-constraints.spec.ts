@@ -54,6 +54,13 @@ describe('private product package constraints', () => {
       expect(checkWorkspaceManifest({ dir, manifest })).toEqual([])
     })
 
+    it('keeps workspace source out of private Desktop tarballs', () => {
+      const files = manifest.files ?? []
+      expect(files).not.toContain('src')
+      expect(checkWorkspaceManifest({ dir, manifest: { ...manifest, files: [...files, 'src'] } }))
+        .toEqual([expect.stringContaining('package.json files must be')])
+    })
+
     it.each([undefined, false])('requires private:true instead of %s', (privateValue) => {
       const changed = { ...manifest }
       if (privateValue === undefined) delete changed.private

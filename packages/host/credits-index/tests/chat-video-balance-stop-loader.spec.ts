@@ -92,6 +92,7 @@ async function boot(script: (StreamChunk[] | JobOutputScript)[], ptc = false, qu
   }))
   let rejectedCode: string | undefined = 'INSUFFICIENT_BALANCE'
   let rejectInJob = false
+  const attemptedDurations: number[] = []
   let preflights = 0
   let submissions = 0
   let preflightGate: (() => Promise<void>) | undefined
@@ -115,6 +116,7 @@ async function boot(script: (StreamChunk[] | JobOutputScript)[], ptc = false, qu
     editor: () => ({ preflight: async () => {}, probe: async () => ({ durationSeconds: 5 }),
       compose: async () => { throw new Error('A running task must not be composed') } }),
     chatModelChoice: async (input) => {
+      attemptedDurations.push(input.totalDurationSeconds)
       preflights++
       await preflightGate?.()
       if (rejectedCode !== undefined) throw new CreativeError(rejectedCode, 400, rejectedCode === 'INSUFFICIENT_BALANCE'
@@ -219,7 +221,7 @@ async function boot(script: (StreamChunk[] | JobOutputScript)[], ptc = false, qu
   const send = (agent: Agent, text = '生成一个视频') => {
     agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
   }
-  return { ctx, directory, workspace, adapter, create, send, options,
+  return { ctx, directory, workspace, adapter, create, send, options, attemptedDurations,
     get preflights() { return preflights }, get submissions() { return submissions },
     allow: () => { rejectedCode = undefined; rejectInJob = false }, unrelated: () => { rejectedCode = 'OTHER_FAILURE' },
     failInJob: () => { rejectedCode = undefined; rejectInJob = true },
@@ -280,6 +282,41 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
       actionRequired: { code: 'INSUFFICIENT_BALANCE', scope } })
     expect(value).toHaveProperty('work_id', expect.stringMatching(/^vw_/u))
     expect(value).toHaveProperty('work_request_id', expect.stringMatching(/^vr_/u))
+  })
+
+  it('replans 2*15 after a rejected 30s request while keeping both balance checks and no provider calls', async () => {
+    const f = await boot([
+      toolCallResponse('first', 'generate_video_project', { prompt: '海边日落', total_duration_seconds: 30 }),
+      toolCallResponse('list', 'prepare_video_works', { count: 2 }),
+      (ctx, id) => {
+        const agent = ctx.agents.get(id)
+        const event = agent?.session.snapshotEvents().findLast(item => item.type === 'tool/result')
+        const block = event?.type === 'tool/result' ? event.data.message.content[0] : undefined
+        if (block?.type !== 'text') throw new Error('Missing prepared works')
+        const result = JSON.parse(block.text) as { pending_work_ids: string[] }
+        expect(result.pending_work_ids).toHaveLength(2)
+        return toolCallResponse('revised', 'generate_video_project', { prompt: '海边日落', work_id: result.pending_work_ids[0] })
+      },
+    ])
+    const agent = await f.create('funding-revision')
+    f.send(agent, '生成30s的视频，海边日落')
+    await agent.whenIdle()
+    f.send(agent, '2*15的吧')
+    await agent.whenIdle()
+    expect(f.attemptedDurations).toEqual([30, 15])
+    expect(f.submissions).toBe(0)
+    expect(f.adapter.requests).toHaveLength(3)
+    const trace = agent.session.snapshotEvents().flatMap<unknown>((event) => {
+      if (event.type === 'user/message') return [event.data.content[0]?.type === 'text' ? event.data.content[0].text : '']
+      if (event.type === 'tool/call') return [event.data.name]
+      if (event.type === 'tool/result') return [event.data.meta]
+      return []
+    })
+    const stop = { actionRequired: { code: 'INSUFFICIENT_BALANCE', scope } }
+    expect(trace).toEqual([
+      '生成30s的视频，海边日落', 'generate_video_project', stop,
+      '2*15的吧', 'prepare_video_works', {}, 'generate_video_project', stop,
+    ])
   })
 
   it('stops a second call in the same batch before another preflight or upstream submission', async () => {
@@ -361,7 +398,7 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
       ? [{ content: message.content, isError: message.isError }] : [])
     expect(modelResults(restored)).toEqual(modelResults(expected))
     expect(deriveReplayScript(restoredEvents)).toHaveLength(1)
-    expect(recordedSession(saved, f.workspace)).toBe(selected)
+    await expect(recordedSession(saved, f.workspace)).toMatchFileSnapshot('./expected/chat-video-balance-stop/replayed.expected.jsonl')
   })
 
   it('replays recorded image and speech funding results with their original recovery facts', async () => {
@@ -407,7 +444,7 @@ describe('balance failure through Loader, Agent, video tools and jobs', () => {
     const toolMessages = (session: Session) => session.deriveMessages().flatMap(message => message.role === 'tool'
       ? [{ content: message.content, isError: message.isError }] : [])
     expect(toolMessages(restored)).toEqual(toolMessages(expected))
-    expect(recordedSession(saved, f.workspace)).toBe(selected)
+    await expect(recordedSession(saved, f.workspace)).toMatchFileSnapshot('./expected/media-balance-feedback/replayed.expected.jsonl')
   })
 
   it('runs already queued independent human input without cancelling or parking it', async () => {

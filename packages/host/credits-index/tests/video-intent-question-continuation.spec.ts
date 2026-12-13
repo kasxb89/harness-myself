@@ -70,6 +70,29 @@ describe('video requests continued by an answered pending question', () => {
     expect(state.continuedQuestions).toEqual([])
   })
 
+  it.each([
+    { selected: ['2*15的吧'], revisedSeconds: 15 },
+    { selected: [], custom: '改成2条15秒', revisedSeconds: 15 },
+    { selected: ['继续'], revisedSeconds: undefined },
+    { selected: ['2*15', '3*10'], revisedSeconds: undefined },
+  ])('reads only the chosen timing, preserving the original 30s request: $selected', ({ selected, custom, revisedSeconds }) => {
+    const session = sessionFixture()
+    session.append('turn/start', { turn: 1 })
+    const request = human(session, '生成30s的视频')
+    const callId = ToolCallId('ask-timing')
+    nativeQuestion(session, callId)
+    laterTurn(session)
+    session.append('user/message', createUserMessage({ source: { kind: 'user-question-reply', callId, outcome: 'answered' },
+      content: [{ type: 'text', text: JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user_question', callId,
+        questions: [{ id: 'timing', question: '要改成3条10秒吗？' }], answers: [{ id: 'timing', selected, custom }] }) }] }),
+    { surfaceOp: 'append' })
+    generate(session)
+    const state = fold(session)
+    expect(state.requests).toHaveLength(1)
+    expect(state.requests[0]).toMatchObject({ messageId: request.id, requestedDurationSeconds: 30 })
+    expect(state.activeHumanRevision?.revisedSeconds).toBe(revisedSeconds)
+  })
+
   it('continues an attributed PTC question without promoting tool-returned text into a human request', () => {
     const session = sessionFixture()
     session.append('turn/start', { turn: 1 })

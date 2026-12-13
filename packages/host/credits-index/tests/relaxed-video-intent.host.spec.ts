@@ -163,6 +163,42 @@ describe('human sources through the production AgentLoop', () => {
     },
   )
 
+  it.each(['2*15的吧', '那就 2 × 15 秒吧', '改成2x15s', '改成两条15秒的吧', '2条，每条15秒'])(
+    'interprets a revised per-work duration in the same chat without granting additional work: %s', async (reply) => {
+      const f = await harness()
+      await f.send('用H3生成一条30s的视频，768P')
+      const revised = await f.send(reply, true)
+      expect(f.captured[0]).toMatchObject({
+        grant: { messageId: revised.id, sourceSeq: f.sourceSeq(revised.id), turn: 2 },
+        requestedDurationSeconds: 15, requestedModel: 'MiniMax-H3', requestedResolution: '768P',
+      })
+      expect(f.captured[0]?.grant).not.toHaveProperty('maxWorks')
+    },
+  )
+
+  it.each(['不要2*15的吧', '如果2*15呢？', '“2*15的吧”', '改提示词2*15', '2*15还是3*10', '生成1280×720视频'])(
+    'does not convert unrelated, quoted or ambiguous text into paid video parameters: %s', async (reply) => {
+      const f = await harness()
+      await f.send('用H3生成30s视频')
+      await f.send(reply, true)
+      expect(f.captured[0]?.requestedDurationSeconds).toBeUndefined()
+    },
+  )
+
+  it('keeps the existing duration for on-screen text containing multiplication', async () => {
+    const f = await harness()
+    await f.send('用H3生成30s视频')
+    await f.send('字幕写2*15', true)
+    expect(f.captured[0]?.requestedDurationSeconds).toBe(30)
+  })
+
+  it('does not read bare arithmetic as video timing without a matching video context', async () => {
+    const f = await harness()
+    await f.send('列出可用的图片模型')
+    await f.send('2*15的吧', true)
+    expect(f.captured[0]?.requestedDurationSeconds).toBeUndefined()
+  })
+
   it('retains the finished duration while treating shot counts only as context hints', async () => {
     const f = await harness()
     await f.send('生成一条30秒视频')

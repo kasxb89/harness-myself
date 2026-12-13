@@ -198,7 +198,9 @@ const evidenceSchema = z.object({
 const continuedQuestionSchema = z.object({
   callId: z.string().min(1), messageId: z.string().min(1), rootCallSeq: z.number().int().nonnegative(),
 }).strict()
-const humanRevisionSchema = z.object({ messageId: z.string().min(1), seq: z.number().int().nonnegative() }).strict()
+const humanRevisionSchema = z.object({
+  messageId: z.string().min(1), seq: z.number().int().nonnegative(), revisedSeconds: z.number().positive().optional(),
+}).strict()
 const stateSchema = z.object({
   inherited: z.number().int().nonnegative(), delegated: z.boolean(), turn: z.number().int().nonnegative(),
   activeMessageId: z.string().min(1).optional(),
@@ -321,6 +323,56 @@ function retainPendingQuestion(
     && value.rootCallSeq === question.rootCallSeq) ? state.continuedQuestions : [...state.continuedQuestions, question]
 }
 
+/**
+ * Read a single answer admitted by the real question owner. Ignore the model's question and unchosen options.
+ * @param text - Committed answer envelope.
+ * @param callId - Pending question identifier from the message source.
+ * @returns One selected label or custom answer, or undefined for malformed or ambiguous replies.
+ */
+export function singleMediaAnswer(text: string, callId: string): string | undefined {
+  let value: unknown
+  try { value = JSON.parse(text) } catch { return undefined }
+  if (!record(value) || value.kind !== 'answer_to_pending_question' || value.tool !== 'ask_user_question'
+    || value.callId !== callId || !Array.isArray(value.answers) || value.answers.length !== 1) return undefined
+  const answer: unknown = value.answers[0]
+  if (!record(answer) || !Array.isArray(answer.selected)) return undefined
+  const choices: unknown[] = answer.selected
+  if (answer.custom !== undefined && answer.custom !== '') {
+    return choices.length === 0 && typeof answer.custom === 'string' ? answer.custom : undefined
+  }
+  return choices.length === 1 && typeof choices[0] === 'string' ? choices[0] : undefined
+}
+
+function timingText(text: string): string {
+  return text.normalize('NFKC').trim().replace(/[。.!！]+$/u, '')
+    .replace(/^(?:那就|那|就)?\s*(?:改成|改为|换成|做成|调整为|做|生成)?\s*/u, '')
+}
+
+/**
+ * Recognize a whole timing reply separately from a resolution or prompt fragment.
+ * @param text - The newly admitted human message.
+ * @returns Candidate factors only, without authorizing a work count.
+ */
+export function videoTimingFactors(text: string): { count: number; seconds: number; hasUnit: boolean } | undefined {
+  const match = /^([1-9]\d?)\s*[*×x]\s*([1-9]\d{0,2})\s*(秒钟?|s)?(?:的)?(?:吧)?$/iu.exec(timingText(text))
+  if (match === null) return undefined
+  return { count: Number(match[1]), seconds: Number(match[2]), hasUnit: match[3] !== undefined }
+}
+
+function revisedVideoSeconds(text: string, priorSeconds?: number): number | undefined {
+  if (priorSeconds === undefined) return undefined
+  const factors = videoTimingFactors(text)
+  if (factors !== undefined) {
+    // Bare factors only mean timing when they account for the prior duration.
+    if (!factors.hasUnit && factors.count * factors.seconds !== priorSeconds) return undefined
+    return factors.seconds
+  }
+  const value = timingText(text)
+  const works = new RegExp('^' + NUMBER + '\\s*(?:条|支|个)(?:视频|成片)?\\s*[,，]?\\s*(?:每(?:条|支|个))?\\s*'
+    + '(' + NUMBER + ')\\s*(?:秒钟?|s)(?:的)?(?:视频|成片)?(?:吧)?$', 'iu').exec(value)
+  return countOf(works?.[1])
+}
+
 type VideoFollowup = Partial<Pick<z.infer<typeof requestSchema>,
   'requestedResolution' | 'requestedDurationSeconds' | 'requestedModel'>>
 
@@ -376,25 +428,27 @@ function isExternalNotice(kind: string): boolean { return kind === 'agent-messag
 
 /** Existing-event fold; it adds no Session vocabulary or model-supplied authorization. */
 export const videoGenerationIntentProjection = {
-  key: 'videoGenerationIntent', stateVersion: 14, stateSchema,
+  key: 'videoGenerationIntent', stateVersion: 15, stateSchema,
   init: (header, inherited) => ({ inherited, delegated: header.origin === 'subagent', turn: 0,
     nativeHeads: [], requests: [], calls: [], evidence: [], continuedQuestions: [] }),
   apply(state, event) {
     if (event.seq < state.inherited || state.delegated) return state
     if (event.type === 'turn/start') return { ...state, turn: event.data.turn, activeMessageId: undefined, activeHumanRevision: undefined }
     if (event.type === 'user/message' && event.data.source.kind === 'user') {
-      if ('principal' in event.data.source && event.data.source.principal !== undefined) {
+      if ('principal' in event.data.source) {
         return { ...state, activeMessageId: undefined, activeHumanRevision: undefined, continuationMessageId: undefined }
       }
       const text = event.data.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
       const prior = state.requests.findLast(request => request.messageId === state.continuationMessageId)
+      const revision = revisedVideoSeconds(text, prior?.requestedDurationSeconds)
       const followup = prior === undefined ? undefined : humanVideoFollowup(text)
-      const requestedResolution = humanVideoResolution(text) ?? followup?.requestedResolution
-        ?? (followup === undefined ? undefined : prior?.requestedResolution)
-      const requestedDurationSeconds = humanVideoDurationSeconds(text) ?? followup?.requestedDurationSeconds
-        ?? (followup === undefined ? undefined : prior?.requestedDurationSeconds)
-      const requestedModel = humanVideoModel(text) ?? followup?.requestedModel
-        ?? (followup === undefined ? undefined : prior?.requestedModel)
+      const inherited = revision !== undefined || followup !== undefined ? prior : undefined
+      const requestedResolution = revision === undefined
+        ? humanVideoResolution(text) ?? followup?.requestedResolution ?? inherited?.requestedResolution
+        : inherited?.requestedResolution
+      const requestedDurationSeconds = revision ?? humanVideoDurationSeconds(text) ?? followup?.requestedDurationSeconds
+        ?? inherited?.requestedDurationSeconds
+      const requestedModel = humanVideoModel(text) ?? followup?.requestedModel ?? inherited?.requestedModel
       return { ...state, activeMessageId: event.data.id, continuationMessageId: event.data.id,
         activeHumanRevision: { messageId: event.data.id, seq: event.seq },
         requests: [...state.requests, { messageId: event.data.id, sourceSeq: event.seq, turn: state.turn,
@@ -407,9 +461,14 @@ export const videoGenerationIntentProjection = {
       const matching = state.continuedQuestions.filter(question => question.callId === callId)
       const question = matching.length === 1 ? matching[0] : undefined
       const request = state.requests.findLast(request => request.messageId === question?.messageId)
+      const block = event.data.content[0]
+      const answer = event.data.content.length === 1 && block?.type === 'text'
+        ? singleMediaAnswer(block.text, callId) : undefined
+      const revisedSeconds = answer === undefined ? undefined : revisedVideoSeconds(answer, request?.requestedDurationSeconds)
       return { ...state,
         ...(question !== undefined && request !== undefined && state.continuationMessageId === request.messageId
-          ? { activeMessageId: request.messageId, activeHumanRevision: { messageId: event.data.id, seq: event.seq } } : {}),
+          ? { activeMessageId: request.messageId, activeHumanRevision: { messageId: event.data.id, seq: event.seq,
+            ...revisedSeconds === undefined ? {} : { revisedSeconds } } } : {}),
         continuedQuestions: state.continuedQuestions.filter(question => question.callId !== callId) }
     }
     if (event.type === 'user/message' && isExternalNotice(event.data.source.kind)) {
@@ -500,11 +559,14 @@ export function videoGenerationIntentOf(exec: ToolExecution): VideoGenerationInt
   const request = state?.requests.find(request => request.messageId === identity.messageId)
   if (state === undefined || request === undefined) return undefined
   const requestedResolution = request.requestedResolution
+  const duration = identity.humanRevision?.revisedSeconds ?? request.requestedDurationSeconds
   return { grant: { schema: 1, messageId: request.messageId, sourceSeq: request.sourceSeq,
     turn: request.turn, callId: exec.callId, rootCallId: exec.rootCallId, rootCallSeq: identity.rootCallSeq },
-  ...identity.humanRevision === undefined ? {} : { humanRevision: identity.humanRevision },
+  ...identity.humanRevision === undefined ? {} : {
+    humanRevision: { messageId: identity.humanRevision.messageId, seq: identity.humanRevision.seq },
+  },
   ...requestedResolution === undefined ? {} : { requestedResolution },
-  ...request.requestedDurationSeconds === undefined ? {} : { requestedDurationSeconds: request.requestedDurationSeconds },
+  ...duration === undefined ? {} : { requestedDurationSeconds: duration },
   ...request.requestedModel === undefined ? {} : { requestedModel: request.requestedModel }, calls: state.calls, evidence: state.evidence }
 }
 
@@ -536,7 +598,7 @@ interface ExecutionOwner {
   readonly projection: ProjectionHandle<VideoIntentState>
   readonly messageId: string
   readonly rootCallSeq: number
-  readonly humanRevision?: { readonly messageId: string; readonly seq: number }
+  readonly humanRevision?: z.infer<typeof humanRevisionSchema>
 }
 const executionOwners = new WeakMap<Context, Map<ToolExecutionToken, ExecutionOwner>>()
 

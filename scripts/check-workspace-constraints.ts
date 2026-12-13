@@ -435,7 +435,8 @@ export function expectedDshPackageFiles(manifest: PackageManifest, detailFiles: 
       // resolves, and that map resolves the Host method through `src`.
       ? ['lib/typert.remote-client.js', 'lib/typert.remote-client.d.ts', 'lib/typert.remote-client.d.ts.map']
       : [],
-    'src',
+    // Desktop packs private Yunshu workspaces separately and rejects source in their tarballs.
+    ...manifest.name !== undefined && Object.values(PRIVATE_PRODUCT_PACKAGES).includes(manifest.name) ? [] : ['src'],
   ]
 }
 

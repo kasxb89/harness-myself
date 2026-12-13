@@ -60,8 +60,7 @@
     "lib/index.js",
     "lib/types/**/*.d.ts",
     "lib/types/**/*.d.ts.map",
-    "lib/**/*.js.map",
-    "src"
+    "lib/**/*.js.map"
   ],
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-client-connection": {

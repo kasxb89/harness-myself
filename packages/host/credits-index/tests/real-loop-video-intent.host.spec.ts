@@ -689,7 +689,7 @@ describe('production AgentLoop human video request ownership', () => {
     const f = await boot('ptc')
     f.script.push(() => toolReply('ptc-question', 'run_code', {
       description: '询问视频风格',
-      code: 'return await tools.ask_user_question({questions:[{id:"style",question:"沿用美剧风格吗？",options:[{label:"是"}]}]});',
+      code: 'inspect(await tools.ask_user_question({questions:[{id:"style",question:"沿用美剧风格吗？",options:[{label:"是"}]}]}));',
     }), finalReply)
     await f.human('生成一条30s的美剧视频')
     const pending = f.result('ptc-question')
@@ -701,7 +701,7 @@ describe('production AgentLoop human video request ownership', () => {
     }
     f.script.push(() => toolReply('ptc-generation', 'run_code', {
       description: '创建并生成一条30秒成片',
-      code: `const plan=await tools.update_creation_plan(${JSON.stringify(plan)}); return await tools.generate_video_project({...${JSON.stringify(generationArgs)},plan_id:plan.plan_id,shot_ids:["shot_01","shot_02"]});`,
+      code: `const plan=await tools.update_creation_plan(${JSON.stringify(plan)}); inspect(await tools.generate_video_project({...${JSON.stringify(generationArgs)},plan_id:plan.plan_id,shot_ids:["shot_01","shot_02"]}));`,
     }), finalReply)
     expect(f.ctx.userQuestions.answer(f.agent, ToolCallId(pending.callId), {
       answers: [{ id: 'style', selected: ['是'] }],

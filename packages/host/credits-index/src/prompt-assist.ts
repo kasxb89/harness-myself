@@ -7,7 +7,7 @@ import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/typ
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { apiUrl } from './api-url.ts'
 import { isAccountBalanceRejection } from './account-balance.ts'
-import { CREATION_LANGUAGE_GUIDANCE, VIDEO_DIRECTOR_PROMPT } from './creation-workflows.ts'
+import { CREATION_LANGUAGE_GUIDANCE, MEDIA_REVISION_GUIDANCE, VIDEO_DIRECTOR_PROMPT } from './creation-workflows.ts'
 import { videoPromptFormatGuidance } from './video-prompt-format.ts'
 
 /** Browser-owned draft and revision feedback; model routing remains host-owned. */
@@ -258,6 +258,7 @@ export async function assistPrompt(options: PromptAssistOptions): Promise<Prompt
     'Preserve the user’s intended subject and constraints; add concrete composition, lighting, style, and useful detail.',
     input.kind === 'video' ? VIDEO_DIRECTOR_PROMPT : [
       CREATION_LANGUAGE_GUIDANCE,
+      MEDIA_REVISION_GUIDANCE,
       'For images, describe the subject, composition, lighting, material, and visual style coherently with the supplied generation parameters.',
       '多参考图时按实际 @图片编号和原文件名区分主体、身份、构图及画风用途，明确各自采用与排除的细节；不要将多个角色混成同一个人，也不要虚构缺失图片。',
     ].join('\n'),

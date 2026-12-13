@@ -19,6 +19,13 @@ it('publishes four lazy creation skills and removes them with their owner', asyn
     expect(summary).toMatchObject({ source: 'bundled', invocation: { modelInvocable: true, userInvocable: true } })
     expect(summary).not.toHaveProperty('content')
   }
+  for (const name of ['yunshu-video-director', 'yunshu-reference-replica', 'yunshu-media-agent']) {
+    const content = (await ctx.skills.get(name))?.content
+    expect(content).toContain('沿用原主体、情节、参考素材及未修改的约束')
+    expect(content).toContain('30秒视频改成“2*15的吧”指两条各15秒')
+    expect(content).toContain('全部作品合计费用和余额')
+    expect(content).toContain('已受理或结果未知时只按原任务编号查询')
+  }
   const skill = await ctx.skills.get('yunshu-video-director')
   expect(skill?.content).toContain(VIDEO_DIRECTOR_PROMPT)
   expect(skill?.content).toContain(CREATION_LANGUAGE_GUIDANCE)

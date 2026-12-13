@@ -26,6 +26,7 @@ import * as ToolFs from '@deepseek-ai/dsh-tool-fs'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import FileSystem from '@deepseek-ai/dsh-fs-local'
 import Attachments from '@deepseek-ai/dsh-attachment-local'
+import { JobId } from '@deepseek-ai/dsh-jobs'
 import LocalJobs from '@deepseek-ai/dsh-jobs-local'
 import * as JobTools from '@deepseek-ai/dsh-tool-jobs'
 import { deriveReplayScript, parseSessionLog } from '@deepseek-ai/dsh-llm-replay'
@@ -51,6 +52,13 @@ afterEach(async () => {
 })
 
 class VisionAdapter extends MockAdapter {
+  beforeResponse?: () => Promise<void>
+
+  override async * stream(options: GenerateOptions) {
+    await this.beforeResponse?.()
+    yield * super.stream(options)
+  }
+
   override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
     return { ...await super.resolveModel(provider, model), inputModalities: ['text', 'image'] }
   }
@@ -300,7 +308,16 @@ it('confirms the retained plan, binds image/video roles and saves the same V2 op
       } }),
     toolCallResponse('quoted-plan', 'get_creation_plan', { plan_id: planId }),
     () => toolCallResponse('motion-generate', 'generate_media_operation', { client_operation_id: f.result('motion-quote').client_operation_id }),
-    () => toolCallResponse('motion-progress', 'job_output', { job_id: f.result('motion-generate').job_id, wait: true }),
+    () => {
+      // Background job_output is a snapshot even with wait:true. Let the synthetic lost acknowledgement
+      // settle before asking for recovery, which must still query the same operation exactly as before.
+      const job = JobId(String(f.result('motion-generate').job_id))
+      f.adapter.beforeResponse = async () => {
+        delete f.adapter.beforeResponse
+        await f.ctx.jobs.wait(job, 2_000, f.agent.id)
+      }
+      return toolCallResponse('motion-progress', 'job_output', { job_id: job, wait: true })
+    },
     () => toolCallResponse('motion-recover', 'query_media_operation', { client_operation_id: f.result('motion-quote').client_operation_id }),
     toolCallResponse('delivered-plan', 'get_creation_plan', { plan_id: planId }),
     textResponse('已查询原操作并保存原视频；未另建作品或重复提交。声音与完整动作效果仍需实际验收。'),

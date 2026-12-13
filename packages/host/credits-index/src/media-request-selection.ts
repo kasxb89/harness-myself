@@ -10,7 +10,7 @@ import type { ImageParams, MediaSpecification, ModelCapability, VideoParams } fr
 import { canonicalMediaSpecification, imageSpecifications, resolveMediaSpecification } from './media-request-specification.ts'
 import { mediaPreferenceSelectionSchema, validateMediaPreference, type MediaPreferencesStore } from './media-preferences.ts'
 import type { MediaPreferenceSelection, MediaRequestSelection } from './media-preferences-types.ts'
-import { humanVideoDurationSeconds, videoGenerationIntentOf } from './video-generation-intent.ts'
+import { humanVideoDurationSeconds, singleMediaAnswer, videoGenerationIntentOf, videoTimingFactors } from './video-generation-intent.ts'
 
 const selection = mediaPreferenceSelectionSchema
 const snapshotSchema: z.ZodType<MediaRequestSelection> = z.intersection(
@@ -29,15 +29,16 @@ const stateSchema: z.ZodType<RequestSelectionState> = z.object({ selections: z.r
 
 /** Required execution metadata is read only through the registered incremental projection. */
 export const mediaRequestSelectionProjection: ProjectionDefinition<'mediaRequestSelections', RequestSelectionState> = {
-  key: 'mediaRequestSelections', stateVersion: 3, stateSchema, init: () => ({ selections: {}, humans: [] }),
+  key: 'mediaRequestSelections', stateVersion: 4, stateSchema, init: () => ({ selections: {}, humans: [] }),
   apply(state, event) {
     if (event.type === 'media/request-selection') return { ...state, selections: { ...state.selections,
       [event.data.requestId]: event.data } }
     if (event.type !== 'user/message' || event.data.source.kind !== 'user' && event.data.source.kind !== 'user-question-reply') return state
     const source = event.data.source
-    if ('principal' in source && source.principal !== undefined) return state
-    return { ...state, humans: [...state.humans, { seq: event.seq,
-      text: event.data.content.filter(block => block.type === 'text').map(block => block.text).join('\n'),
+    if ('principal' in source) return state
+    const text = event.data.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+    const input = source.kind === 'user' ? text : singleMediaAnswer(text, source.callId) ?? ''
+    return { ...state, humans: [...state.humans, { seq: event.seq, text: input,
       ...source.kind === 'user' && 'rpcId' in source && typeof source.rpcId === 'string' ? { requestId: source.rpcId } : {} }] }
   },
 }
@@ -77,7 +78,7 @@ export async function registerMediaRequestSelection(
     owner.on('session/prompt-admission', async (admission: SessionPromptAdmission, next) => {
       const session = admission.agent.session
       const projected = projection.stateOf(session)
-      if (projected?.selections[admission.requestId] !== undefined) {
+      if (projected.selections[admission.requestId] !== undefined) {
         await next()
         return
       }
@@ -157,7 +158,10 @@ function humanFields(
   const seed = /(?:seed|随机种子)\s*(?:为|是|[:：=])?\s*(-?\d+)/iu.exec(value)?.[1]
   if (seed !== undefined && Number.isSafeInteger(Number(seed))) parameters.seed = Number(seed)
   if (kind === 'image') {
-    const counts = [...value.matchAll(/(?:生成|制作|输出|绘制|画|做|来|需要|我要|给我)\s*([0-9一二两三四五六七八九十]+)\s*(?:张|幅)(?:图片|图|照片|画)?/gu)]
+    const revision = /^(?:那就|那|就)?\s*(?:改成|改为|换成|调整为|只要|就要)?\s*([1-9]\d*|[一二两三四五六七八九十])\s*(?:张|幅)(?:的)?(?:图片|图|照片|画)?(?:吧)?[。.!！]?$/u
+      .exec(text.normalize('NFKC').trim())
+    const requested = /(?:生成|制作|输出|绘制|画|做|来|需要|我要|给我)\s*([0-9一二两三四五六七八九十]+)\s*(?:张|幅)(?:图片|图|照片|画)?/gu
+    const counts = (revision === null ? [...value.matchAll(requested)] : [revision])
       .map(match => /^[0-9]+$/u.test(match[1] ?? '') ? Number(match[1])
         : ({ 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 } as Record<string, number>)[match[1] ?? ''])
     if (counts[0] !== undefined && Number.isSafeInteger(counts[0]) && counts.every(count => count === counts[0])) {
@@ -257,7 +261,12 @@ function requestChoiceInputsOf(
   const requestedModel = kind === 'video' ? intent.requestedModel ?? latest.model ?? original.model : latest.model ?? original.model
   const explicitModel = requestedModel === undefined ? undefined : canonicalMediaModelId(kind, requestedModel)
   const parameters = { ...original.parameters, ...latest.parameters }
-  if (kind === 'video' && intent.requestedResolution !== undefined) parameters.resolution = intent.requestedResolution
+  if (kind === 'video') {
+    // A multiplication in a timed revision such as 2×15 describes works and seconds, never pixel dimensions.
+    const factors = videoTimingFactors((revision ?? human).text)
+    if (factors !== undefined && factors.seconds === intent.requestedDurationSeconds) delete parameters.resolution
+    if (intent.requestedResolution !== undefined) parameters.resolution = intent.requestedResolution
+  }
   return { snapshot, human, revision, explicitModel, parameters }
 }
 
@@ -381,7 +390,7 @@ export function resolveMediaRequestSelection<T extends Readonly<Record<string, u
     if (background !== undefined && selectedCapability.params.backgrounds.includes(background)) explicit.background = background
   }
   if (kind === 'video' && context?.videoProject !== true) {
-    const duration = humanVideoDurationSeconds(revision?.text ?? human.text)
+    const duration = videoGenerationIntentOf(exec)?.requestedDurationSeconds ?? humanVideoDurationSeconds(revision?.text ?? human.text)
     if (duration !== undefined && selectedCapability !== undefined && 'durations' in selectedCapability.params
       && selectedCapability.params.durations.includes(duration)) explicit.seconds = duration
   }

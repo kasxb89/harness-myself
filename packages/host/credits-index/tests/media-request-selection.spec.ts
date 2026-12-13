@@ -462,6 +462,27 @@ describe('per-RPC personal media snapshots through native and nested execution',
     expect(f.selections).toHaveLength(1)
   })
 
+  it('uses the revised timing instead of a saved clip length or a tiny pixel tier', async () => {
+    const f = await fixture()
+    await f.save(null, { model: 'video-b', parameters: { seconds: 5, resolution: '720P', ratio: '16:9' } })
+    f.setModels(sameTierVideoDurations([5, 15, 30]))
+    f.session.append('user/message', await f.admit('first-video', '生成30s的视频'), { surfaceOp: 'append' })
+    f.session.append('user/message', await f.admit('changed-video', '2×15的吧'), { surfaceOp: 'append' })
+    await f.execute('video')
+    expect(f.failures).toEqual([])
+    expect(f.selections.at(-1)).toEqual({ model: 'video-b', seconds: 15, resolution: '720P', ratio: '16:9' })
+  })
+
+  it.each(['改成一张吧', '那就1张的吧', '只要一张图片'])('honors a reduced image quantity: %s', async (reply) => {
+    const f = await fixture()
+    await f.save({ model: 'image-a', parameters: { size: '16:9', resolution: '2k', count: 3 } }, null)
+    f.session.append('user/message', await f.admit('first-image', '生成三张日落图片'), { surfaceOp: 'append' })
+    f.session.append('user/message', await f.admit('changed-image', reply), { surfaceOp: 'append' })
+    await f.execute('image')
+    expect(f.failures).toEqual([])
+    expect(f.selections.at(-1)).toMatchObject({ model: 'image-a', count: 1, size: '16:9', resolution: '2k' })
+  })
+
   it('lets current human count, sound, watermark and seed override saved defaults', async () => {
     const f = await fixture()
     await f.save({ model: 'image-a', parameters: { size: '16:9', resolution: '2k', count: 2, seed: 1 } },
