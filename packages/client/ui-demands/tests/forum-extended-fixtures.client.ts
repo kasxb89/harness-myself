@@ -28,23 +28,37 @@ export function extendedAccount(id = '1', epoch = 1): ReturnType<Context['credit
 export const fileDigest = (bytes: Uint8Array): string => [...sha256(bytes)].map(value => value.toString(16).padStart(2, '0')).join('')
 export function requestBody(input: ForumRequest): Record<string, unknown> { return JSON.parse(input.body ?? '{}') as Record<string, unknown> }
 
+interface UploadEntry {
+  id: string
+  body: string
+  name: string
+  type: string
+  size: number
+  bytes: number[]
+  attachment: ForumAttachment | null
+}
+
+interface ExtendedHarness {
+  control: ReturnType<typeof createForumController>
+  account: ReturnType<typeof createSnapshotStore<ReturnType<typeof extendedAccount>>>
+  request: ReturnType<typeof vi.fn<(owner: ForumOwner, input: ForumRequest) => Promise<ForumResult>>>
+  rows: ForumPost[]
+  replies: ForumComment[]
+  receipts: Map<string, ForumResult>
+  uploads: Map<string, UploadEntry>
+  storage: ReturnType<typeof forumMemory>
+  snapshot: ReturnType<typeof createForumController>['hooks']['forum']['getSnapshot']
+}
+
 export function extendedHarness(options: {
   readonly config?: ForumConfig
   readonly intercept?: (input: ForumRequest, answer: ForumResult) => ForumResult | Promise<ForumResult>
   readonly interval?: number
-} = {}) {
+} = {}): ExtendedHarness {
   const account = createSnapshotStore(extendedAccount()), storage = forumMemory()
   const rows: ForumPost[] = [forumExamplePost({ attachments: [] })]
   const replies: ForumComment[] = [forumExampleComment({ attachments: [], reply_to_comment_id: '' })]
-  const receipts = new Map<string, ForumResult>(), uploads = new Map<string, {
-    id: string
-    body: string
-    name: string
-    type: string
-    size: number
-    bytes: number[]
-    attachment: ForumAttachment | null
-  }>()
+  const receipts = new Map<string, ForumResult>(), uploads = new Map<string, UploadEntry>()
   const notification = (id: string): ForumNotification => ({ id, type: 'reply', post_id: extendedPostId,
     comment_id: extendedReplyId, actor: { id: 2, display_name: '其他成员' }, post_title: rows[0]?.title ?? '标题', created_at: 100, read_at: 0 })
   let notices = [notification('18446744073709551614'), notification('10'), notification('9')]

@@ -1,6 +1,7 @@
 /** Real shipped Loader/profile recovery; only the external gateway is synthetic. */
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
+import { gunzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { brandString, type Branded } from '@deepseek-ai/dsh-brand'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -82,7 +83,10 @@ async function run(unconfirmedSuccess: boolean, localPreparation = false) {
       throw new Error('Unexpected external request in isolated Loader fixture')
     }
     expect(request.method).toBe('POST')
-    wire.push({ body: record(await request.json()), version: request.headers.get('X-Yunshu-Model-Config-Version') })
+    const body: unknown = request.headers.get('content-encoding') === 'gzip'
+      ? JSON.parse(gunzipSync(await request.arrayBuffer()).toString('utf8'))
+      : await request.json()
+    wire.push({ body: record(body), version: request.headers.get('X-Yunshu-Model-Config-Version') })
     if (!localPreparation && !unconfirmedSuccess && wire.length === 1) {
       refused = true
       const headers = new Headers()

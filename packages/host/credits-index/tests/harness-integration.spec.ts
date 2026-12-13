@@ -448,9 +448,10 @@ async function hostCookie(base: string): Promise<string> {
   return cookie
 }
 
-async function uploadImage(base: string, cookie: string, filename: string, bytes: Buffer): Promise<Record<string, unknown>> {
+async function uploadImage(base: string, cookie: string | undefined, filename: string, bytes: Buffer): Promise<Record<string, unknown>> {
   const response = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: {
-    cookie, 'content-type': 'image/png', 'x-file-name': encodeURIComponent(filename), 'x-idempotency-key': Buffer.from(filename).toString('hex'),
+    ...cookie === undefined ? {} : { cookie },
+    'content-type': 'image/png', 'x-file-name': encodeURIComponent(filename), 'x-idempotency-key': Buffer.from(filename).toString('hex'),
   }, body: new Uint8Array(bytes) })
   const uploaded = object(await response.json())
   expect(uploaded.ok).toBe(true)
@@ -3416,7 +3417,12 @@ describe('deployed Harness API through the real product Loader', () => {
             "role": "system",
           },
           {
-            "content": "Synthetic local chat check",
+            "content": [
+              {
+                "text": "Synthetic local chat check",
+                "type": "text",
+              },
+            ],
             "role": "user",
           },
         ],
@@ -3443,7 +3449,8 @@ describe('deployed Harness API through the real product Loader', () => {
     for (const request of requests) {
       expect(request.authorization).toBe('Bearer sk-owned-relay')
       expect(request.body).toMatchObject({ stream: true, max_tokens: 512, stream_options: { include_usage: true },
-        messages: [{ role: 'system', content: 'Synthetic test system' }, { role: 'user', content: 'Synthetic local chat check' }],
+        messages: [{ role: 'system', content: 'Synthetic test system' },
+          { role: 'user', content: [{ type: 'text', text: 'Synthetic local chat check' }] }],
         tools: [{ type: 'function', function: { name: 'synthetic_lookup', parameters: { type: 'object', properties: {} } } }],
       })
       for (const field of ['store', 'max_completion_tokens', 'temperature', 'top_p', 'thinking', 'reasoning_effort', 'enable_thinking']) {
@@ -4413,7 +4420,7 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(posts).toHaveLength(submitted)
     expect(submitted).toBe(268)
 
-    const image = await uploadImage(base, '', 'parameter-reference.png', await sharp({
+    const image = await uploadImage(base, undefined, 'parameter-reference.png', await sharp({
       create: { width: 3, height: 2, channels: 3, background: '#663399' },
     }).png().toBuffer())
     const upload = async (type: string, filename: string, bytes: Buffer): Promise<string> => {
@@ -4842,7 +4849,7 @@ describe('deployed Harness API through the real product Loader', () => {
       pricingRows = [{ model_name: model, supported_endpoint_types: ['openai-video'] }]
       relayModels.push({ id: model, object: 'model', supported_endpoint_types: ['openai-video'] })
       const png = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#cc5522' } }).png().toBuffer()
-      const image = await uploadImage(base, '', 'ark-reference.png', png)
+      const image = await uploadImage(base, undefined, 'ark-reference.png', png)
       const response = await ownerFetch(context!, base + '/api/assets', { method: 'POST', headers: {
         'content-type': 'video/mp4', 'x-file-name': 'ark-reference.mp4', 'x-idempotency-key': 'ark-reference-video',
       }, body: new Uint8Array(generatedVideo) })
@@ -4882,7 +4889,8 @@ describe('deployed Harness API through the real product Loader', () => {
     relayModels.push({ id: model, object: 'model', supported_endpoint_types: ['openai-video'] })
     const frames = []
     for (const [name, background] of [['first.png', '#cc5522'], ['last.png', '#2255cc']] as const) {
-      frames.push(await uploadImage(base, '', name, await sharp({ create: { width: 4, height: 3, channels: 3, background } }).png().toBuffer()))
+      const bytes = await sharp({ create: { width: 4, height: 3, channels: 3, background } }).png().toBuffer()
+      frames.push(await uploadImage(base, undefined, name, bytes))
     }
     expect(await post(base, '/api/video/tasks?source=newapi-generate', { model, prompt: 'Move between frames',
       durationSeconds: 5, resolution: '720p', frameImages: frames.map(frame => frame.assetId), audio: true,
@@ -4912,7 +4920,7 @@ describe('deployed Harness API through the real product Loader', () => {
     pricingRows = [row]
     relayModels.push({ id: model, object: 'model', supported_endpoint_types: ['openai-video'] })
     const png = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#cc5522' } }).png().toBuffer()
-    const frame = await uploadImage(base, '', 'adaptive-frame.png', png)
+    const frame = await uploadImage(base, undefined, 'adaptive-frame.png', png)
     const body = { model, prompt: 'Move from this frame', durationSeconds: 5, resolution: '720p', frameImages: [frame.assetId] }
     expect(await post(base, '/api/video/tasks?source=newapi-generate', { ...body, ratio: '16:9' }))
       .toMatchObject({ ok: false, code: 'RATIO_NOT_SUPPORTED' })

@@ -168,10 +168,11 @@ async function boot(models: readonly Record<string, unknown>[] = [{ id: first },
     const configuration = join(root, 'cordis.yml')
     await writeFile(configuration, JSON.stringify([
       { name: '@deepseek-ai/dsh-host-webserver', config: { host: '127.0.0.1', port: 0 } },
+      { name: '@deepseek-ai/dsh-session-projection' },
       { name: '@deepseek-ai/dsh-tools' }, { name: '@deepseek-ai/dsh-system-prompt' },
       { name: '@deepseek-ai/dsh-credentials-local', config: { path: join(root, 'credentials.yaml'), dshHome: root, watch: false } },
       { name: '@deepseek-ai/dsh-llm' },
-      ...withAgent ? [{ name: '@deepseek-ai/dsh-session' }, { name: '@deepseek-ai/dsh-session-projection' },
+      ...withAgent ? [{ name: '@deepseek-ai/dsh-session' },
         { name: '@deepseek-ai/dsh-agent' }, { name: '@deepseek-ai/dsh-agent-loop' }] : [],
       { name: '@deepseek-ai/dsh-llm-pi-ai', config: { providers: { 'yunshu-local': {
         api: 'openai-completions', baseURL: api + '/v1', apiKeyEnv: reference, models,
@@ -740,7 +741,7 @@ describe('product model capacities through the real Host Loader and HTTP listing
     expect(configuredRoute().managedLimitsScope).not.toBe(previousScope)
     expect(configuredRoute().models).toMatchObject([{ id: first }])
     expect(object((configuredRoute().models as object[])[0])).not.toHaveProperty('managedLimits')
-    expect(await capacity(first)).toMatchObject({ contextWindow: 262144, maxOutputTokens: undefined, defaultMaxTokens: undefined })
+    expect(await capacity(first)).toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: undefined, defaultMaxTokens: undefined })
     catalog = [{ id: first, context_window: 16384, max_output_tokens: 2048 }]
     await refresh()
     expect(await capacity(first)).toMatchObject({ contextWindow: 16384, maxOutputTokens: 2048, defaultMaxTokens: 2048 })
