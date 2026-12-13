@@ -234,6 +234,28 @@ describe('production AgentLoop human video request ownership', () => {
     expect(f.inputs.every(input => input.totalDurationSeconds === 30)).toBe(true)
   })
 
+  it('keeps an answered timing correction for a later explicit continuation without submitting on the answer', async () => {
+    const f = await boot()
+    f.script.push(() => toolReply('ask-timing', 'ask_user_question', {
+      questions: [{ id: 'timing', question: '每条要多长？', options: [{ label: '2*15的吧' }, { label: '改成10秒' }] }],
+    }), finalReply)
+    await f.human('生成一条30s的海边日落视频')
+    expect(f.result('ask-timing')).toMatchObject({ pending: true })
+    f.script.push(finalReply)
+    expect(f.ctx.userQuestions.answer(f.agent, ToolCallId('ask-timing'), {
+      answers: [{ id: 'timing', selected: ['2*15的吧'] }],
+    })).toBe(true)
+    await f.agent.whenIdle()
+    expect(f.requests).toEqual([])
+    f.script.push(() => toolReply('continued-project', 'generate_video_project', {
+      prompt: '海边日落', total_duration_seconds: 15, model: 'MiniMax-H3', resolution: '768P',
+    }), finalReply)
+    await f.human('继续')
+    expect(f.result('continued-project')).toMatchObject({ status: 'background', plan_seconds: [15] })
+    await f.settled('continued-project')
+    expect(f.requests).toEqual([15])
+  })
+
   it('retains the original single-work request when a real late question answer opens a later turn', async () => {
     const f = await boot()
     f.script.push(

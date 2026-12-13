@@ -73,6 +73,10 @@ describe('video requests continued by an answered pending question', () => {
   it.each([
     { selected: ['2*15的吧'], revisedSeconds: 15 },
     { selected: [], custom: '改成2条15秒', revisedSeconds: 15 },
+    { selected: [], custom: '改成15秒', revisedSeconds: 15 },
+    { selected: ['改成10秒'], revisedSeconds: 10 },
+    { selected: ['改成15秒？'], revisedSeconds: undefined },
+    { selected: ['字幕改成15秒'], revisedSeconds: undefined },
     { selected: ['继续'], revisedSeconds: undefined },
     { selected: ['2*15', '3*10'], revisedSeconds: undefined },
   ])('reads only the chosen timing, preserving the original 30s request: $selected', ({ selected, custom, revisedSeconds }) => {
@@ -91,6 +95,14 @@ describe('video requests continued by an answered pending question', () => {
     expect(state.requests).toHaveLength(1)
     expect(state.requests[0]).toMatchObject({ messageId: request.id, requestedDurationSeconds: 30 })
     expect(state.activeHumanRevision?.revisedSeconds).toBe(revisedSeconds)
+    laterTurn(session, 3)
+    human(session, '继续')
+    const continuation = fold(session)
+    expect(continuation.requests[0]?.requestedDurationSeconds).toBe(30)
+    expect(continuation.requests.at(-1)?.requestedDurationSeconds).toBe(revisedSeconds ?? 30)
+    laterTurn(session, 4)
+    human(session, '写一首诗')
+    expect(fold(session).requests.at(-1)?.requestedDurationSeconds).toBeUndefined()
   })
 
   it('continues an attributed PTC question without promoting tool-returned text into a human request', () => {

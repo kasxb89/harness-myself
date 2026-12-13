@@ -483,6 +483,39 @@ describe('per-RPC personal media snapshots through native and nested execution',
     expect(f.selections.at(-1)).toMatchObject({ model: 'image-a', count: 1, size: '16:9', resolution: '2k' })
   })
 
+  it.each(['none', 'other-modality'] as const)('limits a stale image tool count after a revision with %s preferences', async (mode) => {
+    const f = await fixture()
+    if (mode === 'other-modality') await f.save(null, { model: 'video-b', parameters: {} })
+    f.setCallerFields({ model: 'image-a', count: 3, prompt: '海边日落', reference_images: ['ref.png'] })
+    f.session.append('user/message', await f.admit('initial-images', '生成三张日落图片'), { surfaceOp: 'append' })
+    f.session.append('user/message', await f.admit('fewer-images', '改成一张吧'), { surfaceOp: 'append' })
+    await f.execute('image')
+    expect(f.failures).toEqual([])
+    expect(f.selections.at(-1)).toEqual({ model: 'image-a', count: 1, prompt: '海边日落', reference_images: ['ref.png'] })
+  })
+
+  it('preserves a smaller batch and leaves auxiliary images outside the revised output quantity', async () => {
+    const f = await fixture()
+    f.setCallerFields({ model: 'image-a', count: 1 })
+    f.session.append('user/message', await f.admit('image-revision', '改成两张吧'), { surfaceOp: 'append' })
+    await f.execute('ptc')
+    expect(f.selections.at(-1)).toEqual({ model: 'image-a', count: 1 })
+    f.setAuxiliary(true)
+    f.setCallerFields({ model: 'image-a', asset_id: 'title-card' })
+    await f.execute('image')
+    expect(f.selections.at(-1)).toEqual({ model: 'image-a', asset_id: 'title-card' })
+  })
+
+  it.each(['“改成一张吧”', '不要改成一张', '要不要换成一张？', '改成一张还是两张'])(
+    'ignores quoted or inconclusive quantity replies without a catalog read: %s', async (text) => {
+      const f = await fixture()
+      f.session.append('user/message', await f.admit('no-revision', text), { surfaceOp: 'append' })
+      await f.execute('image')
+      expect(f.catalogReads()).toBe(0)
+      expect(f.selections.at(-1)).toEqual({})
+    },
+  )
+
   it('lets current human count, sound, watermark and seed override saved defaults', async () => {
     const f = await fixture()
     await f.save({ model: 'image-a', parameters: { size: '16:9', resolution: '2k', count: 2, seed: 1 } },

@@ -597,7 +597,7 @@ export function registerVideoProjectTools(ctx: Context, options: VideoProjectOpt
 
   ctx.tools.register(defineTool({
     name: 'resume_video_project',
-    description: 'Explicitly continue a retained project for the same account, workspace, and chat. After the user recharges and sends a new real reply asking to continue or retry, reuse this original project_id: the Host can create a new attempt only for a complete gateway-confirmed funding rejection that never reached upstream. Old attempts and saved clips remain retained. Known original task ids are checked first. Accepted or unknown submissions are never repeated, and other failed clips continue to block new submissions. Do not create another work merely to retry the same finished video. Refuse a second live run. Local cancellation cannot cancel already accepted upstream billing.',
+    description: 'Explicitly continue a retained project for the same account, workspace, and chat. When the user revises the duration, inspect the old status and plan the revised works instead of resuming the old specification. After the user recharges and sends a new real reply asking to continue or retry, reuse this original project_id: the Host can create a new attempt only for a complete gateway-confirmed funding rejection that never reached upstream. Old attempts and saved clips remain retained. Known original task ids are checked first. Accepted or unknown submissions are never repeated, and other failed clips continue to block new submissions. Do not create another work merely to retry the same finished video. Refuse a second live run. Local cancellation cannot cancel already accepted upstream billing.',
     parameters: { project_id: { type: 'string', required: true } }, output,
     presentCall: args => ({ card: 'generic', title: '继续视频项目', kind: 'edit', content: [{ type: 'text', text: args.project_id }] }),
     async execute(args, exec): Promise<VideoToolResult> {
@@ -612,12 +612,19 @@ export function registerVideoProjectTools(ctx: Context, options: VideoProjectOpt
         balanceStop = captureChatVideoBalanceStop(exec, options.accountScope?.(originalProvider.identity))
         const manifest = await readVideoProject(options, args.project_id, session.id, workspaceRoot, originalProvider.identity)
         if (manifest.status === 'completed') return statusOf(manifest, false)
-        const revision = videoSubmissionRevision(videoGenerationIntentOf(exec))
+        const intent = videoGenerationIntentOf(exec)
+        const revision = videoSubmissionRevision(intent)
+        const canSubmit = manifest.failureCode === 'INSUFFICIENT_BALANCE'
+          || manifest.segments.some(segment => segment.status === 'pending' || segment.balanceRejection !== undefined)
+        if (canSubmit && revision !== undefined && intent?.requestedDurationSeconds !== undefined
+          && intent.requestedDurationSeconds !== manifest.input.totalDurationSeconds) {
+          throw new CreativeError('CREATIVE_VIDEO_SPEC_CHANGED', 409,
+            `用户已改为每条 ${String(intent.requestedDurationSeconds)} 秒，原项目仍为 ${String(manifest.input.totalDurationSeconds)} 秒。本次未重试原单。请先用 video_project_status 核对原任务，已受理或结果未知的任务只查询。对确认未提交的作品，按用户最新条数和时长用 prepare_video_works 重新规划、保留原素材并核价。`)
+        }
         const afterRevision = await options.creative?.videoProjectRevision(creativeOwner(exec, originalProvider.identity), manifest.id)
         let approval: { beforeSubmit?: (signal: AbortSignal) => Promise<void> } | undefined
         let approvalFailure: { error: unknown } | undefined
-        if (revision !== undefined && manifest.segments.some(segment => segment.status === 'pending' || segment.balanceRejection !== undefined
-          || manifest.failureCode === 'INSUFFICIENT_BALANCE')) {
+        if (revision !== undefined && canSubmit) {
           try {
             if (options.chatModelChoice !== undefined) {
               const quoteInput = { ...manifest.input, model: manifest.model,

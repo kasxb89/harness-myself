@@ -167,13 +167,20 @@ async function boot(production = false, workspaceIncludesState = false, managedO
     version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 0, isSeeded: false, cwd: workspace,
   })
   const unsupported = (): never => { throw new Error('fixture Inbox is not mutable') }
+  const nextStep: Array<Agent['inbox']['nextStep'][number]> = []
   const agent: Agent = {
     id: sessionId, session, ctx: context, options: {}, model: unsupportedModel(), status: 'running',
     inbox: {
-      nextTurn: [], nextStep: [], clear: unsupported, append: unsupported, prepend: unsupported,
-      replace: unsupported, remove: unsupported, splice: unsupported,
+      nextTurn: [], nextStep, clear: unsupported, append: unsupported, prepend: unsupported,
+      replace: unsupported, splice: unsupported,
+      remove: (id) => {
+        const index = nextStep.findIndex(message => message.id === id)
+        if (index < 0) return false
+        nextStep.splice(index, 1)
+        return true
+      },
     },
-    send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {},
+    send: () => {}, followup: () => {}, steer: () => {}, inject: (message) => { nextStep.push(message) }, cancel: () => {},
     whenIdle: async () => {}, runMaintenance: task => task(new AbortController().signal),
   }
   await context.agents.register(agent)
@@ -192,8 +199,17 @@ async function boot(production = false, workspaceIncludesState = false, managedO
       content: result.content, isError: result.isError }) }, { surfaceOp: 'append', sourceEventSeqs: [logged.seq] })
     return result
   }
+  // RC may already have consumed the job result into a pending notice. Read it
+  // through the tool that combines the held notice with the final output.
+  const completion = async (jobId: JobId) => {
+    const output = await call('job_output', { job_id: jobId })
+    expect(output.isError).toBe(false)
+    const text = json(output.value).text
+    if (typeof text !== 'string') throw new Error('Missing completed job output')
+    return json(JSON.parse(text.trimEnd().split('\n').at(-1) ?? ''))
+  }
   return {
-    ctx, agent, call, requests, inputs, composedPaths, workspace, stateDirectory: options.stateDirectory,
+    ctx, agent, call, completion, requests, inputs, composedPaths, workspace, stateDirectory: options.stateDirectory,
     creative, options, provider, editor,
     setPending: (value: boolean) => { pending = value },
     setUnknown: (value = true) => { unknownSubmission = value },
@@ -395,6 +411,23 @@ describe('video tools through Loader, real tool registry and jobs runtime', () =
     expect(json((await f.call('video_project_status', { project_id: created.project_id })).value).status).toBe('completed')
     expect(check.mock.calls.map(([id]) => id)).toEqual(['task-1'])
     expect(submit).toHaveBeenCalledOnce()
+  })
+
+  it('does not resume stale 30-second billing after the user explicitly changes to two 15-second works', async () => {
+    const f = await boot(false, false, false, '给我生成30s的视频')
+    f.options.maxConcurrentSegments = 1
+    const submit = vi.spyOn(f.provider, 'submit').mockRejectedValueOnce(new VideoSubmissionRejection(
+      'INSUFFICIENT_BALANCE', '余额不足，请充值', 'not_submitted'))
+    const started = json((await f.call('generate_video_project', { prompt: '海边日落', total_duration_seconds: 30 })).value)
+    await vi.waitFor(() => { expect(f.ctx.jobs.get(JobId(String(started.job_id)), f.agent.id).status).toBe('failed') })
+    expect(submit).toHaveBeenCalledOnce()
+    f.nextHuman('2*15的吧')
+    const resumed = json((await f.call('resume_video_project', { project_id: started.project_id })).value)
+    expect(resumed).toMatchObject({ status: 'failed', code: 'CREATIVE_VIDEO_SPEC_CHANGED', message: expect.stringContaining('15 秒') })
+    expect(resumed.job_id).toBeUndefined()
+    expect(submit).toHaveBeenCalledOnce()
+    const retained = json((await f.call('video_project_status', { project_id: started.project_id })).value)
+    expect(retained.plan_seconds).toEqual([15, 15])
   })
 
   it('resumes a parsed planned H3 video when current model selection preserves values but reorders specification fields', async () => {
@@ -1258,7 +1291,7 @@ describe('video tools through Loader, real tool registry and jobs runtime', () =
     const projectJob = JobId(String(started.job_id))
     await vi.waitFor(() => { expect(fixture.ctx.jobs.get(projectJob, fixture.agent.id).status).toBe('completed') })
     const project = json((await fixture.call('video_project_status', { project_id: started.project_id })).value)
-    const projectOutput = json(JSON.parse(fixture.ctx.jobs.read(projectJob, fixture.agent.id).result ?? '{}'))
+    const projectOutput = await fixture.completion(projectJob)
     expect(projectOutput.final_path).toBe(project.final_path)
     expect(String(project.final_path).startsWith(destination.directory)).toBe(true)
     expect(await readFile(String(project.final_path), 'utf8')).toBe('40')
@@ -1267,7 +1300,7 @@ describe('video tools through Loader, real tool registry and jobs runtime', () =
     const edited = json((await fixture.call('edit_video', { clips: [{ path: original, start_seconds: 1, end_seconds: 7 }] })).value)
     const editJob = JobId(String(edited.job_id))
     await vi.waitFor(() => { expect(fixture.ctx.jobs.get(editJob, fixture.agent.id).status).toBe('completed') })
-    const editOutput = json(JSON.parse(fixture.ctx.jobs.read(editJob, fixture.agent.id).result ?? '{}'))
+    const editOutput = await fixture.completion(editJob)
     expect(String(editOutput.final_path).startsWith(destination.directory)).toBe(true)
     expect(await readFile(String(editOutput.final_path), 'utf8')).toBe('6')
     expect(basename(String(editOutput.final_path))).toMatch(/^existing-剪辑视频-[a-f0-9-]{36}\.mp4$/u)
@@ -1387,7 +1420,7 @@ describe('video tools through Loader, real tool registry and jobs runtime', () =
     const result = await fixture.call('edit_video', { clips: [{ path: second, start_seconds: 2, end_seconds: 7 }, { path: first, start_seconds: 1, end_seconds: 8 }] })
     const jobId = JobId(String(json(result.value).job_id))
     await vi.waitFor(() =>{  expect(fixture.ctx.jobs.get(jobId, fixture.agent.id).status).toBe('completed') })
-    const value = JSON.parse(fixture.ctx.jobs.read(jobId, fixture.agent.id).result ?? '{}') as Record<string, unknown>
+    const value = await fixture.completion(jobId)
     expect(value).toMatchObject({ status: 'succeeded', duration_seconds: 12 })
     expect(basename(String(value.final_path))).toMatch(/^second-剪辑视频-[a-f0-9-]{36}\.mp4$/u)
     expect(await readFile(String(value.final_path), 'utf8')).toBe('12')

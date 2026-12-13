@@ -209,6 +209,8 @@ const stateSchema = z.object({
   requests: z.array(requestSchema), calls: z.array(callSchema), evidence: z.array(evidenceSchema),
   continuedQuestions: z.array(continuedQuestionSchema),
   continuationMessageId: z.string().min(1).optional(),
+  // Only the active brief has a mutable timing hint. A reply never changes the original request or grant.
+  continuationSeconds: z.number().positive().optional(),
 }).strict()
 type VideoIntentState = z.infer<typeof stateSchema>
 
@@ -368,6 +370,8 @@ function revisedVideoSeconds(text: string, priorSeconds?: number): number | unde
     return factors.seconds
   }
   const value = timingText(text)
+  const single = new RegExp('^(' + NUMBER + ')\\s*(?:秒钟?|s)(?:的)?(?:视频|成片)?(?:吧)?$', 'iu').exec(value)
+  if (single !== null) return countOf(single[1])
   const works = new RegExp('^' + NUMBER + '\\s*(?:条|支|个)(?:视频|成片)?\\s*[,，]?\\s*(?:每(?:条|支|个))?\\s*'
     + '(' + NUMBER + ')\\s*(?:秒钟?|s)(?:的)?(?:视频|成片)?(?:吧)?$', 'iu').exec(value)
   return countOf(works?.[1])
@@ -428,7 +432,7 @@ function isExternalNotice(kind: string): boolean { return kind === 'agent-messag
 
 /** Existing-event fold; it adds no Session vocabulary or model-supplied authorization. */
 export const videoGenerationIntentProjection = {
-  key: 'videoGenerationIntent', stateVersion: 15, stateSchema,
+  key: 'videoGenerationIntent', stateVersion: 16, stateSchema,
   init: (header, inherited) => ({ inherited, delegated: header.origin === 'subagent', turn: 0,
     nativeHeads: [], requests: [], calls: [], evidence: [], continuedQuestions: [] }),
   apply(state, event) {
@@ -436,20 +440,22 @@ export const videoGenerationIntentProjection = {
     if (event.type === 'turn/start') return { ...state, turn: event.data.turn, activeMessageId: undefined, activeHumanRevision: undefined }
     if (event.type === 'user/message' && event.data.source.kind === 'user') {
       if ('principal' in event.data.source) {
-        return { ...state, activeMessageId: undefined, activeHumanRevision: undefined, continuationMessageId: undefined }
+        return { ...state, activeMessageId: undefined, activeHumanRevision: undefined,
+          continuationMessageId: undefined, continuationSeconds: undefined }
       }
       const text = event.data.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
       const prior = state.requests.findLast(request => request.messageId === state.continuationMessageId)
-      const revision = revisedVideoSeconds(text, prior?.requestedDurationSeconds)
+      const priorSeconds = state.continuationSeconds ?? prior?.requestedDurationSeconds
+      const revision = revisedVideoSeconds(text, priorSeconds)
       const followup = prior === undefined ? undefined : humanVideoFollowup(text)
       const inherited = revision !== undefined || followup !== undefined ? prior : undefined
       const requestedResolution = revision === undefined
         ? humanVideoResolution(text) ?? followup?.requestedResolution ?? inherited?.requestedResolution
         : inherited?.requestedResolution
       const requestedDurationSeconds = revision ?? humanVideoDurationSeconds(text) ?? followup?.requestedDurationSeconds
-        ?? inherited?.requestedDurationSeconds
+        ?? (inherited === undefined ? undefined : priorSeconds)
       const requestedModel = humanVideoModel(text) ?? followup?.requestedModel ?? inherited?.requestedModel
-      return { ...state, activeMessageId: event.data.id, continuationMessageId: event.data.id,
+      return { ...state, activeMessageId: event.data.id, continuationMessageId: event.data.id, continuationSeconds: undefined,
         activeHumanRevision: { messageId: event.data.id, seq: event.seq },
         requests: [...state.requests, { messageId: event.data.id, sourceSeq: event.seq, turn: state.turn,
           ...requestedResolution === undefined ? {} : { requestedResolution },
@@ -464,11 +470,13 @@ export const videoGenerationIntentProjection = {
       const block = event.data.content[0]
       const answer = event.data.content.length === 1 && block?.type === 'text'
         ? singleMediaAnswer(block.text, callId) : undefined
-      const revisedSeconds = answer === undefined ? undefined : revisedVideoSeconds(answer, request?.requestedDurationSeconds)
+      const priorSeconds = state.continuationSeconds ?? request?.requestedDurationSeconds
+      const revisedSeconds = (answer === undefined ? undefined : revisedVideoSeconds(answer, priorSeconds)) ?? state.continuationSeconds
       return { ...state,
         ...(question !== undefined && request !== undefined && state.continuationMessageId === request.messageId
-          ? { activeMessageId: request.messageId, activeHumanRevision: { messageId: event.data.id, seq: event.seq,
-            ...revisedSeconds === undefined ? {} : { revisedSeconds } } } : {}),
+          ? { activeMessageId: request.messageId, continuationSeconds: revisedSeconds,
+            activeHumanRevision: { messageId: event.data.id, seq: event.seq,
+              ...revisedSeconds === undefined ? {} : { revisedSeconds } } } : {}),
         continuedQuestions: state.continuedQuestions.filter(question => question.callId !== callId) }
     }
     if (event.type === 'user/message' && isExternalNotice(event.data.source.kind)) {

@@ -118,6 +118,18 @@ function unquoted(text: string): string {
       && !/^\s*(?:这(?:张|幅|段|份|个)?|该)?参考(?:图片?|视频|素材)(?:的)?\s*[:：]?\s*(?:来自|来源|由|是|为|使用|采用|用|尺寸|分辨率|比例|质量|品质|模式)/u.test(clause)).join('，')
 }
 
+function imageQuantityReply(text: string): RegExpExecArray | null {
+  return /^(?:那就|那|就)?\s*(?:改成|改为|换成|调整为|只要|就要)?\s*([1-9]\d*|[一二两三四五六七八九十])\s*(?:张|幅)(?:的)?(?:图片|图|照片|画)?(?:吧)?[。.!！]?$/u
+    .exec(text.normalize('NFKC').trim())
+}
+
+function hasImageQuantityReply(exec: ToolExecution): boolean {
+  const seq = videoGenerationIntentOf(exec)?.humanRevision?.seq
+  if (seq === undefined || exec.agent === undefined) return false
+  const human = mediaSelectionState(exec.agent.ctx, exec.agent.session)?.humans.find(value => value.seq === seq)
+  return human !== undefined && imageQuantityReply(human.text) !== null
+}
+
 function humanFields(
   text: string, kind: 'image' | 'video', models: readonly ModelCapability[],
 ): { model?: string; parameters: Record<string, string | number | boolean> } {
@@ -158,8 +170,7 @@ function humanFields(
   const seed = /(?:seed|随机种子)\s*(?:为|是|[:：=])?\s*(-?\d+)/iu.exec(value)?.[1]
   if (seed !== undefined && Number.isSafeInteger(Number(seed))) parameters.seed = Number(seed)
   if (kind === 'image') {
-    const revision = /^(?:那就|那|就)?\s*(?:改成|改为|换成|调整为|只要|就要)?\s*([1-9]\d*|[一二两三四五六七八九十])\s*(?:张|幅)(?:的)?(?:图片|图|照片|画)?(?:吧)?[。.!！]?$/u
-      .exec(text.normalize('NFKC').trim())
+    const revision = imageQuantityReply(text)
     const requested = /(?:生成|制作|输出|绘制|画|做|来|需要|我要|给我)\s*([0-9一二两三四五六七八九十]+)\s*(?:张|幅)(?:图片|图|照片|画)?/gu
     const counts = (revision === null ? [...value.matchAll(requested)] : [revision])
       .map(match => /^[0-9]+$/u.test(match[1] ?? '') ? Number(match[1])
@@ -208,7 +219,7 @@ export async function needsMediaRequestSelectionCatalog(
   exec: ToolExecution, kind: 'image' | 'video', currentScope: () => Promise<string | undefined>,
 ): Promise<boolean> {
   const snapshot = mediaRequestSelectionOf(exec)
-  if (snapshot === undefined) return false
+  if (snapshot === undefined) return kind === 'image' && hasImageQuantityReply(exec)
   if (snapshot.state === 'unavailable') {
     if (snapshot.code === 'ACCOUNT_CHANGED') throw new CreativeError('ACCOUNT_CHANGED', 409,
       '本次提交所属登录状态已变化，请核对原账号；尚未提交生成。')
@@ -216,7 +227,7 @@ export async function needsMediaRequestSelectionCatalog(
   }
   if (await currentScope() !== snapshot.scope) throw new CreativeError('ACCOUNT_CHANGED', 409,
     '本次生成所属账号已变化，请核对原账号；尚未提交生成。')
-  return snapshot[kind] !== null
+  return snapshot[kind] !== null || kind === 'image' && hasImageQuantityReply(exec)
 }
 
 /** Host-resolved workflow facts; model arguments cannot declare an auxiliary role or rewrite clip timing. */
@@ -229,7 +240,7 @@ export interface MediaRequestSelectionContext {
 }
 
 interface RequestChoiceInputs {
-  readonly snapshot: MediaRequestSelection
+  readonly snapshot: MediaRequestSelection | undefined
   readonly human: HumanInput
   readonly revision?: HumanInput | undefined
   readonly explicitModel?: string | undefined
@@ -254,8 +265,14 @@ function requestChoiceInputsOf(
   if (intent === undefined || state === undefined) return undefined
   const human = state.humans.find(value => value.seq === intent.grant.sourceSeq)
   const snapshot = human?.requestId === undefined ? undefined : state.selections[human.requestId]
-  if (snapshot === undefined || human === undefined) return undefined
+  if (human === undefined) return undefined
   const revision = intent.humanRevision === undefined ? undefined : state.humans.find(value => value.seq === intent.humanRevision?.seq)
+  if (snapshot === undefined) {
+    // Empty preferences produce no snapshot. Only an explicit, attributed quantity correction
+    // enters this path. Do not select a model or reconstruct unrelated old parameters.
+    if (kind !== 'image' || revision === undefined || imageQuantityReply(revision.text) === null) return undefined
+    return { snapshot, human, revision, parameters: humanFields(revision.text, kind, models).parameters }
+  }
   const original = humanFields(human.text, kind, models)
   const latest = revision === undefined ? original : humanFields(revision.text, kind, models)
   const requestedModel = kind === 'video' ? intent.requestedModel ?? latest.model ?? original.model : latest.model ?? original.model
@@ -280,6 +297,7 @@ export interface MediaRequestModelChoice {
 
 function modelChoiceOf(inputs: RequestChoiceInputs, kind: 'image' | 'video', scope: string): MediaRequestModelChoice | undefined {
   const { snapshot, explicitModel, parameters } = inputs
+  if (snapshot === undefined) return undefined
   if (snapshot.state === 'unavailable') {
     if (explicitModel !== undefined && snapshot.code !== 'ACCOUNT_CHANGED') return { model: explicitModel, parameters, source: 'human' }
     throw new CreativeError(snapshot.code, 409, '本次提交的图片或视频偏好暂时无法确认，请刷新偏好后重新提出生成要求；本次未提交生成。')
@@ -412,7 +430,7 @@ export function resolveMediaRequestSelection<T extends Readonly<Record<string, u
     }
   }
 
-  const preference = snapshot.state === 'selected' ? snapshot[kind] : null
+  const preference = snapshot?.state === 'selected' ? snapshot[kind] : null
   if (preference === null || explicitModel !== undefined && explicitModel !== preference.model) {
     if (explicitModel !== undefined) validateMediaPreference(kind, { model: explicitModel, parameters: explicit }, models)
     const selected: Record<string, unknown> = {
