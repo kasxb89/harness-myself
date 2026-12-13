@@ -19,30 +19,57 @@ afterEach(async () => {
   await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose()))
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
 })
 
-async function boot(root: string, endpoint = 'https://example.test/config', withAccount = false) {
+async function boot(root: string, endpoint = 'https://example.test/config', withAccount = false, disabled = false) {
   const ctx = new Context()
   contexts.push(ctx)
   ctx.baseUrl = pathToFileURL(root).href + '/'
   if (withAccount) ctx.provide('deepseekAccount', { getDeviceIdentity: async () => ({ userId: 'abc' }) })
   await ctx.plugin(Loader)
   Object.assign(ctx.loader.builtins, { include: Include, storage: Storage, json: StorageJson, domain: StorageDomain, config: RemoteConfig })
-  const shipped = load(await readFile(new URL('../../../../apps/desktop-host/cordis.patch.yml', import.meta.url), 'utf8')) as {
-    insert: { id: string; disabled: boolean }[]
-  }[]
-  const row = shipped.flatMap(patch => patch.insert).find(entry => entry.id === 'remote-config')
-  if (!row) throw new Error('Missing Desktop remote-config row')
   const configPath = join(root, 'cordis.yml')
   await writeFile(configPath, [
     '- name: cordis:storage', '- name: cordis:json', '  config:', `    root: ${JSON.stringify(join(root, 'storages'))}`,
-    '- name: cordis:domain', '  config:', '    backend: json', '- name: cordis:config', `  disabled: ${row.disabled}`,
+    '- name: cordis:domain', '  config:', '    backend: json', '- name: cordis:config', `  disabled: ${disabled}`,
     '  config:', `    endpoint: ${endpoint}`, '',
   ].join('\n'))
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
   await ctx.loader.await()
   return ctx
 }
+
+it('keeps the shipped Desktop plugin inactive even with an existing cache and account', async () => {
+  const shipped = load(await readFile(new URL('../../../../apps/desktop-host/cordis.patch.yml', import.meta.url), 'utf8')) as {
+    insert: { id: string; disabled: boolean }[]
+  }[]
+  const row = shipped.flatMap(patch => patch.insert).find(entry => entry.id === 'remote-config')
+  if (!row) throw new Error('Missing Desktop remote-config row')
+  const root = await mkdtemp(join(tmpdir(), 'dsh-remote-config-'))
+  roots.push(root)
+  const directory = join(root, 'storages/remote_config/snapshots')
+  const file = join(directory, 'current.json')
+  await mkdir(directory, { recursive: true })
+  vi.stubEnv('DSH_HOME', root)
+  const previous = JSON.stringify({
+    version: 1,
+    record: {
+      endpoint: CONFIG_ENDPOINT, fetchedAt: 10,
+      configuration: { schema_version: 1, revision: 'previous', features: { recommended_update_channel: 'develop' } },
+    },
+  })
+  await writeFile(file, previous)
+  const fetcher = vi.fn(async () => new Response('schema_version: 1\nrevision: unwanted\nfeatures: {}'))
+  vi.stubGlobal('fetch', fetcher)
+  const context = await boot(root, CONFIG_ENDPOINT, true, row.disabled)
+  expect(context.get('remoteConfig')).toBeUndefined()
+  await context.fiber.dispose()
+  expect(fetcher).not.toHaveBeenCalled()
+  expect(await readFile(file, 'utf8')).toBe(previous)
+  expect(await readdir(root)).not.toContain('.anonymous-user-id')
+  expect(await readdir(directory)).toEqual(['current.json'])
+})
 
 it('loads through YAML, persists to the storage root and restores while offline after restart', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-remote-config-'))

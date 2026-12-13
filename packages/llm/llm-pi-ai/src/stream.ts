@@ -36,7 +36,7 @@ export function mapUsage(usage: PiUsage): TokenUsage {
 // The body can quote another hop's status, such as a gateway 500 that embeds its
 // upstream's 401, so when a message leads with a status the status rules read
 // only that status; other wordings scan the whole message.
-const LEADING_HTTP_STATUS = /^[45]\d\d\b/
+const LEADING_HTTP_STATUS = /^\s*(?:HTTP(?:\/\d(?:\.\d)?)?\s+)?[45]\d\d\b/i
 
 /**
  * Read a failure that never produced an HTTP status from its wording.
@@ -70,6 +70,8 @@ function transportCode(message: string): Extract<BuiltinLlmFailureCode, 'TIMEOUT
  * @returns the harness failure code.
  */
 function classifyPiAiError(message: string, status?: number, rawStopReason?: string): BuiltinLlmFailureCode {
+  // A timeout response does not prove non-submission, even when the body quotes a retryable error.
+  if (status === 408 || status === 504) return 'HTTP_REQUEST_TIMEOUT'
   // Some SDKs retain gateway 5xx failures only as a numeric prefix plus JSON.
   // This is presentation evidence, not an observed HTTP status or retry proof.
   // Keep it outside SERVER's default retry set even when the body claims that
@@ -104,8 +106,9 @@ function classifyPiAiError(message: string, status?: number, rawStopReason?: str
   // same request cannot succeed, so it is invalid, not transient.
   if (/\b413\b/.test(statusSource) || /failed to buffer the request body:\s*length limit exceeded|payload too large|request body too large/i.test(message)) return 'INVALID_REQUEST'
   if (/\b400\b/.test(statusSource) || /invalid.?request/i.test(message)) return 'INVALID_REQUEST'
+  // Explicit HTTP status lines allow a colon. An unverified '500: <diagnostic>' envelope does not.
   if (status !== undefined && status >= 500
-    || status === undefined && /^\s*(?:HTTP(?:\/\d(?:\.\d)?)?\s+)?5\d\d(?:\s|$)/i.test(message)) return 'SERVER'
+    || status === undefined && /^\s*(?:HTTP(?:\/\d(?:\.\d)?)?\s+5\d\d\b|5\d\d(?:\s|$))/i.test(message)) return 'SERVER'
   // pi-ai renders this gateway wording with or without its error code, depending on the stream event that carried it.
   if (status === undefined && /upstream.?sse.?stream.?failed/i.test(message)) return 'TRANSPORT'
   // Gemini ends a generation with this stop for a transient failure on its side, which pi-ai

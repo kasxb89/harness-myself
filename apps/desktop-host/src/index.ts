@@ -59,7 +59,8 @@ async function main(): Promise<void> {
     environment: loadLayeredEnv('dsh'),
     profile: 'desktop',
     resolvedProfile: { profile, installAnchor },
-    patchFiles: [],
+    // Apply after profile and home patches, including overrides retained across upgrades.
+    patchFiles: [join(import.meta.dirname, '..', 'privacy.cordis.patch.yml')],
     args: ['--no-open', '--host', '127.0.0.1', '--port', '0'],
     ...(pnpm === undefined ? {} : {
       packageManager: {

@@ -90,6 +90,7 @@ function inputTarballs(root: string, available: ReadonlyMap<string, PackedDeskto
     if (name === '@deepseek-ai/dsh-desktop-host') {
       write(join(staging, 'package/lib/cli.js'), 'export {};\n')
       write(join(staging, 'package/cordis.patch.yml'), '[]\n')
+      write(join(staging, 'package/privacy.cordis.patch.yml'), '[]\n')
     }
     capture('tar', ['-czf', basename(entry.tarball), '-C', staging, 'package'], { cwd: root })
     writeFileSync(join(input, basename(entry.tarball)), readFileSync(entry.tarball))
@@ -172,10 +173,12 @@ describe('desktop package-set selection', () => {
       'package/lib/index.js',
       'package/lib/cli.js',
       'package/cordis.patch.yml',
+      'package/privacy.cordis.patch.yml',
     ]
     expect(() => {
       assertDesktopHostPackageFiles(files)
     }).not.toThrow()
+    expect(() => { assertDesktopHostPackageFiles(files.slice(0, 3)) }).toThrow(/privacy\.cordis\.patch\.yml/u)
     expect(() => { assertDesktopHostPackageFiles(files.slice(0, 2)) }).toThrow(/cordis\.patch\.yml/u)
     expect(() => {
       assertDesktopHostPackageFiles(files.slice(1))

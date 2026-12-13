@@ -37,6 +37,7 @@
         baseURL: https://8.133.202.230/harness/v1
         apiKeyEnv: YUNSHU_RELAY_TOKEN
         historicalImageSoftBudgetBytes: 4194304
+        repeatedToolResultMinBytes: 8192
         compat:
           supportsStore: false
           supportsDeveloperRole: false

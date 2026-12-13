@@ -15,7 +15,8 @@
   "files": [
     "lib/index.js",
     "lib/cli.js",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "privacy.cordis.patch.yml"
   ],
   "dependencies": {
     "koffi": "3.1.1",

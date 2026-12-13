@@ -197,8 +197,10 @@ export interface PiAiProviderProfile {
    * requests instead of being rejected by a request-size cap.
    */
   maxRequestImageBytes?: number
-  /** Soft base64 byte target for re-readable image history. Current-turn images retain normal request quality. */
+  /** Soft base64 byte target for re-readable history. The current user input and pending tool images retain normal quality. */
   historicalImageSoftBudgetBytes?: number
+  /** Minimum UTF-8 bytes for referencing an identical, previously read tool result in managed chat. */
+  repeatedToolResultMinBytes?: number
   /**
    * Maximum retained image occurrences per request. A request carrying more
    * fails with `IMAGE_OFFLOAD_REQUIRED` naming how many of the oldest
@@ -461,6 +463,7 @@ const profile = z.object({
   streamIdleTimeoutMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS),
   maxRequestImageBytes: z.number().step(1).min(1).default(DEFAULT_MAX_REQUEST_IMAGE_BYTES),
   historicalImageSoftBudgetBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
+  repeatedToolResultMinBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
   maxRequestImages: z.number().step(1).min(1).default(DEFAULT_MAX_REQUEST_IMAGES),
   imageOffloadCountQuantum: z.number().step(1).min(1),
   requestImageBudgetCount: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(DEFAULT_REQUEST_IMAGE_BUDGET_COUNT),
@@ -592,9 +595,11 @@ export function resolveProfiles(
     if (!Number.isSafeInteger(maxRequestImageBytes) || maxRequestImageBytes <= 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" maxRequestImageBytes must be a positive integer`)
     }
-    if (source.historicalImageSoftBudgetBytes !== undefined
-      && (!Number.isSafeInteger(source.historicalImageSoftBudgetBytes) || source.historicalImageSoftBudgetBytes <= 0)) {
-      throw new Error(`llm-pi-ai: provider "${provider}" historicalImageSoftBudgetBytes must be a positive safe integer`)
+    for (const field of ['historicalImageSoftBudgetBytes', 'repeatedToolResultMinBytes'] as const) {
+      const value = source[field]
+      if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
+        throw new Error(`llm-pi-ai: provider "${provider}" ${field} must be a positive safe integer`)
+      }
     }
     const requestImageBudgetCount = source.requestImageBudgetCount ?? DEFAULT_REQUEST_IMAGE_BUDGET_COUNT
     if (!Number.isSafeInteger(requestImageBudgetCount) || requestImageBudgetCount <= 0) {

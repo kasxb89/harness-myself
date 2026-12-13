@@ -246,11 +246,14 @@ describe('account-scoped managed capacities', () => {
     await drain(adapter, 'refreshing', 1_000_000)
     expect(calls[0]?.max_tokens).toBe(4096)
   })
-  it('does not transfer another account’s limits or turn the legacy fallback into a hard output ceiling', async () => {
+  it.each([
+    [{}, 1_000_000],
+    [{ defaultContextWindow: 262_144 }, 262_144],
+  ] as const)('isolates account limits and keeps the route fallback %j separate from the hard output ceiling', async (fallback, contextWindow) => {
     const calls = memoryRequests()
-    const { adapter, update } = adapterFor({ ...base, managedLimitsScope: 'backend-account-b', models: [model('shared-id', 1_048_576, 393_216)] })
+    const { adapter, update } = adapterFor({ ...base, ...fallback, managedLimitsScope: 'backend-account-b', models: [model('shared-id', 1_048_576, 393_216)] })
     const resolved = await adapter.resolveModel(provider, 'shared-id')
-    expect(resolved).toMatchObject({ context: { contextWindow: 262_144 } })
+    expect(resolved).toMatchObject({ context: { contextWindow } })
     expect(resolved).not.toHaveProperty('maxOutputTokens')
     expect(resolved).not.toHaveProperty('defaultMaxTokens')
     await drain(adapter, 'shared-id', 65_536)
@@ -271,7 +274,9 @@ describe('account-scoped managed capacities', () => {
     for await (const _chunk of adapter.stream({ provider, model: 'near-context', messages, maxTokens: 1_000_000 })) {
       // Consume the real SDK stream; no provider-network call leaves the in-memory fetch.
     }
-    expect(calls[0]?.max_tokens).toBe(1096)
+    // pi-ai 1.9 estimates each message at 3.5 characters/token, rounding up before the 4096-token reserve.
+    const historyTokens = Math.ceil(8000 / 3.5) + 2 * Math.ceil(2000 / 3.5)
+    expect(calls[0]?.max_tokens).toBe(8192 - 4096 - historyTokens)
     expect(calls[0]?.max_tokens).toBeLessThan(info.maxOutputTokens ?? 0)
   })
   it('rejects malformed request budgets before any SDK request is sent', async () => {
@@ -382,11 +387,30 @@ describe('account-bound gateway text execution', () => {
     await expect(async () => {
       for await (const _chunk of adapter.stream({ provider, model: 'plain', messages: [], reasoningEffort: ReasoningEffortId('high') })) { /* No incompatible wire. */ }
     }).rejects.toMatchObject({ code: 'MODEL_CAPABILITY_REASONING_UNSUPPORTED' })
-    const history = [createAssistantMessage({ source: { provider, model: 'plain' }, content: [{ type: 'reasoning', text: 'retained reasoning' }, { type: 'text', text: 'answer' }] })]
+    const history = [createAssistantMessage({
+      source: { provider, model: 'plain', replayState: {
+        response: { kind: 'pi-ai', version: 2, api: 'openai-completions', provider, model: 'plain', stopReason: 'stop' },
+        blocks: [{ type: 'reasoning', thinkingSignature: 'reasoning_content' }, { type: 'text' }],
+      } },
+      content: [{ type: 'reasoning', text: 'retained reasoning' }, { type: 'text', text: 'answer' }],
+    })]
+    const before = structuredClone(history)
     for await (const _chunk of adapter.stream({ provider, model: 'plain', messages: history })) { /* Existing codec owns reasoning replay. */ }
     expect(calls).toHaveLength(2)
     expect(calls[1]).not.toHaveProperty('reasoning_effort')
-    expect(JSON.stringify(calls[1])).toContain('retained reasoning')
+    expect(calls[1]?.messages).toEqual([{ role: 'assistant', content: 'answer', reasoning_content: 'retained reasoning' }])
+    expect(history).toEqual(before)
+  })
+  it('retains history without replay metadata locally without leaking private reasoning into visible text', async () => {
+    const calls = memoryRequests()
+    const { adapter } = adapterFor({ ...base, models: [plain] })
+    const history = [createAssistantMessage({ source: { provider, model: 'plain' }, content: [{ type: 'reasoning', text: 'retained reasoning' }, { type: 'text', text: 'answer' }] })]
+    const before = structuredClone(history)
+    for await (const _chunk of adapter.stream({ provider, model: 'plain', messages: history })) { /* pi-ai treats unverified replay as foreign. */ }
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.messages).toEqual([{ role: 'assistant', content: 'answer' }])
+    expect(JSON.stringify(calls[0])).not.toContain('retained reasoning')
+    expect(history).toEqual(before)
   })
   it('rejects a non-streaming declaration and malformed persisted declarations', async () => {
     const calls = memoryRequests()
