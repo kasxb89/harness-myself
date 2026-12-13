@@ -2,7 +2,7 @@
 
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
-import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createInboxStub, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { mediaSession } from './fixtures/session.ts'
 import { execFileSync } from 'node:child_process'
@@ -184,12 +184,11 @@ it.skipIf(!available)('generates 15 + 15 + 10 seconds with the signed-in key and
   const session = mediaSession(sessionId, [], {
     version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 0, isSeeded: false, cwd: workspace,
   })
-  const unsupported = (): never => { throw new Error('Fixture Inbox is not mutable') }
+  const inbox = createInboxStub()
   const agent: Agent = {
     id: sessionId, session, ctx, options: {}, model: unsupportedModel(), status: 'running',
-    inbox: { nextTurn: [], nextStep: [], clear: unsupported, append: unsupported, prepend: unsupported,
-      replace: unsupported, remove: unsupported, splice: unsupported },
-    send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {},
+    inbox, send: () => {}, followup: () => {}, steer: () => {},
+    inject: message => inbox.append('next-step', message), cancel: () => {},
     whenIdle: async () => {}, runMaintenance: task => task(new AbortController().signal),
   }
   await ctx.agents.register(agent)
@@ -213,8 +212,8 @@ it.skipIf(!available)('generates 15 + 15 + 10 seconds with the signed-in key and
     { prompt: '参考这个画面制作短片', total_duration_seconds: 40, frame_images: [wrongReference] })
   expect(object(invalid.value), JSON.stringify(invalid.value)).toMatchObject({ status: 'failed', code: 'VIDEO_REFERENCE_INVALID' })
   expect(calls.filter(call => call.path === '/api/pricing')).toHaveLength(1)
-  // Original deployment-default and provider-eligibility reads remain; absent personal choices add no directory read.
-  expect(calls.filter(call => call.path === '/v1/models')).toHaveLength(2)
+  // The video default, chat model choice and provider eligibility each read the catalog once.
+  expect(calls.filter(call => call.path === '/v1/models').map(call => call.method)).toEqual(['GET', 'GET', 'GET'])
   expect(calls.filter(call => call.method === 'POST')).toEqual([])
   expect(ctx.jobs.list(agent.id)).toEqual([])
   const referenceVideos = [join(workspace, 'shot-one.mp4'), join(workspace, 'shot-two.mp4')]
@@ -255,7 +254,11 @@ it.skipIf(!available)('generates 15 + 15 + 10 seconds with the signed-in key and
   }, { timeout: 60_000, interval: 20 })
   expect(ctx.jobs.get(jobId, agent.id).status).toBe('completed')
   expect(ctx.jobs.get(jobId, agent.id).progress).toBeUndefined()
+  expect(inbox.nextStep.filter(message => message.source.kind === 'tool-jobs')).toHaveLength(1)
   const collected = await execute('real-video-terminal-progress', 'job_output', { job_id: jobId })
+  expect(collected.isError, JSON.stringify(collected.content)).toBe(false)
+  expect(collected.value).toMatchObject({ job: { id: jobId, status: 'completed' } })
+  expect(inbox.nextStep.filter(message => message.source.kind === 'tool-jobs')).toHaveLength(0)
   expect(JSON.stringify(collected.content)).toContain('视频项目：视频已完成 · 已保存 3/3 段')
   for (const index of [1, 2, 3]) expect(JSON.stringify(collected.content)).toContain(`分镜 ${String(index)}/3 已保存`)
   // job_output owns the consuming read; its final JSON line carries the canonical result once.

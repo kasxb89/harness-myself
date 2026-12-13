@@ -132,9 +132,10 @@ it.skipIf(!available)('preserves the original successful H3 clip when a peer tas
       upstream: { token: 'synthetic-user-token' }, relay: { key: 'synthetic-relay-key' } }), { mode: 0o600 })
     const selected = new URL('./expected/mixed-balance-delivery/session.v4.jsonl', import.meta.url)
     const recording = process.env.DSH_SNAPSHOT === 'record'
+    const events = recording ? [] : parseSessionLog(await readFile(selected, 'utf8'))
     const script: StreamChunk[][] = recording
       ? [toolCallResponse('create-original-project', 'generate_video_project', initialArgs)]
-      : deriveReplayScript(parseSessionLog(await readFile(selected, 'utf8'))).map((entry) => {
+      : deriveReplayScript(events).map((entry) => {
         if (entry.kind !== 'chunks') throw new Error('Expected a recorded model stream')
         return entry.chunks
       })
@@ -145,7 +146,7 @@ it.skipIf(!available)('preserves the original successful H3 clip when a peer tas
     const config = join(directory, 'cordis.yml')
     await writeFile(config, [
       '- name: llm', '- name: sessions', '- name: session-projections', '- name: system-prompt', '- name: tools', '- name: agents',
-      '- name: jobs', '- name: job-tools', '  config:', '    completionDelivery: quiet', '- name: fs', '  config:', `    cwd: '${workspace}'`,
+      '- name: jobs', '- name: job-tools', '  config:', '    completionDelivery: quiet', '    inlineOutputBytes: 0', '- name: fs', '  config:', `    cwd: '${workspace}'`,
       '- name: subprocess', '- name: sandbox-policy', '  config:', '    mode: danger-full-access', `    workspaceRoot: '${workspace}'`,
       '- name: sandbox', '- name: working-directory', '  config:', `    defaultDirectory: '${workspace}'`,
       '- name: webserver', '  config:', '    host: 127.0.0.1', '    port: 0', '- name: credits', '  config:',
@@ -194,7 +195,7 @@ it.skipIf(!available)('preserves the original successful H3 clip when a peer tas
       await vi.waitFor(() => {
         expect(agent.session.snapshotEvents().some(event => event.type === 'tool/result'
           && event.data.message.toolCallId === expectedCallId)).toBe(true)
-      })
+      }, { timeout: 30_000 })
       await agent.whenIdle()
     }
     await send(human, 'create-original-project')
@@ -219,6 +220,13 @@ it.skipIf(!available)('preserves the original successful H3 clip when a peer tas
     expect(calls.filter(call => call.method === 'POST')).toHaveLength(2)
     expect(calls.filter(call => call.path === '/v1/videos/' + successfulTask + '/content')).toHaveLength(1)
     if (recording) script.push(toolCallResponse('collect-original-job', 'job_output', { job_id: jobId }), textResponse('已保存成功片段；未发送的分镜保留原失败原因。'))
+    else {
+      // The RC persists a fresh job identity. Bind the single recorded lookup to that exact registration.
+      const registered = events.find(event => event.type === 'job/registered')
+      if (registered?.type !== 'job/registered') throw new Error('Missing registered job in the recorded Session')
+      expect(script[0]).toEqual(toolCallResponse('collect-original-job', 'job_output', { job_id: registered.data.jobId }))
+      script[0] = toolCallResponse('collect-original-job', 'job_output', { job_id: jobId })
+    }
     await send('只读取刚才原任务的结果，不要重新生成。', 'collect-original-job')
     const collected = agent.session.snapshotEvents().find(event => event.type === 'tool/result'
       && event.data.message.toolCallId === 'collect-original-job')

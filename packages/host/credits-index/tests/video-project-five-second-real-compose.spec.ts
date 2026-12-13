@@ -2,7 +2,7 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { mediaSelectionState } from '../src/media-request-selection.ts'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
-import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createInboxStub, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { mediaSession } from './fixtures/session.ts'
 import { execFileSync } from 'node:child_process'
@@ -228,11 +228,10 @@ it.skipIf(!available).for(cases)('$name generates $totalSeconds seconds under it
   const sessionId = SessionId(`five-seconds-${name}`), session = mediaSession(sessionId, [], {
     version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 0, isSeeded: false, cwd: workspace,
   })
-  const unsupported = (): never => { throw new Error('Fixture inbox is immutable') }
+  const inbox = createInboxStub()
   const agent: Agent = { id: sessionId, session, ctx, options: {}, model: unsupportedModel(), status: 'running',
-    inbox: { nextTurn: [], nextStep: [], clear: unsupported, append: unsupported, prepend: unsupported,
-      replace: unsupported, remove: unsupported, splice: unsupported },
-    send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {},
+    inbox, send: () => {}, followup: () => {}, steer: () => {},
+    inject: message => inbox.append('next-step', message), cancel: () => {},
     whenIdle: async () => {}, runMaintenance: task => task(new AbortController().signal) }
   await ctx.agents.register(agent)
   ctx.on('user-questions/request', async (request) => {
@@ -296,7 +295,11 @@ it.skipIf(!available).for(cases)('$name generates $totalSeconds seconds under it
     else if (testSignal.aborted) cancel()
   })
   expect(ctx.jobs.get(jobId, agent.id).status).toBe('completed')
+  expect(inbox.nextStep.filter(message => message.source.kind === 'tool-jobs')).toHaveLength(1)
   const collected = await execute('job_output', { job_id: jobId }, 2)
+  expect(collected.isError, JSON.stringify(collected.content)).toBe(false)
+  expect(collected.value).toMatchObject({ job: { id: jobId, status: 'completed' } })
+  expect(inbox.nextStep.filter(message => message.source.kind === 'tool-jobs')).toHaveLength(0)
   const finalLine = text(object(collected.value).text).split('\n').filter(line => line.startsWith('{')).at(-1)
   if (finalLine === undefined) throw new Error('Expected terminal output')
   const completed = object(JSON.parse(finalLine)), finalPath = text(completed.final_path)
