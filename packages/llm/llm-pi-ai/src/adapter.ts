@@ -582,8 +582,10 @@ export class PiAiAdapter extends LlmAdapter {
       const onReplayDegrade = (reason: string): void => {
         this.config.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
       }
+      const readThreshold = authorizedConfig !== undefined && model.api === 'openai-completions'
+        ? profile.repeatedToolResultMinBytes : undefined
       const context = attachments === undefined
-        ? toPiContext(request, undefined, onReplayDegrade)
+        ? toPiContext(request, undefined, onReplayDegrade, readThreshold)
         : await toPiContext({ ...request, signal: watchdog.signal }, {
           attachments,
           resolveImageAccess: ref => this.config.resolveImageAccess?.(attachments, ref),
@@ -595,7 +597,7 @@ export class PiAiAdapter extends LlmAdapter {
             maxPixels: profile.requestImagePixelBudget,
             maxBytes: profile.requestImageMaxBytes,
           },
-        }, onReplayDegrade)
+        }, onReplayDegrade, readThreshold)
       if (maxOutputTokens !== undefined && model.api === 'openai-responses'
         && clampMaxTokensToContext(model, normalizeContext(context), maxTokens ?? model.maxTokens) < MANAGED_RESPONSES_MIN_OUTPUT_TOKENS) {
         throw new LlmError('The current Responses history leaves less than the minimum output budget', CONTEXT_WINDOW_EXCEEDED_CODE)

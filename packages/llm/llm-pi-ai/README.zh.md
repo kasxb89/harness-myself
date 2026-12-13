@@ -87,10 +87,13 @@ kind: "package-reference"
 | `requestImagePixelBudget` | `4,194,304` | 每张确定性请求图片的总像素预算 |
 | `requestImageMaxBytes` | `1 MiB` | 每张请求图片在 base64 扩展前的编码字节目标 |
 | `historicalImageSoftBudgetBytes` | 可选，产品配置为 4 MiB | 所有图片的 base64 字节总量软目标。可回看的历史图片可以使用较小的预览 |
+| `repeatedToolResultMinBytes` | 可选，产品配置为 8 KiB | 同一轮内完全相同的文件读取和搜索结果的 UTF-8 字节阈值。仅用于托管的 OpenAI Chat Completions 请求 |
 | `maxRequestImageBytes` | `20 MiB` | base64 图片载荷总上限，保留图片超过时请求以 `IMAGE_OFFLOAD_REQUIRED` 失败 |
 | `retryPolicy` | normal，5 次重试；Harness：0 | 由 `dsh-llm-retry` 执行的提供方自有重试策略 |
 
-产品配置从最早的图片开始尝试缩小预览。只有图片之后已有成功的助手响应，并且工具能够通过只读路径回看原图，才会采用小预览。本轮用户上传的图片和工具读取的图片保持正常请求画质。预览选择保留已保存的历史和原文件。编码结果可能超过软目标，硬上限仍然有效。预览改变时可能影响前缀缓存。
+图片总量超过软目标时，产品配置从最早的图片开始尝试缩小预览。图片须有只读原图路径，且同一模型已经成功响应。当前用户的输入和工具刚读到的图片保持正常请求画质。模型看过的工具图片在本轮后续步骤中也可以使用小预览。编码结果可能超过软目标，硬上限仍然有效。更换预览可能影响前缀缓存。
+
+同一轮中，单独执行的 `read` 或 `grep` 如果参数和大段文本结果完全一致，发送时保留第一份全文。模型已处理的重复结果改为指向首次调用编号的简短说明。最新未处理的结果和变化后的文本照常发送。工具仍按原计划执行，调用编号、历史消息和原始附件保持不变。
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-llm-pi-ai)是每个受支持字段及其 JSDoc 的穷尽式真源。
 

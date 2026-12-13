@@ -1,0 +1,6 @@
+[
+  {"kind":"chunks","chunks":[{"type":"block-start","index":0,"blockType":"tool-call"},{"type":"block-end","index":0,"block":{"type":"tool-call","id":"read-notes-1","name":"read","arguments":"{\"file_path\":\"notes.txt\"}"}},{"type":"usage","usage":{"inputTokens":3,"outputTokens":3}},{"type":"finish","reason":{"kind":"tool-calls"}}]},
+  {"kind":"chunks","chunks":[{"type":"block-start","index":0,"blockType":"tool-call"},{"type":"block-end","index":0,"block":{"type":"tool-call","id":"read-notes-2","name":"read","arguments":"{\"file_path\":\"notes.txt\"}"}},{"type":"usage","usage":{"inputTokens":3,"outputTokens":3}},{"type":"finish","reason":{"kind":"tool-calls"}}]},
+  {"kind":"chunks","chunks":[{"type":"block-start","index":0,"blockType":"tool-call"},{"type":"block-end","index":0,"block":{"type":"tool-call","id":"read-notes-3","name":"read","arguments":"{\"file_path\":\"notes.txt\"}"}},{"type":"usage","usage":{"inputTokens":3,"outputTokens":3}},{"type":"finish","reason":{"kind":"tool-calls"}}]},
+  {"kind":"chunks","chunks":[{"type":"block-start","index":0,"blockType":"text"},{"type":"block-end","index":0,"block":{"type":"text","text":"DONE"}},{"type":"usage","usage":{"inputTokens":3,"outputTokens":3}},{"type":"finish","reason":{"kind":"stop"}}]}
+]

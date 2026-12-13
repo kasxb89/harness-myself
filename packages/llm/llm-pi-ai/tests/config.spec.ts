@@ -87,6 +87,9 @@ describe('modality schema boundary', () => {
 
 describe('request image policy bounds', () => {
   it.each([
+    ['repeatedToolResultMinBytes', 0, /repeatedToolResultMinBytes must be a positive safe integer/],
+    ['repeatedToolResultMinBytes', 1.5, /repeatedToolResultMinBytes must be a positive safe integer/],
+    ['repeatedToolResultMinBytes', Number.MAX_SAFE_INTEGER + 1, /repeatedToolResultMinBytes must be a positive safe integer/],
     ['historicalImageSoftBudgetBytes', 0, /historicalImageSoftBudgetBytes must be a positive safe integer/],
     ['historicalImageSoftBudgetBytes', 1.5, /historicalImageSoftBudgetBytes must be a positive safe integer/],
     ['historicalImageSoftBudgetBytes', Number.MAX_SAFE_INTEGER + 1, /historicalImageSoftBudgetBytes must be a positive safe integer/],
@@ -114,5 +117,8 @@ describe('request image policy bounds', () => {
     expect(resolveProfiles({ acme: route }).get('acme')?.historicalImageSoftBudgetBytes).toBeUndefined()
     expect(resolveProfiles({ acme: { ...route, historicalImageSoftBudgetBytes: 4194304 } }).get('acme')?.historicalImageSoftBudgetBytes).toBe(4194304)
     expect(routeWith({ historicalImageSoftBudgetBytes: 0 })).toThrow()
+    expect(resolveProfiles({ acme: route }).get('acme')?.repeatedToolResultMinBytes).toBeUndefined()
+    expect(resolveProfiles({ acme: { ...route, repeatedToolResultMinBytes: 8192 } }).get('acme')?.repeatedToolResultMinBytes).toBe(8192)
+    expect(routeWith({ repeatedToolResultMinBytes: 0 })).toThrow()
   })
 })

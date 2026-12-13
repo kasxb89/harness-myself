@@ -658,7 +658,7 @@ describe('soft historical image transport', () => {
   const freshRef = { ...oldRef, attachmentId: AttachmentId('history-fresh') }
   const image = (value: ImageAttachmentRef): ContentBlock => ({ type: 'image', attachment: value })
   const human = (content: ContentBlock[]): Message => createUserMessage({ content, source: { kind: 'user' } })
-  const consumed = (stopReason: 'stop' | 'toolUse' | 'error' | 'aborted' = 'stop'): Message => createAssistantMessage({
+  const consumed = (stopReason: 'stop' | 'toolUse' | 'error' | 'aborted' | 'length' = 'stop'): Message => createAssistantMessage({
     content: [{ type: 'text', text: 'previous image reviewed' }],
     source: { provider: 'openai', model: 'gpt-4.1', replayState: {
       response: { kind: 'pi-ai', version: 2, api: 'openai-completions', provider: 'openai', model: 'gpt-4.1', stopReason },
@@ -795,6 +795,64 @@ describe('soft historical image transport', () => {
       human([image(oldRef)]), malformed, human([image(freshRef)]),
     ]), options(store().attachments, 1))))
       .toEqual([fullBytes, fullBytes])
+  })
+
+  const toolImage = (id: string, value = oldRef, isError = false) =>
+    createToolResultMessage({ callId: ToolCallId(id), content: [image(value)], isError })
+  const ptcImage = () => createUserMessage({ content: [image(oldRef)], source: { kind: 'ptc-mode' } })
+
+  it('shrinks already reviewed tool images inside a single turn while preserving the input and the next tool batch', async () => {
+    const fixture = store()
+    const messages = [human([image(freshRef)]), consumed('toolUse'), toolImage('one'), ptcImage(),
+      consumed('toolUse'), toolImage('two'), ptcImage(), user([{ type: 'text', text: 'clock' }])]
+    const prior = JSON.stringify(messages)
+    const result = await toPiContext(request(messages), options(fixture.attachments))
+    expect(lengths(result)).toEqual([fullBytes, smallBytes, smallBytes, fullBytes, fullBytes])
+    expect(result.messages.filter(m => m.role === 'toolResult').map(m => m.toolCallId)).toEqual(['one', 'two'])
+    expect(JSON.stringify(messages)).toBe(prior)
+    expect(fixture.read).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['compaction', 'session-title'] as const)('preserves tool images for %s without re-read access', async (purpose) => {
+    const messages = [human([image(freshRef)]), consumed('toolUse'), toolImage('one'), ptcImage(), consumed('toolUse')]
+    const result = await toPiContext({ ...request(messages), purpose }, options(store().attachments, 1))
+    expect(lengths(result)).toEqual([fullBytes, fullBytes, fullBytes])
+  })
+
+  it('keeps full quality for a fresh re-read, a failed result, a request-only image and an unknown producer', async () => {
+    const fixture = store()
+    const messages = [human([image(freshRef)]), consumed('toolUse'), toolImage('one'),
+      toolImage('error', oldRef, true), user([image(oldRef)]), consumed('toolUse'), toolImage('again'),
+      { role: 'user' as const, content: [image(oldRef)] }]
+    const result = await toPiContext(request(messages), options(fixture.attachments, 1))
+    expect(lengths(result)).toEqual([fullBytes, smallBytes, fullBytes, fullBytes, fullBytes, fullBytes])
+    expect(JSON.stringify(result)).toContain('/owned/read-only/original.png')
+  })
+
+  it('does not treat unsuccessful, foreign or mismatched assistant messages as review of current tool images', async () => {
+    for (const last of [consumed('error'), consumed('aborted'), consumed('length'), history('assistant', [{ type: 'text', text: 'unknown' }])]) {
+      const fixture = store()
+      const messages = [human([image(oldRef)]), consumed('toolUse'), toolImage('new'), last, ptcImage()]
+      expect(lengths(await toPiContext(request(messages), options(fixture.attachments, 1)))).toEqual([fullBytes, fullBytes, fullBytes])
+    }
+    const fixture = store(), messages = [human([image(oldRef)]), toolImage('new'), consumed('toolUse')]
+    for (const other of [{ model: 'different' }, { provider: 'other' }]) {
+      const context = await toPiContext({ ...request(messages), ...other }, options(fixture.attachments, 1))
+      expect(lengths(context)).toEqual([fullBytes, fullBytes])
+    }
+  })
+
+  it('uses the smaller raster only when the first historical preview still exceeds the soft target', async () => {
+    const read = vi.fn((value: ImageAttachmentRef, target: ImageRequestTarget) => {
+      const bytes = target.maxBytes >= fullBytes ? fullBytes : target.width * target.height > 512 * 512 ? 380_000 : smallBytes
+      return Promise.resolve(requestImage(value, new Uint8Array(bytes)))
+    })
+    const messages = [human([image(oldRef)]), consumed(), human([{ type: 'text', text: 'more' }])]
+    const preview = await toPiContext(request(messages), options(projectionStore(read), 300_000))
+    expect(lengths(preview)).toEqual([smallBytes])
+    const larger = await toPiContext(request(messages), options(projectionStore(read), 600_000))
+    expect(lengths(larger)).toEqual([380_000])
+    expect(read).toHaveBeenCalledTimes(5)
   })
 
   it('keeps later-step preview choices deterministic and the old hard cap independent', async () => {

@@ -16,8 +16,22 @@ import type {
 } from '@deepseek-ai/dsh-attachment'
 import type { Context as PiContext, ImageContent, Message as PiMessage, SystemMessage, TextContent, Tool as PiTool } from '@earendil-works/pi-ai'
 import { toPiAssistant } from './replay.ts'
+import { compactRepeatedReads } from './repeated-read.ts'
 import { requestImageDimensions } from '@deepseek-ai/dsh-attachment'
 import { DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET } from './config.ts'
+
+// Projection and conversion inspect the same tool arguments, which can include entire files.
+function requestAssistant(onDegrade?: (reason: string) => void): typeof toPiAssistant {
+  const decoded = new Map<Parameters<typeof toPiAssistant>[0], ReturnType<typeof toPiAssistant>>()
+  return (message) => {
+    let value = decoded.get(message)
+    if (value === undefined) {
+      value = toPiAssistant(message, onDegrade)
+      decoded.set(message, value)
+    }
+    return value
+  }
+}
 
 /** Join the text blocks of a harness message. */
 function flattenText(message: RequestMessage): string {
@@ -135,71 +149,84 @@ async function prepareRequestImages(
   return occurrences
 }
 
-/** Keep the current human's entire tool loop at full request-image quality. */
-function historicalImageBoundary(messages: readonly RequestMessage[]): number {
-  let boundary = -1
+/** A time-context message also uses the user role. Only a human starts a new turn. */
+function previewCandidates(messages: readonly RequestMessage[], route: GenerateOptions, assistant: typeof toPiAssistant): ImageBlock[] {
+  const selected: ImageBlock[] = []
+  let seenHuman = false
+  let priorTurn = false
+  let reviewed = false
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index] as RequestMessage
-    if (message.role === 'assistant' && boundary >= 0) break
-    if (message.role === 'user' && 'source' in message && message.source.kind === 'user') boundary = index
+    if (message.role === 'assistant') {
+      if (priorTurn) continue
+      const replay = message.source.replayState === undefined ? undefined : assistant(message)
+      reviewed = replay !== undefined && replay.api !== 'dsh-foreign'
+        && replay.provider === route.provider && replay.model === route.model
+        && (replay.stopReason === 'stop' || replay.stopReason === 'toolUse')
+      if (seenHuman && reviewed) priorTurn = true
+      continue
+    }
+    const kind: string | undefined = message.role === 'user' ? message.source?.kind : undefined
+    if (kind === 'user') seenHuman = true
+    const tool = message.role === 'tool' ? !message.isError : kind === 'ptc-mode'
+    if (!priorTurn && !(route.purpose === undefined && tool && reviewed)) continue
+    for (let i = message.content.length - 1; i >= 0; i--) {
+      const block = message.content[i]
+      if (block?.type === 'image' && block.offloaded !== true) selected.push(block)
+    }
   }
-  if (boundary < 0) return -1
-  for (let index = boundary - 1; index >= 0; index--) {
-    const message = messages[index] as RequestMessage
-    if (message.role !== 'assistant' || message.source.replayState === undefined) continue
-    const replay = toPiAssistant(message)
-    if (replay.api !== 'dsh-foreign' && ['stop', 'toolUse', 'length'].includes(replay.stopReason)) return index
-  }
-  return -1
+  return selected.reverse()
 }
 
-/**
- * Prefer small, still-visible previews only for successfully consumed history
- * whose original remains readable in this tool world. This is a soft transport
- * target, not a compaction event or a reason to retry a provider request.
- */
+/** Keep the existing version if a smaller, re-readable preview cannot be prepared. */
+async function smallerPreview(
+  block: ImageBlock, current: RequestImageAttachment, store: AttachmentStore,
+  budget: PiImageRequestBudget, signal?: AbortSignal,
+): Promise<RequestImageAttachment> {
+  try {
+    return await store.readImageRequest(block.attachment, requestImageTarget(block.attachment, budget), signal)
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return current
+  }
+}
+
+/** Spend the soft budget on current input first. The hard offload rule runs on the final bytes. */
 async function prepareHistoricalPreviews(
   messages: readonly RequestMessage[],
   versions: Map<ImageBlock, RequestImageAttachment>,
   images: PiImageRequestContext,
   budget: PiImageRequestBudget,
-  signal?: AbortSignal,
+  route: GenerateOptions,
+  assistant: typeof toPiAssistant,
 ): Promise<void> {
   const soft = images.historicalImageSoftBudgetBytes
   if (soft === undefined) return
   const base64Bytes = (bytes: number): number => Math.ceil(bytes / 3) * 4
   let total = 0
-  for (const message of messages) {
-    for (const block of message.content) {
-      if (block.type === 'image' && block.offloaded !== true) total += base64Bytes((versions.get(block) as RequestImageAttachment).bytes)
-    }
-  }
+  for (const version of versions.values()) total += base64Bytes(version.bytes)
   if (total <= soft) return
-  const boundary = historicalImageBoundary(messages)
-  if (boundary < 0) return
-  const previewBudget = { maxPixels: Math.min(budget.maxPixels, 1024 * 1024), maxBytes: Math.min(budget.maxBytes, 128 * 1024) }
-  const previews = new Map<AttachmentId, RequestImageAttachment>()
-  for (const message of messages.slice(0, boundary)) {
-    for (const block of message.content) {
+  let candidates = previewCandidates(messages, route, assistant)
+  for (const pixels of [1024 * 1024, 512 * 512]) {
+    const target = { ...budget, maxPixels: Math.min(budget.maxPixels, pixels), maxBytes: Math.min(budget.maxBytes, 128 * 1024) }
+    const previews = new Map<AttachmentId, RequestImageAttachment>()
+    const oversized: ImageBlock[] = []
+    for (const block of candidates) {
       if (total <= soft) return
-      if (block.type !== 'image' || block.offloaded === true) continue
-      const original = versions.get(block) as RequestImageAttachment
-      if (original.bytes <= previewBudget.maxBytes || !images.resolveImageAccess(block.attachment)?.readonlyPath) continue
-      let preview = previews.get(block.attachment.attachmentId)
+      const current = versions.get(block) as RequestImageAttachment
+      if (current.bytes <= target.maxBytes || !images.resolveImageAccess(block.attachment)?.readonlyPath) continue
+      const id = block.attachment.attachmentId
+      let preview = previews.get(id)
       if (preview === undefined) {
-        try {
-          preview = await images.attachments.readImageRequest(block.attachment, requestImageTarget(block.attachment, previewBudget), signal)
-        } catch (error) {
-          if (signal?.aborted) throw error
-          // A best-effort preview must not make an otherwise readable request fail.
-          preview = original
-        }
-        previews.set(block.attachment.attachmentId, preview)
+        preview = await smallerPreview(block, current, images.attachments, target, route.signal)
+        previews.set(id, preview)
       }
-      if (preview.bytes >= original.bytes) continue
+      if (preview.bytes >= current.bytes) continue
       versions.set(block, preview)
-      total -= base64Bytes(original.bytes) - base64Bytes(preview.bytes)
+      if (preview.bytes > target.maxBytes && preview.width * preview.height > 512 * 512) oversized.push(block)
+      total -= base64Bytes(current.bytes) - base64Bytes(preview.bytes)
     }
+    candidates = oversized
   }
 }
 
@@ -280,9 +307,9 @@ function appendAssistant(
   message: Extract<Message, { role: 'assistant' }>,
   messages: PiMessage[],
   toolNames: Map<ToolCallId, string>,
-  onReplayDegrade?: (reason: string) => void,
+  readAssistant: typeof toPiAssistant,
 ): void {
-  const assistant = toPiAssistant(message, onReplayDegrade)
+  const assistant = readAssistant(message)
   for (const block of assistant.content) {
     if (block.type === 'toolCall') toolNames.set(brandString<ToolCallId>(block.id), block.name)
   }
@@ -295,7 +322,7 @@ function appendSharedHistory(
   options: GenerateOptions,
   messages: PiMessage[],
   toolNames: Map<ToolCallId, string>,
-  onReplayDegrade?: (reason: string) => void,
+  readAssistant: typeof toPiAssistant,
 ): boolean {
   if (message.role === 'developer') {
     appendDeveloper(message, options, messages)
@@ -307,13 +334,13 @@ function appendSharedHistory(
     return true
   }
   if (message.role === 'assistant') {
-    appendAssistant(message, messages, toolNames, onReplayDegrade)
+    appendAssistant(message, messages, toolNames, readAssistant)
     return true
   }
   return false
 }
 
-function textOnlyContext(options: GenerateOptions, onReplayDegrade?: (reason: string) => void): PiContext {
+function textOnlyContext(options: GenerateOptions, readAssistant: typeof toPiAssistant): PiContext {
   assertSupportedHistory(options.messages)
   const split = splitSystemPrompt(options)
   const toolNames = new Map<ToolCallId, string>()
@@ -322,7 +349,7 @@ function textOnlyContext(options: GenerateOptions, onReplayDegrade?: (reason: st
     if (contentHasImage(message.content)) {
       throw new LlmError('pi-ai image conversion requires the durable attachment service', 'UNSUPPORTED_CONTENT')
     }
-    if (appendSharedHistory(message, options, messages, toolNames, onReplayDegrade)) continue
+    if (appendSharedHistory(message, options, messages, toolNames, readAssistant)) continue
     if (message.role === 'tool') {
       messages.push(toolResultOf(message, toolNames, flattenText(message)))
       continue
@@ -365,6 +392,7 @@ function requestImageTarget(ref: ImageAttachmentRef, budget: PiImageRequestBudge
  * @param options - projected request; one-shot system text precedes the leading history prompt.
  * @param images - absent; selects the synchronous conversion.
  * @param onReplayDegrade - forwarded to {@link toPiAssistant} for each assistant message.
+ * @param readThreshold - Optional byte threshold for repeated results in managed chat.
  * @returns the pi-ai context; `tools` is omitted when the request declares none.
  * @throws {LlmError} `UNSUPPORTED_CONTENT` for images in any history role, including a leading system message.
  */
@@ -372,6 +400,7 @@ export function toPiContext(
   options: GenerateOptions,
   images?: undefined,
   onReplayDegrade?: (reason: string) => void,
+  readThreshold?: number,
 ): PiContext
 /**
  * Convert harness history to a pi-ai Context while resolving durable images.
@@ -383,27 +412,32 @@ export function toPiContext(
  * @param options - projected request; one-shot system text precedes the leading history prompt.
  * @param images - attachment provider, current path resolver, and request limits.
  * @param onReplayDegrade - forwarded to {@link toPiAssistant} for each assistant message.
+ * @param readThreshold - Optional byte threshold for repeated results in managed chat.
  * @returns the asynchronously resolved pi-ai context.
  */
 export function toPiContext(
   options: GenerateOptions,
   images: PiImageRequestContext,
   onReplayDegrade?: (reason: string) => void,
+  readThreshold?: number,
 ): Promise<PiContext>
 export function toPiContext(
   options: GenerateOptions,
   images?: PiImageRequestContext,
   onReplayDegrade?: (reason: string) => void,
+  readThreshold?: number,
 ): PiContext | Promise<PiContext> {
+  const assistant = requestAssistant(onReplayDegrade)
+  const projected = readThreshold === undefined ? options : compactRepeatedReads(options, readThreshold, assistant)
   return images === undefined
-    ? textOnlyContext(options, onReplayDegrade)
-    : toPiContextWithImages(options, images, onReplayDegrade)
+    ? textOnlyContext(projected, assistant)
+    : toPiContextWithImages(projected, images, assistant)
 }
 
 async function toPiContextWithImages(
   options: GenerateOptions,
   images: PiImageRequestContext,
-  onReplayDegrade?: (reason: string) => void,
+  assistant: typeof toPiAssistant,
 ): Promise<PiContext> {
   const { attachments, resolveImageAccess, maxRequestImageBytes } = images
   const requestImagePolicy = images.requestImagePolicy ?? {
@@ -413,12 +447,14 @@ async function toPiContextWithImages(
   assertSupportedHistory(options.messages)
   const split = splitSystemPrompt(options)
   // Distinguish old/current occurrences even if their caller reused one block object.
-  const imageMessages = images.historicalImageSoftBudgetBytes === undefined ? split.messages : split.messages.map(message => ({
-    ...message,
-    content: message.content.map(block => block.type === 'image' ? { ...block } : block),
-  }))
+  const imageMessages = images.historicalImageSoftBudgetBytes === undefined ? split.messages : split.messages.map(message => (
+    message.role === 'assistant' ? message : {
+      ...message,
+      content: message.content.map(block => block.type === 'image' ? { ...block } : block),
+    }
+  ))
   const requestImages = await prepareRequestImages(imageMessages, attachments, requestImagePolicy, options.signal)
-  await prepareHistoricalPreviews(imageMessages, requestImages, images, requestImagePolicy, options.signal)
+  await prepareHistoricalPreviews(imageMessages, requestImages, images, requestImagePolicy, options, assistant)
   if (maxRequestImageBytes !== undefined) {
     const offloadImages = requiredImageOffload(
       imageMessages,
@@ -441,7 +477,7 @@ async function toPiContextWithImages(
   const messages: PiMessage[] = []
 
   for (const message of exactMessages) {
-    if (appendSharedHistory(message, options, messages, toolNames, onReplayDegrade)) continue
+    if (appendSharedHistory(message, options, messages, toolNames, assistant)) continue
     if (message.role === 'tool') {
       messages.push(toolResultOf(message, toolNames, userContent(message.content, requestImages, resolveImageAccess)))
       continue

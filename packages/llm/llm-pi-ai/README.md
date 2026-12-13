@@ -87,10 +87,13 @@ Each profile may set a `retryPolicy`; omission uses normal mode with five retrie
 | `requestImagePixelBudget` | `4,194,304` | Total-pixel budget for each deterministic request image |
 | `requestImageMaxBytes` | `1 MiB` | Encoded-byte target for each request image before base64 expansion |
 | `historicalImageSoftBudgetBytes` | Opt-in, 4 MiB in the product profile | Soft target for aggregate base64 image bytes. Older, re-readable images may use smaller previews |
+| `repeatedToolResultMinBytes` | Opt-in, 8 KiB in the product profile | UTF-8 threshold for identical file reads and searches within one turn. Applies to managed OpenAI Chat Completions |
 | `maxRequestImageBytes` | `20 MiB` | Aggregate base64 image-payload bound; a request whose retained images exceed it fails with `IMAGE_OFFLOAD_REQUIRED` |
 | `retryPolicy` | normal, 5 retries; Harness: 0 | Provider-owned retry policy executed by `dsh-llm-retry` |
 
-The product profile tries smaller previews for the oldest images first. It requires a prior successful assistant response and a read-only path to the original. Images from the current user turn and its tools keep their normal request quality. Preview selection leaves saved history and the original file intact. The image codec can exceed the soft target. The hard limit still applies, and a changed preview can invalidate a cached prefix.
+When the image total exceeds the soft target, the product profile tries smaller previews in chronological order. Each preview requires a read-only path to the original and a successful response from the same model. Current user input and newly read images keep their normal request quality. Later steps in the same turn can use previews of tool images the model has already seen. The codec can exceed the soft target. The hard limit still applies, and a changed preview can invalidate a cached prefix.
+
+When sequential `read` or `grep` calls within a turn repeat the exact arguments and large text result, the request keeps the first full copy. Subsequent copies the model has already processed refer to the first call ID. Fresh results and changed text travel in full. Tools still run as requested. Call IDs, saved messages and original attachments stay intact.
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-llm-pi-ai) is the exhaustive source for every accepted field and its JSDoc.
 

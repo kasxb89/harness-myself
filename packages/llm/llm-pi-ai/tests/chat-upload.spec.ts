@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { gunzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { brandString, type Branded } from '@deepseek-ai/dsh-brand'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter } from '../src/adapter.ts'
 import { resolveProfiles } from '../src/config.ts'
 import { harnessFetch } from '../src/harness-fetch.ts'
@@ -55,6 +55,49 @@ describe('managed chat upload', () => {
     expect(request.headers.get('content-encoding')).toBe('gzip')
     const payload = gunzipSync(await request.arrayBuffer())
     expect(JSON.parse(payload.toString('utf8'))).toMatchObject({ model, messages: [{ role: 'user', content: text }] })
+  })
+
+  it('ships the first and latest read in full while keeping every tool call on the original stream', async () => {
+    const requests: Request[] = []
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      requests.push(new Request(input, init))
+      return new Response(textEvents.map(value => `data: ${value}\n\n`).join(''), {
+        headers: { ...receipt, 'content-type': 'text/event-stream' },
+      })
+    }))
+    const profiles = resolveProfiles({ [provider]: { api: 'openai-completions', baseURL, managedLimitsScope: scope,
+      repeatedToolResultMinBytes: 8192, compat: { maxTokensField: 'max_tokens' },
+      models: [{ id: model, managedLimits: { scope, authoritative: true,
+        modelConfigVersion: version, contextWindow: 262144, maxTokens: 8192 } }] } })
+    const adapter = new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => 'synthetic',
+      authorizeModelConfig: async () => true, auth: memoryAuth() })
+    const messages = [
+      createUserMessage({ content: [{ type: 'text', text: 'inspect notes' }], source: { kind: 'user' } }),
+      ...['first', 'repeat', 'latest'].flatMap(id => [
+        createAssistantMessage({
+          content: [{ type: 'tool-call', id: ToolCallId(id), name: 'read', arguments: '{"file_path":"notes.txt"}' }],
+          source: { provider, model, replayState: {
+            response: { provider, model, kind: 'pi-ai', version: 2, api: 'openai-completions', stopReason: 'toolUse' },
+            blocks: [{ type: 'tool-call' }],
+          } },
+        }),
+        createToolResultMessage({ callId: ToolCallId(id), content: [{ type: 'text', text }], isError: false }),
+      ]),
+    ]
+    const saved = structuredClone(messages)
+    const chunks = []
+    for await (const chunk of adapter.stream({ provider, model, messages })) chunks.push(chunk)
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+    expect(messages).toEqual(saved)
+    expect(requests).toHaveLength(1)
+    const [request] = requests
+    if (request === undefined) throw new Error('Expected SDK dispatch')
+    const payload = gunzipSync(await request.arrayBuffer())
+    expect(JSON.parse(payload.toString('utf8'))).toMatchObject({ messages: [
+      { role: 'user' }, { role: 'assistant' }, { role: 'tool', tool_call_id: 'first', content: text },
+      { role: 'assistant' }, { role: 'tool', tool_call_id: 'repeat', content: '[Same read result as call first above.]' },
+      { role: 'assistant' }, { role: 'tool', tool_call_id: 'latest', content: text },
+    ] })
   })
 
   it('preserves exact UTF-8 JSON, request identity, size and caller-owned headers', async () => {
