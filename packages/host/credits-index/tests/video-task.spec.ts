@@ -8,6 +8,7 @@ import notSentContract from './fixtures/h3-not-sent-contract.json' with { type: 
 import apiContract from './fixtures/h3-unsent-api-contract.json' with { type: 'json' }
 import terminalContract from './fixtures/h3-terminal-api-contract.json' with { type: 'json' }
 import mediaContract from './fixtures/media-submission-api-contract-v3.json' with { type: 'json' }
+import rejections from './fixtures/media-submission-rejected-synthetic.json' with { type: 'json' }
 import type { CreationTaskActivity } from '../src/creation-activity.ts'
 
 const fingerprint = 'a'.repeat(64)
@@ -29,6 +30,21 @@ function fixture(overrides: Partial<VideoTaskOptions> = {}) {
 }
 
 describe('single-submission video task receipts', () => {
+  it('recovers a refunded video refusal with only the original task GET', async () => {
+    const { query } = rejections.cases.video
+    const id = 'task_' + 'A'.repeat(32)
+    const refusal = { ...query.media_submission_receipt, id, task_id: id, recovery: { method: 'GET', path: `/v1/tasks/${id}` },
+      rejection_reason: 'upstream_create_rejected', resubmittable: false }
+    const read = vi.fn(async () => json({ ...query.data, id, task_id: id, media_submission_receipt: refusal }))
+    const f = fixture({ resumeReceipt: { ...accepted, model: refusal.model, taskId: id }, read })
+    const result = await executeVideoTask(f.options)
+    expect(result).toMatchObject({ submissionState: 'failed', taskId: id, code: 'media_submission_rejected' })
+    expect(result.message).toMatch(/退款已确认.*不会自动重新生成/u)
+    expect(read).toHaveBeenCalledExactlyOnceWith(id, expect.any(AbortSignal), true)
+    expect(f.submit).not.toHaveBeenCalled()
+    expect(f.save).not.toHaveBeenCalled()
+  })
+
   it.each([{ id: 'task_' + 'A'.repeat(32), canonical: true }, { id: 'original-h3-upstream-id', canonical: undefined }])(
     'polls a new alias receipt $id through the same path used on resume', async ({ id, canonical }) => {
       const read = vi.fn(async (_id: string, _signal: AbortSignal, _canonical?: boolean) => json({ status: 'completed' }))

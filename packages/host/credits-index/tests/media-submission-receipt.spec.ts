@@ -204,6 +204,37 @@ describe('synthetic confirmed upstream-rejection consumer validation', () => {
     const get = (value: unknown, httpStatus = 200, taskId = body.id) =>
       mediaSubmissionQueryRejection(body.model, mediaKind, httpStatus, value, taskId)
 
+    const refusal = { ...receipt, rejection_reason: 'upstream_create_rejected', resubmittable: false }
+    const create = { ...body, resubmittable: false, media_submission_receipt: refusal }
+    const original = { ...query, media_submission_receipt: refusal }
+
+    it(`confirms the refunded non-resubmittable ${mediaKind} refusal on create and original GET`, () => {
+      for (const proof of [post(create), get(original), get({ ...query.data, media_submission_receipt: refusal })]) {
+        expect(proof).toEqual({ taskId: body.id, model: body.model, mediaKind, billingState: 'refunded',
+          upstreamSubmitted: true, code: 'media_submission_rejected' })
+        if (proof === undefined) throw new Error('Missing verified create refusal')
+        expect(mediaSubmissionMessage(proof)).toMatch(/已发送.*拒绝受理.*退款已确认.*不会自动重新生成/u)
+      }
+      expect(post(create, 403)).toBeUndefined()
+      expect(get(original, 200, 'different-task')).toBeUndefined()
+      expect(get({ ...original, data: { ...query.data, status: 'SUCCESS' } })).toBeUndefined()
+      expect(post({ ...create, resubmittable: undefined })).toBeUndefined()
+    })
+
+    it.each([
+      { resubmittable: true }, { resubmittable: 'false' }, { resubmittable: undefined }, { retryable: true },
+      { rejection_reason: 'upstream_model_not_available' }, { rejection_reason: 'unknown' },
+      { provider_response_received: false }, { upstream_submitted: false }, { refund_confirmed: false },
+      { billing_state: 'reserved' }, { submission_state: 'unknown' }, { task_id: 'other-task' },
+    ])(`rejects incomplete or conflicting ${mediaKind} create refusals %j`, (patch) => {
+      const malformed = { ...refusal, ...patch }
+      expect(post({ ...create, media_submission_receipt: malformed })).toBeUndefined()
+      expect(get({ ...original, media_submission_receipt: malformed })).toBeUndefined()
+      if (patch.resubmittable === undefined && Object.hasOwn(patch, 'resubmittable')) return
+      expect(post({ ...create, error: patch })).toBeUndefined()
+      expect(get({ ...original, data: { ...query.data, ...patch } })).toBeUndefined()
+    })
+
     it(`keeps the original ${mediaKind} task and distinguishes sent-but-rejected from never-sent`, () => {
       const expected = { taskId: body.id, model: body.model, mediaKind, billingState: 'refunded',
         upstreamSubmitted: true, code: 'media_submission_rejected' }

@@ -151,15 +151,16 @@ function rejected(
   const proof = originalIdentity(model, kind, body)
   if (proof === undefined || Object.keys(proof).some(key => !REJECTION_KEYS.has(key))
     || proof.submission_code !== 'media_submission_rejected' || proof.submission_state !== 'not_submitted'
-    || proof.upstream_submitted !== true || proof.retryable !== false || proof.resubmittable !== true
+    || proof.upstream_submitted !== true || proof.retryable !== false || proof.provider_response_received !== true
     || proof.billing_state !== 'refunded' || proof.refund_confirmed !== true
-    || proof.rejection_reason !== 'upstream_model_not_available' || proof.provider_response_received !== true) return undefined
+    || !(proof.rejection_reason === 'upstream_model_not_available' && proof.resubmittable === true
+      || proof.rejection_reason === 'upstream_create_rejected' && proof.resubmittable === false)) return undefined
   if (containers(body).some(container =>
     container.submission_code !== undefined && container.submission_code !== proof.submission_code
     || container.submission_state !== undefined && container.submission_state !== proof.submission_state
     || container.upstream_submitted !== undefined && container.upstream_submitted !== true
     || container.retryable !== undefined && container.retryable !== false
-    || container.resubmittable !== undefined && container.resubmittable !== true
+    || container.resubmittable !== undefined && container.resubmittable !== proof.resubmittable
     || container.billing_state !== undefined && container.billing_state !== 'refunded'
     || container.refund_confirmed !== undefined && container.refund_confirmed !== true
     || container.rejection_reason !== undefined && container.rejection_reason !== proof.rejection_reason
@@ -184,7 +185,7 @@ export function mediaSubmissionRejection(
   const body = record(value)
   if (body !== undefined && declaresRejected(body)) {
     if (httpStatus !== 400 || body.code !== 'media_submission_rejected' || body.data !== undefined && body.data !== null
-      || body.submission_state !== 'not_submitted' || body.retryable !== false || body.resubmittable !== true
+      || body.submission_state !== 'not_submitted' || body.retryable !== false || typeof body.resubmittable !== 'boolean'
       || containers(body).some(container => [container.status, container.task_status].some(state => state !== undefined
         && state !== 'FAILURE' && state !== 'failed'))) return undefined
     const proof = rejected(model, kind, body, false)

@@ -357,7 +357,7 @@ Host 在唯一一次生成 POST 前原子保存私有记录。不同 UUID 的独
 
 其它图片和视频型号使用独立的 `media_submission_receipt` 证明。版本 1 将精确公开型号、媒体类型与原任务编号绑定到 `media_submission_not_sent`、`not_submitted`、`upstream_submitted: false`、`retryable: false`、`resubmittable: true` 及同一任务的 canonical GET 恢复路径。`not_charged` 只允许没有退款确认字段或值为 `false`；`refunded` 必须确认 `true`。H3 和通用媒体证明字段不能混用。完整证明将已发生的 HTTP 尝试结算为失败并保留原回执；畸形或冲突证明继续待核对，不能按普通失败解锁。任何证明均不授权自动重发。
 
-独立的 `media_submission_rejected` 证明用于已经发送、但上游型号明确拒绝受理的请求。提交须为 HTTP 400，或原任务 GET 为 HTTP 200 且状态 `FAILURE`，同时绑定一致的原始身份、`upstream_submitted: true`、`provider_response_received: true`、唯一原因 `upstream_model_not_available` 和已确认退款。文案区分拒绝受理与原来不变的从未发送证明。普通上游 404、超时或容量错误不能证明这一结果，也不允许重复生成。
+`media_submission_rejected` 回执确认上游收到请求后拒绝受理，且平台已退款。提交须返回 HTTP 400，或原任务 GET 返回 HTTP 200 且状态为 `FAILURE`。原始身份必须一致，且回执须包含 `upstream_submitted: true`、`provider_response_received: true`、`billing_state: refunded`、`refund_confirmed: true` 和 `retryable: false`。原因 `upstream_model_not_available` 要求 `resubmittable: true`，`upstream_create_rejected` 要求 `resubmittable: false`。两者均不允许自动重发。仅凭 404、超时或容量错误不能确认退款。
 
 H3 原任务查询固定使用 canonical `/v1/tasks/:id` 路由。失败或取消响应只有在 HTTP 200 明确包含 `provider_terminal_confirmed: true`、一致的原任务标识和对应终态，且不存在提交或计费证据冲突时，才终结该原任务。这只确认上游结果，不代表退款，也不会触发再次生成。缺少这些证据的历史 H3 失败状态仍保持待确认。
 

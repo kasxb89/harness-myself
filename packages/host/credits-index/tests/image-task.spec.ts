@@ -5,6 +5,7 @@ import type { CreativeImageReceipt } from '../src/creative-types.ts'
 import { Config } from '../src/index.ts'
 import { VideoProjectError } from '../src/video-project.ts'
 import mediaContract from './fixtures/media-submission-api-contract-v3.json' with { type: 'json' }
+import rejections from './fixtures/media-submission-rejected-synthetic.json' with { type: 'json' }
 import type { CreationTaskActivity } from '../src/creation-activity.ts'
 
 const fingerprint = 'a'.repeat(64)
@@ -24,6 +25,20 @@ function options(changes: Partial<ImageTaskOptions> = {}): ImageTaskOptions {
 }
 
 describe('image task execution and read-only recovery', () => {
+  it('retains a refunded image refusal without submitting or saving a second image', async () => {
+    const { body } = rejections.cases.image
+    const rejected = { ...body, resubmittable: false, media_submission_receipt: {
+      ...body.media_submission_receipt, rejection_reason: 'upstream_create_rejected', resubmittable: false,
+    } }
+    const input = options({ model: body.model, submit: vi.fn(async () => json(rejected, 400)) })
+    const result = await executeImageTask(input)
+    expect(result).toMatchObject({ submissionState: 'failed', taskId: body.id, code: 'media_submission_rejected' })
+    expect(result.message).toMatch(/退款已确认.*不会自动重新生成/u)
+    expect(input.submit).toHaveBeenCalledOnce()
+    expect(input.read).not.toHaveBeenCalled()
+    expect(input.save).not.toHaveBeenCalled()
+  })
+
   it.each([{ id: 'task_' + 'B'.repeat(32), canonical: true }, { id: 'original-image-upstream-id', canonical: undefined }])(
     'polls a new image alias receipt $id through the same path used on resume', async ({ id, canonical }) => {
       const read = vi.fn(async (_id: string, _signal: AbortSignal, _canonical?: boolean) => json({ status: 'succeeded', data: [image] }))
