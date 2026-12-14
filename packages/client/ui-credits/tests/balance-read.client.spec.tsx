@@ -23,9 +23,9 @@ const t = (key: string, values?: Record<string, string>): string => {
 const pathOf = (input: RequestInfo | URL): string => typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
 const wallet = (view: ReturnType<typeof render>) => within(view.getByRole('region', { name: zh.balance }))
 
-async function mountPage() {
+async function mountPage(openRecharge = vi.fn()) {
   await refreshCredits(undefined, true)
-  const props = { t, renderSlot: () => null, openRecharge: vi.fn(), signOutTimeoutMs: 20_000,
+  const props = { t, renderSlot: () => null, openRecharge, signOutTimeoutMs: 20_000,
     completeSignIn: vi.fn() } as Parameters<typeof CreditsPage>[0]
   const view = render(<CreditsPage {...props} />)
   await act(async () => {})
@@ -57,6 +57,22 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('balance read recovery', () => {
+  productIt('shows a negative balance after sign-in and keeps recharge and logout available', async () => {
+    summary = async () => Response.json({ ok: true, account: { id: String(accountId) }, payload: { balance_points: -0.1898 } })
+    const openRecharge = vi.fn()
+    const view = await mountPage(openRecharge)
+    expect(view.getByRole('region', { name: zh.balance }).textContent).toMatchInlineSnapshot('"积分余额刷新-0.19积分账号+86 138 0013 8000去充值"')
+    expect(createCreditsSessionSource().getSnapshot()).toMatchObject({
+      session: { signedIn: true }, balance: { balance_points: -0.1898 }, readFailure: null,
+    })
+    fireEvent.click(wallet(view).getByRole('button', { name: zh.goRecharge }))
+    expect(openRecharge).toHaveBeenCalledOnce()
+    fireEvent.click(view.getByRole('button', { name: zh.signOut }))
+    await waitFor(() => { expect(view.getByRole('region', { name: zh.loginTitle })).toBeTruthy() })
+    expect(createCreditsSessionSource().getSnapshot().balance).toBeNull()
+    expect(fetcher.mock.calls.some(([input]) => /challenge|verify|recharge|generat/u.test(pathOf(input)))).toBe(false)
+  })
+
   productIt('keeps logout available for an unverified stored login and confirms local logout before showing the phone form', async () => {
     sessionUnavailable = true
     const view = await mountPage()

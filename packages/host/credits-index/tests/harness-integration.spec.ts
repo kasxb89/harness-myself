@@ -569,8 +569,9 @@ function replayLastImage(agent: Agent): Promise<ToolExecutionResult> {
 }
 
 describe('deployed Harness API through the real product Loader', () => {
-  it('reads fresh account access and public media pricing concurrently before filtering by the confirmed group', async () => {
+  it.each([68_493, -13])('filters public media pricing by the confirmed group with account quota %i', async (quota) => {
     const { base } = await boot(undefined, true)
+    balanceQuota = quota
     await signIn(base)
     pricingRows = [
       { model_name: 'gpt-image-2', supported_endpoint_types: ['image-generation'], enable_groups: ['default'] },
@@ -5181,6 +5182,27 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(calls.some(call => /\/search|\/api\/v[12]\/auth|usage\/token/u.test(call.path))).toBe(false)
   })
 
+  it('verifies a signed-in account with negative quota and preserves sub-point debt through balance refresh', async () => {
+    const { base, stateDir } = await boot()
+    balanceQuota = -13
+    await signIn(base)
+    const stored = await readFile(join(stateDir, 'session.json'), 'utf8')
+    expect(await (await ownerFetch(context!, base + '/api/session')).json()).toMatchObject({
+      ok: true, signedIn: true, liveness: 'verified', payload: { signedIn: true, account: { id: '7' } },
+    })
+    const summary = object(await (await ownerFetch(context!, base + '/api/summary')).json())
+    expect(summary).toMatchObject({ ok: true, signedIn: true, account: { id: '7' } })
+    expect(object(summary.balance).credits).toBeCloseTo(-0.1898, 6)
+    expect(object(summary.balance).yuan).toBeCloseTo(-0.0001898, 9)
+    expect(object(summary.payload).balance_points).toBeCloseTo(-0.1898, 6)
+    balanceQuota = 0
+    expect(await (await ownerFetch(context!, base + '/api/summary')).json()).toMatchObject({
+      ok: true, balance: { credits: 0, yuan: 0 },
+    })
+    expect(await readFile(join(stateDir, 'session.json'), 'utf8')).toBe(stored)
+    expect(creations).toBe(0)
+  })
+
   it('reads current conversion parameters and never substitutes a stale/default balance', async () => {
     const { base } = await boot()
     await signIn(base)
@@ -5194,8 +5216,9 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(failed.balance).toBeNull()
   })
 
-  it('charges integer yuan, creates a real QR and exposes converted points for the same order', async () => {
+  it.each([68_493, -13])('charges integer yuan and exposes the same order points with account quota %i', async (quota) => {
     const { base } = await boot()
+    balanceQuota = quota
     await signIn(base)
     expect(await post(base, '/api/recharge/wechat', { amount: 1.5 })).toMatchObject({ ok: false, code: 'INVALID_REQUEST' })
     expect(creations).toBe(0)
@@ -5329,8 +5352,9 @@ describe('deployed Harness API through the real product Loader', () => {
     { reply: { status: 403 }, reason: 'upstream_rejected', status: 403 },
     { reply: { status: 200, body: { success: false, message: 'must-not-leak' } }, reason: 'upstream_rejected', status: 200 },
     { reply: { status: 200, raw: '{private-upstream-invalid' }, reason: 'protocol', status: 200 },
-    { reply: { status: 200, body: { success: true, data: { id: 7, quota: -1, private: 'must-not-leak' } } }, reason: 'protocol', status: 200 },
+    { reply: { status: 200, body: { success: true, data: { id: 7, quota: '-1', private: 'must-not-leak' } } }, reason: 'protocol', status: 200 },
     { reply: { status: 200, body: { success: true, data: { id: 8, quota: 1 } } }, reason: 'identity_mismatch', status: 200 },
+    { reply: { status: 200, body: { success: true, data: { id: 8, quota: -1 } } }, reason: 'identity_mismatch', status: 200 },
     { reply: { status: 200, disconnect: true }, reason: 'network' },
     { reply: { status: 200, waitForClose: true }, reason: 'timeout' },
   ])('classifies session account-read $reason with observed HTTP $status and preserves login for recovery', async ({ reply, reason, status }) => {

@@ -94,6 +94,23 @@ afterEach(() => {
 })
 
 describe('WeChat top-up page', () => {
+  it('refreshes a negative balance from the same account after one confirmed payment', async () => {
+    const fallback = fetcher.getMockImplementation()!
+    fetcher.mockImplementation(async (input, init) => {
+      if (requestPath(input) !== '/credits/api/summary') return await fallback(input, init)
+      return Response.json({ ok: true, account: { id: accountId }, accountOwner: loginOwner,
+        payload: { balance_points: orderNumber === 0 ? -102 : 898 } })
+    })
+    status = async () => orderStatus('success')
+    await mountPage()
+    expect(screen.getByText('-102')).toBeTruthy()
+    expect(paymentRequests()).toHaveLength(0)
+    await pay()
+    expect(screen.getByText('898')).toBeTruthy()
+    expect(orderNumber).toBe(1)
+    expect(paymentRequests()).toHaveLength(2)
+  })
+
   it('sends whole yuan unchanged and displays converted points instead of raw quota', async () => {
     const view = await mountPage()
     create = async (init) => {

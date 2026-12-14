@@ -25,7 +25,7 @@ export interface SessionInfo {
   readonly phoneRecovery?: PhoneRecovery | null
 }
 
-/** One balance read. */
+/** A verified account can owe a fraction of a point after settlement. */
 export interface BalanceResponse {
   readonly balance_points: number
   readonly as_of?: string
@@ -103,7 +103,7 @@ export async function refreshBalance(signal?: AbortSignal, afterPayment = false)
         return
       }
       if (answer.payload == null || typeof answer.payload.balance_points !== 'number'
-        || !Number.isFinite(answer.payload.balance_points) || answer.payload.balance_points < 0) {
+        || !Number.isFinite(answer.payload.balance_points)) {
         const failure = creditsReadFailure(undefined, 'BALANCE_INVALID_RESPONSE')
         publish({ failure: failure.code, readFailure: failure })
         return

@@ -2480,12 +2480,14 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     return { quotaPerUnit, usdExchangeRate }
   }
 
-  /** Convert quota using the current backend parameters and the configured product units. */
+  /** Convert signed account quota or a validated top-up amount at the current rates. */
   const convertQuota = (quota: number, rate: { quotaPerUnit: number; usdExchangeRate: number }): { points: number; yuan: number } => {
-    if (!Number.isFinite(quota) || quota < 0) throw new Error('BALANCE_UNAVAILABLE')
+    if (!Number.isFinite(quota)) throw new Error('BALANCE_UNAVAILABLE')
     const yuan = quota / rate.quotaPerUnit * rate.usdExchangeRate
-    if (!Number.isFinite(yuan)) throw new Error('BALANCE_UNAVAILABLE')
-    return { yuan, points: Math.round(yuan * resolved.creditsPerYuan) }
+    const points = yuan * resolved.creditsPerYuan
+    if (!Number.isFinite(yuan) || !Number.isFinite(points)) throw new Error('BALANCE_UNAVAILABLE')
+    // Rounding a fractional overdraft to zero would hide it in the account summary.
+    return { yuan, points: points < 0 ? points : Math.round(points) }
   }
 
   /**
@@ -3259,7 +3261,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       return { value: null, failure: { reason: 'upstream_rejected', stage: 'account-read', status: status } }
     }
     if (body?.success !== true || typeof data?.id !== 'number' || !Number.isSafeInteger(data.id)
-      || data.id <= 0 || typeof data.quota !== 'number' || !Number.isFinite(data.quota) || data.quota < 0) {
+      || data.id <= 0 || typeof data.quota !== 'number' || !Number.isFinite(data.quota)) {
       return { value: null, failure: { reason: 'protocol', stage: 'account-read', status: status } }
     }
     if (String(data.id) !== session.account.id) {

@@ -27,6 +27,8 @@ Account, top-up and usage requests retain the application public mount through [
 
 The balance panel displays the current account's credits, phone sign-in, and usage analytics. The separate top-up panel owns payment. Both panels share the existing session and balance store; usage queries use the signed-in account selected by the Credits host (`host/credits-index`).
 
+If settlement leaves a negative balance, you can still sign in, see the amount owed, top up and sign out. The top-up panel refreshes the balance after payment confirmation.
+
 In product compositions, clicking a sidebar feature while signed out opens one sign-in reminder. It never opens on startup. An unfinished or failed account read offers confirmation instead of declaring a logout; a previously confirmed login remains usable during temporary network failures. Cancel, Escape and the backdrop close the reminder without continuing the feature. Sign in opens the existing phone sign-in page, without sending a code or replaying the original action. A confirmed login closes the reminder; closing or unloading it cancels its confirmation read and ignores late results.
 
 The balance and phone sign-in page discloses statistics about signed-in Desktop client sessions, online presence and foreground use. These statistics exclude typed input, chat text, screen contents, local file paths and hardware fingerprints. Ordinary Web has no native activity sender.
