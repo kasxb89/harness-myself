@@ -93,6 +93,68 @@ async function upload(transport: ReturnType<typeof backend>['transport'], names 
 beforeEach(() => { sessionStorage.clear(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined); vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined) })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers() })
 
+describe('model-specific prompt units', () => {
+  const limited = (limits: unknown): MediaV2Model => ({ ...source, parameters_schema: { ...source.parameters_schema,
+    'x-ycapi-prompt-limits': limits, properties: { ...sourceProperties(),
+      negative_prompt: { type: 'string' }, duration: { type: 'string', enum: ['15', '30'], default: '30' } } } })
+  it('uses Unicode code points and UTF-8 bytes for prompt only without changing the selected work', () => {
+    const model = limited({ max_unicode_characters: 3, max_utf8_bytes: 8 })
+    const values = { prompt: 'A中😀', negative_prompt: 'Keep this much longer negative prompt', duration: '30' }
+    const original = JSON.stringify(values)
+    expect(mediaV2FormIssues(model, 'text', values, [], 0)).toEqual([])
+    expect(mediaV2FormIssues(model, 'text', { ...values, prompt: 'A中😀!' }, [], 0)).toEqual([{ field: 'prompt', reason: 'limit' }])
+    expect(mediaV2FormIssues(model, 'text', { ...values, prompt: '\ud800' }, [], 0)).toEqual([{ field: 'prompt', reason: 'invalid' }])
+    expect(JSON.stringify(values)).toBe(original)
+  })
+  it.each([null, { max_utf8_bytes: 0 }, { max_unicode_characters: '3' }, { max_utf16_units: 3 }])('blocks malformed limits %j only for that model', (limits) => {
+    expect(mediaV2FormIssues(limited(limits), 'text', { prompt: 'test' }, [], 0)).toEqual([{ field: 'parameters', reason: 'unsupported' }])
+    expect(mediaV2FormIssues(source, 'text', { prompt: 'test' }, [], 0)).toEqual([])
+  })
+  it('shows both units, retains overlong text, duration and an uploaded reference across reload without quoting', async () => {
+    const model = limited({ max_unicode_characters: 3, max_utf8_bytes: 8 }), api = backend([model])
+    const view = await opened(api.transport)
+    await upload(api.transport)
+    fireEvent.change(screen.getByRole('combobox', { name: '使用方式' }), { target: { value: 'reference' } })
+    fireEvent.change(screen.getByLabelText('描述'), { target: { value: 'A中😀' } })
+    expect(screen.getByText('字符：3 / 3（Unicode 码点）')).toBeTruthy()
+    expect(screen.getByText('UTF-8 字节：8 / 8')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', false)
+    fireEvent.change(screen.getByLabelText('描述'), { target: { value: 'A中😀!' } })
+    expect(screen.getByLabelText('描述')).toHaveProperty('value', 'A中😀!')
+    expect(screen.getByLabelText('描述').getAttribute('aria-invalid')).toBe('true')
+    expect(screen.getByLabelText('duration')).toHaveProperty('value', '30')
+    expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
+    const persisted = sessionStorage.getItem('dsh:media-v2:draft-v1:image:account-a')
+    view.unmount(); await opened(api.transport)
+    expect(screen.getByLabelText('描述')).toHaveProperty('value', 'A中😀!')
+    expect(screen.getByText('one.png')).toBeTruthy()
+    expect(screen.getByLabelText('duration')).toHaveProperty('value', '30')
+    expect(sessionStorage.getItem('dsh:media-v2:draft-v1:image:account-a')).toBe(persisted)
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+  })
+  it('shows localized counters in English without imposing an HTML UTF-16 maxlength', async () => {
+    const api = backend([limited({ max_unicode_characters: 3, max_utf8_bytes: 8 })])
+    render(<MediaV2Composer kind="image" accountKey="account-a" language="en" transport={api.transport} onExit={() => undefined} />)
+    const prompt = await screen.findByLabelText('描述')
+    fireEvent.change(prompt, { target: { value: 'A中😀' } })
+    expect(screen.getByText('Characters: 3 / 3 (Unicode code points)')).toBeTruthy()
+    expect(screen.getByText('UTF-8 bytes: 8 / 8')).toBeTruthy()
+    expect(prompt.hasAttribute('maxlength')).toBe(false)
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0)
+  })
+  it('shows unsupported metadata even without a prompt control and leaves another model usable', async () => {
+    const malformed: MediaV2Model = { ...source, id: 'malformed-processor', display_name: 'Malformed processor',
+      parameters_schema: { properties: {}, 'x-ycapi-prompt-limits': null }, asset_fields: [] }
+    const api = backend([malformed, source]); await opened(api.transport)
+    expect(screen.getByText('当前客户端尚不支持这项参数规则，已停止报价，请更新后再使用')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
+    fireEvent.change(screen.getByRole('combobox', { name: '模型' }), { target: { value: source.id } })
+    fireEvent.change(screen.getByLabelText('描述'), { target: { value: 'An unchanged older model' } })
+    expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', false)
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+  })
+})
+
 describe('fresh native intent selection', () => {
   it.each(['reference', 'frames', 'transform'] as const)('starts a wholly fresh %s-only model in its declared workflow without a quote', async (intent) => {
     const kind = intent === 'reference' ? 'image' : 'video'

@@ -15,10 +15,11 @@ const originalId = '10000000-0000-4000-8000-000000000077'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ioAAAAASUVORK5CYII=', 'base64')
 const digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
 const model = { id: 'synthetic-conditional-source', display_name: 'Synthetic source modes', kind: 'video', enabled: true,
-  model_version: 'synthetic-v1', parameters_schema: { type: 'object', properties: {
-    prompt: { type: 'string' }, mode: { type: 'string', enum: ['reference', 'first-frame'], default: 'reference' },
-    images: { type: 'array' }, duration: { type: 'string', enum: ['3', '4'], default: '3' },
-  } }, asset_fields: [{ name: 'images', media_kind: 'image', native_shape: 'multiple', min_items: 0, max_items: 4,
+  model_version: 'synthetic-v1', parameters_schema: { type: 'object',
+    'x-ycapi-prompt-limits': { max_unicode_characters: 64, max_utf8_bytes: 80 }, properties: {
+      prompt: { type: 'string' }, mode: { type: 'string', enum: ['reference', 'first-frame'], default: 'reference' },
+      images: { type: 'array' }, duration: { type: 'string', enum: ['3', '4', '30'], default: '3' },
+    } }, asset_fields: [{ name: 'images', media_kind: 'image', native_shape: 'multiple', min_items: 0, max_items: 4,
     mime_types: ['image/png'], constraints: { max_bytes: 1048576 } }],
   intents: [{ id: 'reference', label: 'Reference generation', requires_assets: true }],
   pricing: { display: 'Synthetic only', credits_per_yuan: 1000, quote_required: true },
@@ -208,6 +209,26 @@ it('blocks material rules, starts a separate work without resubmitting an accept
     await page.screenshot({ path, fullPage: true, animations: 'disabled' }); screenshots.push(path)
   }
   await composer.getByRole('combobox', { name: 'mode', exact: true }).selectOption('first-frame')
+  await composer.getByRole('combobox', { name: 'duration', exact: true }).selectOption('30')
+  const originalPrompt = 'Retain my exact source and draft', overlongPrompt = 'A中😀'.repeat(11)
+  await composer.getByRole('textbox', { name: 'Description', exact: true }).fill(overlongPrompt)
+  await composer.getByText('Characters: 33 / 64 (Unicode code points)', { exact: true }).waitFor({ state: 'visible' })
+  await composer.getByText('UTF-8 bytes: 88 / 80', { exact: true }).waitFor({ state: 'visible' })
+  expect(await composer.getByRole('textbox', { name: 'Description', exact: true }).getAttribute('aria-invalid')).toBe('true')
+  expect(await composer.getByRole('button', { name: 'Get exact credits', exact: true }).isDisabled()).toBe(true)
+  await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === `${prefix}/models` && response.status() === 200),
+    composer.getByRole('button', { name: 'Refresh models', exact: true }).click(),
+  ])
+  await expect.poll(() => composer.getByRole('button', { name: 'Refresh models', exact: true }).isEnabled()).toBe(true)
+  expect(await composer.getByRole('textbox', { name: 'Description', exact: true }).inputValue()).toBe(overlongPrompt)
+  expect(await composer.getByRole('combobox', { name: 'duration', exact: true }).inputValue()).toBe('30')
+  expect(await composer.getByText('original.png', { exact: true }).count()).toBe(1)
+  expect(quotes).toEqual([]); expect(submissions).toEqual([])
+  const promptPath = join(evidence, 'prompt-units-retain-30-and-reference.png')
+  await page.screenshot({ path: promptPath, fullPage: true, animations: 'disabled' }); screenshots.push(promptPath)
+  await composer.getByRole('textbox', { name: 'Description', exact: true }).fill(originalPrompt)
+  await composer.getByRole('combobox', { name: 'duration', exact: true }).selectOption('3')
   expect(await composer.getByText('original.png', { exact: true }).count()).toBe(1)
   expect(await composer.getByRole('textbox', { name: 'Description', exact: true }).inputValue()).toBe('Retain my exact source and draft')
   expect(await composer.getByRole('button', { name: 'Get exact credits', exact: true }).isDisabled()).toBe(false)

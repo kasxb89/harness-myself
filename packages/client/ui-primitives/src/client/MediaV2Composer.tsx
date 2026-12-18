@@ -1,5 +1,6 @@
 /** Schema-owned media creation and processing, with receipt-first browser recovery. */
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
+import { measureUnicodeText, readTextSizeLimits } from '@deepseek-ai/dsh-util-values'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { appPath } from './app-path.ts'
 import { VideoPlayer } from './VideoPlayer.tsx'
@@ -142,6 +143,8 @@ function ParameterFields({ model, parameters, choiceValues, assets, now, languag
       ? nativeMediaBatch || model.kind === 'video' && nativeVideoBatch ? readMediaV2Quantity(model.quantity)?.maximum ?? 1 : 1 : undefined
     const label = fieldName(model, field.name, language, labels), fieldIssues = issues.filter(issue => issue.field === field.name)
     const multiple = field.schema.type === 'array' || field.native.type === 'multi_enum'
+    const promptLimits = field.name === 'prompt' ? readTextSizeLimits(model.parameters_schema['x-ycapi-prompt-limits']) : null
+    const promptSize = promptLimits === null ? null : measureUnicodeText(typeof value === 'string' ? value : '')
     return <div key={field.name} className={`${css.field} ${field.name === 'prompt' ? css.wide : ''}`}>
       {field.schema.type === 'boolean' && choices.length === 0 ? <label className={css.boolean}><input type="checkbox" checked={(staticOnly && value === undefined ? choiceValues[field.name] : value) === true} disabled={locked || !available} onChange={(event) => { update(field.name, event.target.checked) }} />{label}</label>
         : choices.length > 0 ? multiple ? <fieldset disabled={locked || !available}><legend>{label}</legend><div className={css.choices}>{choices.map(choice => <label key={`${typeof choice.value}:${String(choice.value)}`}><input type="checkbox" checked={Array.isArray(value) && value.includes(choice.value)} disabled={!choice.available} onChange={(event) => {
@@ -152,11 +155,13 @@ function ParameterFields({ model, parameters, choiceValues, assets, now, languag
           : field.schema.type === 'object' || field.schema.type === 'array' || field.schema.properties !== undefined ? <JsonParameter
             name={field.name} label={label} value={value} disabled={locked || !available}
             invalid={labels.invalidJson} update={update} onJsonValidity={onJsonValidity} />
-            : field.name === 'prompt' || field.native.ui_widget === 'textarea' ? <label>{label}<textarea value={typeof value === 'string' ? value : ''} rows={4} disabled={locked || !available} onChange={(event) => { update(field.name, event.target.value) }} /></label>
+            : field.name === 'prompt' || field.native.ui_widget === 'textarea' ? <label>{label}<textarea value={typeof value === 'string' ? value : ''} rows={4} disabled={locked || !available} aria-invalid={fieldIssues.length > 0} onChange={(event) => { update(field.name, event.target.value) }} /></label>
               : <label>{label}<input type={field.schema.type === 'number' || field.schema.type === 'integer' ? 'number' : 'text'} value={typeof value === 'number' || typeof value === 'string' ? value : ''}
                 min={typeof field.schema.minimum === 'number' ? field.schema.minimum : undefined} max={quantityMaximum === undefined ? typeof field.schema.maximum === 'number' ? field.schema.maximum : undefined : Math.min(typeof field.schema.maximum === 'number' ? field.schema.maximum : quantityMaximum, quantityMaximum)} step={field.schema.type === 'integer' ? 1 : 'any'}
                 disabled={locked || !available} onChange={(event) => { update(field.name, event.target.value === '' ? undefined : field.schema.type === 'integer' || field.schema.type === 'number' ? Number(event.target.value) : event.target.value) }} /></label>}
       {typeof field.schema.description === 'string' && <p className={css.hint}>{field.schema.description}</p>}
+      {promptLimits?.max_unicode_characters !== undefined && <p className={css.hint}>{labels.promptCharacters.replace('{used}', promptSize === null ? '—' : String(promptSize.characters)).replace('{limit}', String(promptLimits.max_unicode_characters))}</p>}
+      {promptLimits?.max_utf8_bytes !== undefined && <p className={css.hint}>{labels.promptBytes.replace('{used}', promptSize === null ? '—' : String(promptSize.bytes)).replace('{limit}', String(promptLimits.max_utf8_bytes))}</p>}
       {fieldIssues.map((issue, index) => <p key={index} className={css.error}>{issueText(issue.reason, labels)}</p>)}
       {value !== undefined && (staticOnly || !available || fieldIssues.length > 0) && <button type="button" disabled={locked} onClick={() => { update(field.name, undefined) }}>{labels.clear}</button>}
     </div>

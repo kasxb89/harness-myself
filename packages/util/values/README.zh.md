@@ -55,6 +55,10 @@ const snapshot = snapshotJsonValue(input) as JsonValue
 
 `readBrowserUserAgent(userAgent)` 从传入的 User-Agent 字符串读取浏览器、操作系统和设备信息。`readBrowserModel(model)` 去除型号首尾空白并省略通用占位值。两个函数都会省略输入无法识别的信息。
 
+### 保持原文的文本计量
+
+`readTextSizeLimits()` 解码可选的正整数 `max_unicode_characters` 和 `max_utf8_bytes`，拒绝未知字段和无效数量。`measureUnicodeText()` 计算 Unicode 码点数与 UTF-8 字节数，遇到未配对的 UTF-16 代理项返回 `null`，不会替换原文。`textSizeIssue()` 分别检查两种上限，不做规范化或截断。空的限制对象不施加长度上限。
+
 ### 封闭可辨识联合类型
 
 在封闭可辨识联合类型的 default 分支中使用 `assertNever(value, context?)`。新增变体会让每个穷尽 switch 在 TypeScript 编译时失败；如果某个运行时值逃过了声明类型，该函数会抛出带可选上下文标签的错误。
@@ -76,6 +80,7 @@ JSON 校验器为每个正在遍历的容器保留一个位置，每次读取一
 | [`src/index.ts`](src/index.ts) | JSON 值类型、普通原型识别、校验与快照遍历、结构相等、深度冻结、弱键/强值关联和穷尽联合类型失败 |
 | [`src/browser-user-agent.ts`](src/browser-user-agent.ts) | 解析 User-Agent 标记和过滤浏览器报告的设备型号 |
 | [`src/partial-json.ts`](src/partial-json.ts) | 懒扫描顶层参数，并检测已读取答案的变化 |
+| [`src/unicode-text.ts`](src/unicode-text.ts) | 显式 Unicode 码点／UTF-8 限制与保持原文的文本计量 |
 
 </details>
 

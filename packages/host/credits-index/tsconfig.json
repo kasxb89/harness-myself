@@ -94,6 +94,9 @@
     },
     {
       "path": "../../subagent/subagent"
+    },
+    {
+      "path": "../../util/values"
     }
   ]
 }

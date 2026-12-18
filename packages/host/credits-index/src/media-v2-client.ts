@@ -8,6 +8,7 @@ import { writePrivateState } from './private-state-file.ts'
 import { mediaFilename } from './media-filename.ts'
 import { readMediaBytes } from './media-transfer.ts'
 import { modelCatalogReadError } from './model-catalog-failure.ts'
+import { readTextSizeLimits, textSizeIssue, type TextSizeLimits } from '@deepseek-ai/dsh-util-values'
 import type { CapturedMediaOutput } from './media-output.ts'
 import { mediaV2Id, mediaV2Object, mediaV2UUID, mediaV2TaskComplete, parseMediaV2Asset, parseMediaV2Batch, parseMediaV2TaskBatch,
   parseMediaV2Catalog, parseMediaV2Operation,
@@ -157,6 +158,7 @@ function artifactSignature(bytes: Buffer, mime: string): boolean {
 /** One Host-owned runtime. No accepted/unknown operation is submitted a second time. */
 export class MediaV2Client {
   private readonly pending = new Map<string, Promise<unknown>>()
+  private promptLimits: { owner: string; models: ReadonlyMap<string, { version: string; limits: TextSizeLimits | null }> } | undefined
   constructor(private readonly options: { baseUrl: string
     directory: string
     timeoutMs: number
@@ -306,6 +308,9 @@ export class MediaV2Client {
     }) : raw.models
     const catalog = parseMediaV2Catalog({ ...raw, models, credits_per_yuan: raw.credits_per_yuan ?? this.options.creditsPerYuan,
       ...this.options.pollIntervalMs === undefined ? {} : { poll_after_ms: this.options.pollIntervalMs } })
+    this.promptLimits = { owner: account.owner, models: new Map(catalog.models.flatMap(model =>
+      Object.hasOwn(model.parameters_schema, 'x-ycapi-prompt-limits')
+        ? [[model.id, { version: model.model_version, limits: readTextSizeLimits(model.parameters_schema['x-ycapi-prompt-limits']) }] as const] : [])) }
     // This is the Host's effective upload cap, not a claim that an older server declared a larger limit.
     return { ...catalog, capabilities: { ...catalog.capabilities,
       max_upload_bytes: Math.min(this.uploadCeiling(), catalog.capabilities.max_upload_bytes ?? 50 * 1024 * 1024) } }
@@ -575,6 +580,13 @@ export class MediaV2Client {
         }
       } else if (previous !== undefined && request.model_version !== previous.request.model_version) {
         throw new MediaV2Error('operation_conflict', '原报价尚无服务器未受理回执，请保留原记录。')
+      }
+      const knownLimits = this.promptLimits?.owner === account.owner ? this.promptLimits.models.get(request.model) : undefined
+      if (knownLimits?.version === request.model_version) {
+        if (knownLimits.limits === null) throw new MediaV2Error('invalid_parameters', '当前型号的描述长度规则无法核对，请刷新目录或更新客户端；尚未请求报价或生成。', 0, 'quote')
+        if (typeof request.parameters.prompt === 'string' && textSizeIssue(request.parameters.prompt, knownLimits.limits) !== undefined) {
+          throw new MediaV2Error('invalid_parameters', '描述包含无效字符或超过当前型号的字符、字节上限，请保留原文后调整；尚未请求报价或生成。', 0, 'quote')
+        }
       }
       record.state = 'quoting'; record.updated_at = Date.now(); await this.save(record)
       let reply: unknown

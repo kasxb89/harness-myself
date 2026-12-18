@@ -1,4 +1,5 @@
 /** Typed form projection and validation for the public, server-owned media schema. */
+import { readTextSizeLimits, textSizeIssue } from '@deepseek-ai/dsh-util-values'
 import { isMediaV2Value, mediaV2Object, readMediaV2Quantity, readMediaV2SpecificationPricing, type MediaV2Asset, type MediaV2Model, type MediaV2Value, type MediaV2Intent } from './media-v2-types.ts'
 import { mediaV2ParameterIssues } from './media-v2-parameter-conditions.ts'
 import { mediaV2MaterialIssues } from './media-v2-material-conditions.ts'
@@ -227,6 +228,11 @@ export function mediaV2FormIssues(model: MediaV2Model, intent: MediaV2Intent, va
   assets: readonly MediaV2SelectedAsset[], now: number, nativeVideoBatch = false, nativeMediaBatch = false): readonly MediaV2FormIssue[] {
   const issues: MediaV2FormIssue[] = [...mediaV2MaterialIssues(model, values, assets, now), ...mediaV2ParameterIssues(model, values),
     ...mediaV2QuantityIssues(model, values, nativeVideoBatch, nativeMediaBatch), ...mediaV2SelectionIssues(model, values, assets, now)]
+  if (Object.hasOwn(model.parameters_schema, 'x-ycapi-prompt-limits')) {
+    const limits = readTextSizeLimits(model.parameters_schema['x-ycapi-prompt-limits'])
+    const issue = limits === null ? 'unsupported' : typeof values.prompt === 'string' ? textSizeIssue(values.prompt, limits) : undefined
+    if (issue !== undefined) issues.push({ field: limits === null ? 'parameters' : 'prompt', reason: issue })
+  }
   if (readMediaV2SpecificationPricing(model.pricing, model.kind) === null) issues.push({ field: 'parameters', reason: 'unsupported' })
   if (['$ref', 'oneOf', 'allOf', 'anyOf', 'not', 'if', 'then', 'else', 'dependentSchemas', 'patternProperties', 'unevaluatedProperties']
     .some(key => model.parameters_schema[key] !== undefined)) issues.push({ field: 'parameters', reason: 'unsupported' })

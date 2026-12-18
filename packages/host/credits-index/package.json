@@ -34,7 +34,8 @@
     "libheif-js": "1.23.5",
     "qrcode": "1.5.4",
     "sharp": "^0.35.5",
-    "zod": "4.6.6"
+    "zod": "4.6.6",
+    "@deepseek-ai/dsh-util-values": "workspace:*"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-agent": "workspace:*",

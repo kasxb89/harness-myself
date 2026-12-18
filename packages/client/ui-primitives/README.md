@@ -154,6 +154,8 @@ Explicit `./`, `../`, slash/backslash-rooted paths (including UNC), and Windows 
 
 In the ordinary operation composer, choosing another model fills only unset parameters from its declared defaults. Existing explicit values, intent, prompt and material order remain in the draft, including incompatible values that require correction. Catalog refresh does not silently replace them or convert a reference request to text. A new quotation requires the current model's schema and material checks; querying and saving an original accepted operation remain separate from those new-work checks.
 
+The optional schema extension `x-ycapi-prompt-limits` displays and checks `prompt` limits in Unicode code points and UTF-8 bytes before quoting. The two positive integer limits apply independently and do not constrain `negative_prompt`. Unsupported metadata or invalid Unicode blocks that model's new quotation. Overlong text remains editable and is never truncated or normalized; explicit specifications, references and original accepted operations remain retained. Missing limits keep the older form behavior.
+
 <a id="material-conditions"></a>
 ### Material conditions
 
