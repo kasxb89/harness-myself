@@ -1,6 +1,7 @@
 /** Run the installed IM host in a Cordis plugin context with synthetic local services only. */
+import childProcess from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -70,6 +71,12 @@ function localHost() {
 
 it('loads every packaged IM channel and reads status with no saved accounts in a real Cordis child', async () => {
   const { ctx, routes, browserPeer, calls, credentials } = localHost()
+  // iMessage status probes both Messages automation and SQLite on macOS.
+  // Keep those probes inside the fixture even when the test runs on a real Mac.
+  const probe = vi.spyOn(childProcess, 'execFile').mockImplementation(() => {
+    throw new Error('No external commands in IM status tests')
+  })
+  syncBuiltinESMExports()
   try {
     await ctx.plugin(await load('lib/index.js') as Plugin)
     expect(new Set(channels).size).toBe(14)
@@ -95,6 +102,8 @@ it('loads every packaged IM channel and reads status with no saved accounts in a
     expect(credentials.set).not.toHaveBeenCalled()
     expect(credentials.unset).not.toHaveBeenCalled()
   } finally {
+    probe.mockRestore()
+    syncBuiltinESMExports()
     await ctx.fiber.dispose()
   }
   expect(browserPeer.signal.aborted).toBe(false)
