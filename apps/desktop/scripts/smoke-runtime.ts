@@ -12,6 +12,7 @@ import { DesktopHostProcess } from '../src/host-process.ts'
 import { createPluginProfile } from '../src/project-manager.ts'
 import type { DesktopRuntimeDescriptor } from '../src/runtime-tree.ts'
 import { smokeGeneratedArtifacts } from './smoke-generated-artifacts.ts'
+import { resolveRuntimeSmokeBudgets } from './runtime-smoke-budget.ts'
 
 const OFFICE_SKILLS = ['office', 'office-docx', 'office-pptx', 'office-xlsx']
 
@@ -39,6 +40,7 @@ export function assertOfficeSkillsLoadable(results: ReadonlyArray<{ readonly nam
 export async function smokeDesktopRuntime(
   root: string, node: string, runtime: DesktopRuntimeDescriptor, environment: NodeJS.ProcessEnv, resourcesRuntime: string,
 ): Promise<void> {
+  const budgets = resolveRuntimeSmokeBudgets(runtime)
   const home = mkdtempSync(join(tmpdir(), 'dsh-desktop-smoke-'))
   const profile = join(home, 'profiles', 'desktop')
   const hostEnvironment = {
@@ -184,7 +186,9 @@ export function apply(ctx) {
     writeFileSync(join(profile, 'package.json'), JSON.stringify(manifest))
     writeFileSync(join(profile, 'cordis.patch.yml'), '- id: webserver\n  config:\n    host: 127.0.0.1\n    port: 0\n')
     const ready = await Promise.race([host.start(), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { reject(new Error('desktop runtime: Host readiness exceeded 120 seconds')) }, 120_000)
+      timer = setTimeout(() => {
+        reject(new Error(`desktop runtime: Host readiness exceeded ${String(budgets.hostReadinessMs)} ms`))
+      }, budgets.hostReadinessMs)
     })])
     clearTimeout(timer)
     const cookie = ready.authenticationCookie

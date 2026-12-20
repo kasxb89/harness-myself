@@ -10,6 +10,7 @@ import type { DesktopRuntimeDescriptor } from '../src/runtime-tree.ts'
 import { scrubWindowsSigningEnvironment } from './windows-sign.mjs'
 import { smokeDesktopRuntime } from './smoke-runtime.ts'
 import { verifyRuntimeArchive } from './verify-runtime-archive.ts'
+import { resolveRuntimeSmokeBudgets } from './runtime-smoke-budget.ts'
 
 /**
  * Exercise real runtime files and Host composition, including an ASAR root when packaged.
@@ -22,6 +23,7 @@ import { verifyRuntimeArchive } from './verify-runtime-archive.ts'
 export async function smokePreparedRuntime(
   root: string, node: string, resourcesRuntime: string, descriptor: DesktopRuntimeDescriptor,
 ): Promise<void> {
+  const budgets = resolveRuntimeSmokeBudgets(descriptor)
   const cache = await mkdtemp(join(tmpdir(), 'desktop-native-smoke-'))
   const environment = { ...scrubWindowsSigningEnvironment(process.env), NODE_OPTIONS: '',
     NARB_NATIVE_CACHE_DIR: cache, NARB_DISABLE_NATIVE_CACHE: '0' }
@@ -30,9 +32,10 @@ export async function smokePreparedRuntime(
     if (archive !== undefined) await verifyRuntimeArchive(archive, descriptor)
     const { stdout } = await promisify(execFile)(node, [
       '--expose-internals', resolve(import.meta.dirname, '../tests/fixtures/runtime-payload-smoke.mjs'), root, resourcesRuntime,
-    ], { timeout: 120_000, windowsHide: true,
+    ], { timeout: budgets.payloadMs, windowsHide: true,
       env: desktopNodeEnvironment(node, join(resourcesRuntime, 'bin'), environment) }).catch((error: unknown) => {
       if (error instanceof Error) {
+        process.stderr.write(`runtime payload: budget_ms=${String(budgets.payloadMs)}\n`)
         if ('stdout' in error && typeof error.stdout === 'string') process.stdout.write(error.stdout)
         if ('stderr' in error && typeof error.stderr === 'string') process.stderr.write(error.stderr)
         if ('killed' in error && 'signal' in error) {
