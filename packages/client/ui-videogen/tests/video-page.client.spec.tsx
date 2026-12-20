@@ -1647,6 +1647,75 @@ describe('video composer', () => {
     expect(task).not.toHaveBeenCalled()
   })
 
+  it('waits for the catalog before judging a retained workflow and retries only the list after failure', async () => {
+    const { mount, store, task } = setup()
+    const pending = Promise.withResolvers<Response>()
+    const original = fetcher.getMockImplementation()!
+    let catalogReads = 0
+    fetcher.mockImplementation(async (input, init) => {
+      if (input === '/credits/api/media/catalog' && ++catalogReads === 1) return pending.promise
+      return original(input, init)
+    })
+    store.actions.patch({ workflow: 'reference', modelId: 'video-smaller', prompt: 'Keep the original brief',
+      duration: 10, slots: { image: [], audio: [], video: [{ assetId: 'ma_video', name: 'clip.mp4', url: 'blob:clip', bytes: 1 }] } })
+    mount()
+    await screen.findByText(zh.modelsLoading)
+    expect(screen.queryByText(zh.noModel)).toBeNull()
+    expect(screen.queryByText(zh.workflowUnavailable)).toBeNull()
+    expect(screen.queryByText(zh.referenceOverLimit)).toBeNull()
+    expect(screen.getByRole('button', { name: zh.modelsAndProcessing })).toHaveProperty('disabled', false)
+    expect(screen.getByRole('button', { name: zh.submit })).toHaveProperty('disabled', true)
+    await act(async () => { pending.reject(new TypeError('fixture disconnected')) })
+    const failure = await screen.findByRole('alert')
+    expect(failure.textContent).toContain(t('modelsFailed', { message: zh.networkFailure }))
+    expect(screen.queryByText(zh.noModel)).toBeNull()
+    expect(screen.queryByText(zh.modelsLoading)).toBeNull()
+    fireEvent.click(within(failure).getByRole('button', { name: zh.retry }))
+    await waitFor(() => { expect(screen.getByRole('button', { name: zh.model }).textContent).toContain('Smaller video model') })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: zh.submit })).toHaveProperty('disabled', false)
+    expect(store.getSnapshot()).toMatchObject({ workflow: 'reference', modelId: 'video-smaller',
+      duration: 10, prompt: 'Keep the original brief', slots: { video: [{ assetId: 'ma_video' }] } })
+    expect(catalogReads).toBe(2)
+    expect(task).not.toHaveBeenCalled()
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([])
+  })
+
+  it('keeps the selected model visible during a failed refresh and ignores an older account response', async () => {
+    const { mount, store, task } = setup()
+    mount()
+    await ready()
+    writePrompt()
+    fireEvent.click(screen.getByRole('button', { name: zh.model }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Smaller video model' }))
+    const stale = Promise.withResolvers<Response>()
+    const original = fetcher.getMockImplementation()!
+    let catalogReads = 0
+    fetcher.mockImplementation(async (input, init) => {
+      if (input !== '/credits/api/media/catalog') return original(input, init)
+      catalogReads++
+      if (catalogReads === 1) return json({ ok: true, payload: {} })
+      if (catalogReads === 2) return stale.promise
+      return json({ ok: true, payload: { video: [{ id: 'current', displayName: 'Current account model', params }] } })
+    })
+    fireEvent.focus(window)
+    const failure = await screen.findByRole('alert')
+    expect(failure.textContent).toContain(t('modelsFailed', { message: zh.operationFailed }))
+    expect(screen.getByRole('button', { name: zh.model }).textContent).toContain('Smaller video model')
+    expect(screen.getByRole('button', { name: zh.submit })).toHaveProperty('disabled', true)
+    fireEvent.click(within(failure).getByRole('button', { name: zh.retry }))
+    await screen.findByText(zh.modelsLoading)
+    sessionAccountId = 'account-b'
+    fireEvent.focus(window)
+    await waitFor(() => { expect(screen.getByRole('button', { name: zh.model }).textContent).toContain('Current account model') })
+    await act(async () => { stale.resolve(json({ ok: true, payload: { video: [] } })) })
+    expect(store.getSnapshot().referenceAccountId).toBe('account-b')
+    expect(screen.getByRole('button', { name: zh.model }).textContent).toContain('Current account model')
+    expect(screen.queryByText(zh.noModel)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(task).not.toHaveBeenCalled()
+  })
+
   it('keeps unavailable model settings visible without showing a zero duration', async () => {
     const { mount } = setup()
     const defaultFetcher = fetcher.getMockImplementation()!
@@ -1654,6 +1723,9 @@ describe('video composer', () => {
       ? json({ ok: true, payload: { video: [] } }) : await defaultFetcher(input, init))
     mount()
     await screen.findByText(zh.noModel)
+    expect(screen.queryByText(zh.modelsLoading)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: zh.modelsAndProcessing })).toHaveProperty('disabled', false)
     const trigger = screen.getByLabelText(zh.settingsUnavailable)
     expect(screen.getByRole('group', { name: zh.settings }).textContent).toBe('')
     expect(trigger.textContent).not.toContain('0秒')

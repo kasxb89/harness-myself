@@ -1,6 +1,7 @@
 /** Simplified Chinese labels for media controls, prices, retained materials and original-task recovery. */
 export const mediaV2Zh = {
   intentText: '文本生成', intentReference: '参考素材生成', intentFrames: '首尾帧生成', intentTransform: '素材处理',
+  signInToView: '请先登录以查看模型和原任务', loadFailed: '未能读取模型列表或原任务。请点击“刷新模型”重试。',
   title: '模型与处理', back: '常规创作', model: '模型', intent: '使用方式', loading: '读取模型与原任务…', noModels: '当前账号暂无可用的此类模型与处理工具',
   configurationChanged: '模型配置已更新，请核对参数并显式重新报价，再确认生成。原操作编号和素材保持。',
   configurationRequoteUnsupported: '模型配置已更新，当前服务不支持同操作更新报价。请保留原记录，核对后明确继续编辑新草稿。',
@@ -29,6 +30,7 @@ export type MediaV2Labels = { readonly [K in keyof typeof mediaV2Zh]: string }
 /** English labels with the same control and recovery coverage as the Chinese dictionary. */
 export const mediaV2En: MediaV2Labels = {
   intentText: 'Text generation', intentReference: 'Reference generation', intentFrames: 'Frame generation', intentTransform: 'Media processing',
+  signInToView: 'Sign in to view models and previous tasks', loadFailed: 'Could not load models or previous tasks. Select Refresh models to retry.',
   title: 'Models and processing', back: 'Standard creation', model: 'Model', intent: 'Input workflow', loading: 'Reading models and original operations…', noModels: 'No available models or processors for this account',
   configurationChanged: 'Model configuration changed. Review the parameters and explicitly request a new quote before confirming. The original operation and materials stay unchanged.',
   configurationRequoteUnsupported: 'Model configuration changed. This service cannot update this operation quote. Keep the original record and explicitly edit a new draft after reviewing it.',

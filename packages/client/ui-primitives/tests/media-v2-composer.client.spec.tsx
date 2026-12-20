@@ -744,6 +744,34 @@ describe('MediaV2Composer', () => {
     expect(calls(api.transport, `${prefix}/quotes`)).toBe(2)
     expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
   })
+  it.each(['models', 'operations'])('does not report an empty video catalog when %s fails and reopens the saved model on retry', async (endpoint) => {
+    const video: MediaV2Model = { ...source, kind: 'video', id: 'video-original', display_name: 'Original video' }
+    const api = backend([{ ...video, id: 'video-other' }, video])
+    const key = 'dsh:media-v2:draft-v1:video:account-a'
+    const draft = JSON.stringify({ modelId: video.id, intent: 'text', parameters: { prompt: 'First draft' }, assets: [], currentId: null })
+    sessionStorage.setItem(key, draft)
+    const transport: MediaV2Transport = async (path, init) => {
+      if (path === `${prefix}/${endpoint}` && !retry) throw new Error('offline')
+      return api.transport(path, init)
+    }
+    let retry = false
+    render(<MediaV2Composer kind="video" accountKey="account-a" transport={transport} onExit={() => undefined} />)
+    expect((await screen.findByRole('alert')).textContent).toContain('刷新模型')
+    expect(screen.queryByText('当前账号暂无可用的此类模型与处理工具')).toBeNull()
+    retry = true
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型' }))
+    expect(await screen.findByRole('combobox', { name: '模型' })).toHaveProperty('value', video.id)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(sessionStorage.getItem(key)).toBe(draft)
+    expect(api.transport.mock.calls.every(([path]) => path === `${prefix}/models` || path === `${prefix}/operations`)).toBe(true)
+  })
+  it('does not confuse a signed-out video editor with an empty catalog', async () => {
+    const api = backend()
+    render(<MediaV2Composer kind="video" accountKey={null} transport={api.transport} onExit={() => undefined} />)
+    expect(await screen.findByText('请先登录以查看模型和原任务')).toBeTruthy()
+    expect(screen.queryByText('当前账号暂无可用的此类模型与处理工具')).toBeNull()
+    expect(api.transport).not.toHaveBeenCalled()
+  })
   it('isolates retained original IDs by account and kind while old drafts without the new field still restore', async () => {
     const api = backend()
     sessionStorage.setItem('dsh:media-v2:draft-v1:image:account-a', JSON.stringify({ modelId: source.id, intent: 'text', parameters: {}, assets: [], currentId: null,

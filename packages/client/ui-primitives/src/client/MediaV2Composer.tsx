@@ -246,7 +246,7 @@ function MediaPreferenceFields({ kind, language = 'zh', preferences }: Pick<Medi
  * @returns The controlled static editor or the composer in the existing creation workspace.
  */
 export function MediaV2Composer(props: MediaV2ComposerProps): ReactNode {
-  return props.preferences === undefined ? <MediaOperationComposer {...props} />
+  return props.preferences === undefined ? <MediaOperationComposer key={JSON.stringify([props.kind, props.accountKey])} {...props} />
     : <MediaPreferenceFields kind={props.kind} language={props.language ?? 'zh'} preferences={props.preferences} />
 }
 
@@ -260,7 +260,8 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
   const [records, setRecords] = useState<readonly ViewRecord[]>([])
   const [currentId, setCurrentId] = useState<string | null>(null)
   const [originalIds, setOriginalIds] = useState<readonly string[]>([])
-  const [loading, setLoading] = useState(true)
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const loading = loadState === 'loading' && accountKey !== null
   const [configurationRequote, setConfigurationRequote] = useState(false)
   const [explicitRequote, setExplicitRequote] = useState(false)
   const [nativeVideoBatch, setNativeVideoBatch] = useState(false)
@@ -324,8 +325,8 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
   }, [persist, modelId, intent, parameters, assets, currentId, originalIds])
   const load = useCallback(async (): Promise<void> => {
     const captured = epoch.current
-    if (accountKey === null) { setLoading(false); return }
-    setLoading(true)
+    if (accountKey === null) return
+    setLoadState('loading')
     try {
       const storedDraft = sessionStorage.getItem(draftKey(kind, accountKey))
       const restored = mediaV2Object(JSON.parse(storedDraft ?? 'null'))
@@ -363,9 +364,11 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
       setAssets(restoreAssets(restored?.assets))
       setCurrentId(typeof restored?.currentId === 'string' ? restored.currentId : null)
       setError(null)
-    } catch { if (captured === epoch.current) setError(labels.requestFailure) }
-    finally { if (captured === epoch.current) setLoading(false) }
-  }, [accountKey, kind, labels.requestFailure, transport])
+      setLoadState('ready')
+    } catch {
+      if (captured === epoch.current) setLoadState('failed')
+    }
+  }, [accountKey, kind, transport])
   useEffect(() => {
     epoch.current += 1
     setModels([]); setRecords([]); setAssets([]); setCurrentId(null); setOriginalIds([]); setModelId(''); setParameters({}); setPollAfterMs(undefined)
@@ -572,7 +575,10 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
     {models.map(item => <option key={item.id} value={item.id}>{item.display_name}{item.pricing.display === '' ? '' : ` · ${item.pricing.display}`}</option>)}</select></label>
   return <section className={css.composer} aria-label={labels.title}>
     <header className={css.header}><div><h2>{labels.title}</h2><p className={css.hint}>{labels.retainedHint}</p></div><button type="button" onClick={onExit}>{labels.back}</button></header>
-    {loading ? <p role="status">{labels.loading}</p> : model === null ? <>
+    {accountKey === null && <p role="status">{labels.signInToView}</p>}
+    {loading && <p role="status">{labels.loading}</p>}
+    {loadState === 'failed' && <p className={css.error} role="alert">{labels.loadFailed}</p>}
+    {loadState === 'ready' && model === null && <>
       {modelId === '' ? <p>{labels.noModels}</p> : <>
         <p className={css.error}>{labels.unavailable} · {modelId}</p>
         <div className={css.selectors}>{modelSelector}</div>
@@ -580,7 +586,8 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
           <ul className={css.assets}>{assets.map(renderAsset)}</ul>
         </section>}
       </>}
-    </> : <>
+    </>}
+    {!loading && model !== null && <>
       <div className={css.selectors}>
         {modelSelector}
         <label>{labels.intent}<select value={intent} disabled={locked} onChange={(event) => {
@@ -632,7 +639,7 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
       </div>
     </>}
     {error !== null && <p className={css.error} role="alert">{error}</p>}
-    <div className={css.actions}><button type="button" className={css.textButton} disabled={busy || loading} onClick={() => { void load() }}>{labels.reload}</button>
+    <div className={css.actions}><button type="button" className={css.textButton} disabled={busy || loading || accountKey === null} onClick={() => { void load() }}>{labels.reload}</button>
       {originalUnsettled && current?.record.state !== 'quote-rejected' && current?.record.task?.is_final !== true && <button type="button" disabled={busy || loading} onClick={() => {
         if (inFlight.current) return
         const retained = [...new Set([...originalIds, currentId])]

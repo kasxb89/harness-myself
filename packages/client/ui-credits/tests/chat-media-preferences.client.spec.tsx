@@ -24,8 +24,18 @@ const video: PreferenceModel = { id: 'video-one', kind: 'video', displayName: 'V
       { parameters: { resolution: '768P', seconds: 15, ratio: '16:9', count: 1 }, points: '125', input: 'unspecified' },
       { parameters: { resolution: '2K', seconds: 5, ratio: '9:16', count: 1 }, points: '250', input: 'unspecified' },
     ] } }
+function nativeVideo(resolutions: readonly string[]): PreferenceModel {
+  const native = { id: 'native-clip', kind: 'video', display_name: 'Native Clip', enabled: true, model_version: 'current',
+    parameters_schema: { type: 'object', additionalProperties: false, properties: {
+      prompt: { type: 'string' }, resolution: { type: 'string', enum: resolutions, 'x-ycapi-contract': { label: { zh: '视频分辨率' } } },
+    } },
+    asset_fields: [], intents: [{ id: 'text', label: '文生视频', requires_assets: false }],
+    pricing: { display: '', credits_per_yuan: 1000, quote_required: true } }
+  return { id: native.id, displayName: native.display_name, kind: 'video', verified: true, source: 'fixture', notes: [], params: {}, native }
+}
 function fixture(saved: Partial<MediaPreferences> = {}, available = true, english = false, unitPrices = true,
-  extraImages: readonly PreferenceModel[] = [], videoUnit: 'points/second' | 'points/video' = 'points/second') {
+  extraImages: readonly PreferenceModel[] = [], videoUnit: 'points/second' | 'points/video' = 'points/second',
+  extraVideos: readonly PreferenceModel[] = []) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const imageModel = { ...image }
   const videoModel = { ...video, ...video.pricing === undefined ? {} : { pricing: { ...video.pricing, unit: videoUnit } } }
@@ -44,7 +54,7 @@ function fixture(saved: Partial<MediaPreferences> = {}, available = true, englis
       prefs = { ...prefs, revision: 'd'.repeat(64), image: body?.image as MediaPreferences['image'], video: body?.video as MediaPreferences['video'] }
     }
     return { ok: true, reply: { accountId: identity.id, accountOwner: identity.owner, preferences: prefs,
-      ...operation === 'catalog' ? { catalog: { image: [imageModel, ...extraImages], video: [videoModel], defaults: { image: { model: image.id, configured: true, available: true }, video: { model: video.id, configured: true, available: true } } } } : {} } }
+      ...operation === 'catalog' ? { catalog: { image: [imageModel, ...extraImages], video: [videoModel, ...extraVideos], defaults: { image: { model: image.id, configured: true, available: true }, video: { model: video.id, configured: true, available: true } } } } : {} } }
   })
   const controller = createMediaPreferences(source, 20_000, transport)
   stops.push(controller.start())
@@ -137,6 +147,66 @@ describe('compact chat media preferences', () => {
     expect(within(reopened).getByRole('button', { name: /跟随平台默认/u }).getAttribute('aria-pressed')).toBe('true')
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps a compatible saved native video unflagged before opening its tab and preserves its settings', async () => {
+    const saved = { model: 'native-clip', parameters: {}, native: {
+      schema_version: 1, model_version: 'previous', intent: 'text', parameters: { resolution: '720p' },
+    } } as const
+    const f = fixture({ video: saved }, true, false, true, [], 'points/second', [nativeVideo(['480p', '720p'])])
+    const dialog = await open()
+    const tab = within(dialog).getByRole('tab', { name: zh['media.video'] })
+    expect(tab.textContent).toBe(zh['media.video'])
+    fireEvent.click(tab)
+    expect(within(dialog).getByRole<HTMLSelectElement>('combobox', { name: '视频分辨率' }).value).toBe('720p')
+    expect(tab.textContent).toBe(zh['media.video'])
+    fireEvent.click(within(dialog).getByRole('tab', { name: zh['media.image'] }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Picture One picture-one' }))
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: zh['media.save'] })) })
+    expect(saves(f.transport)[0]?.[2]?.video).toEqual(saved)
+  })
+
+  it('reserves the unavailable warning for a confirmed missing model, including after a failed recheck', async () => {
+    const f = fixture({ video: { model: 'retired-video', parameters: {} } })
+    await act(async () => { await Promise.resolve() })
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof requestPreferences>>>()
+    f.transport.mockImplementationOnce(() => pending.promise)
+    const dialog = await open('video')
+    expect(within(dialog).getByText(zh['media.loading'])).toBeDefined()
+    expect(within(dialog).queryByText(/不可用/u)).toBeNull()
+    await act(async () => { pending.resolve({ ok: false, failure: 'network' }) })
+    expect(within(dialog).getByText(zh['media.error.network'])).toBeDefined()
+    expect(within(dialog).queryByText(/不可用/u)).toBeNull()
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: zh['media.retry'] })) })
+    expect(within(dialog).getByText('retired-video 当前不可用')).toBeDefined()
+    f.transport.mockResolvedValueOnce({ ok: false, failure: 'network' })
+    await act(async () => { await f.controller.loadCatalog() })
+    expect(within(dialog).getByText(zh['media.error.network'])).toBeDefined()
+    expect(within(dialog).queryByText(/不可用/u)).toBeNull()
+    expect(saves(f.transport)).toHaveLength(0)
+  })
+
+  it('checks a changed inactive video draft against a refreshed catalog before permitting a save', async () => {
+    const videos = [nativeVideo(['480p', '720p'])]
+    const f = fixture({}, true, false, true, [], 'points/second', videos)
+    const dialog = await open('video')
+    const save = within(dialog).getByRole('button', { name: zh['media.save'] })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Native Clip native-clip' }))
+    fireEvent.change(within(dialog).getByRole('combobox', { name: '视频分辨率' }), { target: { value: '720p' } })
+    fireEvent.click(within(dialog).getByRole('tab', { name: zh['media.image'] }))
+    expect(save.hasAttribute('disabled')).toBe(false)
+    videos[0] = nativeVideo(['480p', '1080p'])
+    await act(async () => { await f.controller.loadCatalog() })
+    expect(save.hasAttribute('disabled')).toBe(true)
+    expect(within(dialog).getByRole('alert').textContent).toContain('请打开视频页签核对参数')
+    const tab = within(dialog).getByRole('tab', { name: zh['media.video'] })
+    fireEvent.click(tab)
+    expect(tab.textContent).toContain(zh['media.needsAdjustment'])
+    expect(tab.textContent).not.toContain(zh['media.unavailableShort'])
+    expect(save.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(within(dialog).getByRole('button', { name: zh['media.clearParameters'] }))
+    expect(save.hasAttribute('disabled')).toBe(false)
+    expect(saves(f.transport)).toHaveLength(0)
   })
 
   it('allows saving another kind and resetting while unchanged unavailable choices remain preserved', async () => {

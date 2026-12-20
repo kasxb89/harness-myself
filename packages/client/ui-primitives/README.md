@@ -150,6 +150,8 @@ Explicit `./`, `../`, slash/backslash-rooted paths (including UNC), and Windows 
 <a id="native-media-preferences"></a>
 ### Native media preferences
 
+The model list reports an empty catalog only after a successful read. If reading models or previous operations fails, use **Refresh models** to retry the reads without submitting a task. Signing out clears the active editor and keeps saved drafts scoped to their account.
+
 `MediaV2Composer.preferences` renders a controlled static editor from the supplied native model, intent and recursive JSON values. It reports edits and validity through callbacks without reading a catalog, storing a draft, uploading material, quoting or creating a task. The owner supplies account isolation, persistence and localized application actions. This editor excludes prompts, material roles and private file or URL values; reference and processing intents can be selected without pretending that their required materials have already been provided. Unknown controls or policies remain an explicit unsupported state.
 
 In the ordinary operation composer, choosing another model fills only unset parameters from its declared defaults. Existing explicit values, intent, prompt and material order remain in the draft, including incompatible values that require correction. Catalog refresh does not silently replace them or convert a reference request to text. A new quotation requires the current model's schema and material checks; querying and saving an original accepted operation remain separate from those new-work checks.

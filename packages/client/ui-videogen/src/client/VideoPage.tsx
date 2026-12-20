@@ -62,6 +62,11 @@ interface VideoModel {
   }
 }
 interface Catalog { readonly video: readonly VideoModel[]; readonly audio?: readonly { readonly id: string }[] }
+type CatalogRead =
+  | { status: 'loading'; data: Catalog | null }
+  | { status: 'failed'; data: Catalog | null; reason: ProductFailureKind }
+  | { status: 'ready'; data: Catalog }
+const NO_MODELS: readonly VideoModel[] = []
 interface SessionInfo {
   readonly signedIn: boolean
   readonly creditsPerYuan: number
@@ -154,9 +159,15 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
   const setFailure = useCallback((failure: string | null): void => { actions.patch({ failure }) }, [actions])
   const [creditsPerYuan, setCreditsPerYuan] = useState(1000)
   const [balance, setBalance] = useState<number | null>(null)
-  const [audioAvailable, setAudioAvailable] = useState(false)
-  const [models, setModels] = useState<readonly VideoModel[]>([])
-  const [modelsError, setModelsError] = useState<string | null>(null)
+  const [catalog, setCatalog] = useState<CatalogRead>({ status: 'loading', data: null })
+  const [catalogRevision, setCatalogRevision] = useState(0)
+  const catalogRequest = useRef<AbortController | null>(null)
+  const refreshModels = useCallback(() => {
+    catalogRequest.current?.abort()
+    setCatalogRevision(revision => revision + 1)
+  }, [])
+  const models = catalog.data?.video ?? NO_MODELS
+  const audioAvailable = (catalog.data?.audio?.length ?? 0) > 0
   const [stateError, setStateError] = useState(false)
   const [history, setHistory] = useState<readonly ArtifactItem[]>([])
   const [historyError, setHistoryError] = useState(false)
@@ -166,12 +177,15 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
   const operation = useRef(false)
   const refreshing = useRef(false)
   const sessionSequence = useRef(0)
-  useEffect(() => () => { sessionSequence.current += 1 }, [])
+  useEffect(() => () => { sessionSequence.current += 1; refreshing.current = false }, [])
   const acceptAccount = useCallback((info: Pick<SessionInfo, 'signedIn' | 'account'>): string | null => {
     const id = info.account?.id
     const accountId = info.signedIn && (typeof id === 'string' || typeof id === 'number') && String(id) !== '' ? String(id) : null
     const current = readDraft()
     if (current.referenceAccountId !== accountId) {
+      catalogRequest.current?.abort()
+      setCatalog({ status: 'loading', data: null })
+      setModelMenu(false)
       if (current.uploading !== null) operation.current = false
       actions.setReferenceAccount(accountId)
       const references = [current.firstFrame, current.lastFrame, ...current.slots.image, ...current.slots.video, ...current.slots.audio]
@@ -193,6 +207,7 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
   const originalSubmission = ownerKey === null ? null : draft.unsettled[ownerKey] ?? null
   const locked = busy || draft.promptAssisting
   const submissionLocked = locked || originalSubmission !== null || submissionCheck !== 'ready' || checkedOwner !== ownerKey
+    || catalog.status !== 'ready'
   const publication = props.useCreationContent(state => state)
   const language = props.useLocale(state => state.active)
   const text = (value: LocalizedText | undefined): string => value === undefined ? '' : language === 'en' ? value.en || value.zh : value.zh
@@ -210,8 +225,8 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
   if (params !== null && params.frameSlots > 1) workflows.push('frames')
   if (params !== null && params.maxReferenceImages + params.maxReferenceVideos + params.maxReferenceAudios > 0) workflows.push('reference')
   const workflow = draft.workflow
-  const workflowUnavailable = !workflows.includes(workflow)
-  const workflowChoices = workflowUnavailable ? [...workflows, workflow] : workflows
+  const workflowUnavailable = params !== null && !workflows.includes(workflow)
+  const workflowChoices = workflows.includes(workflow) ? workflows : [...workflows, workflow]
   const frameImages = workflow === 'frames' ? [firstFrame, lastFrame]
     : workflow === 'image' && (params?.frameSlots ?? 0) > 0 ? [firstFrame] : []
   const referenceImages = workflow === 'reference' ? slots.image.filter(item => item.imageRole !== 'writing') : []
@@ -274,9 +289,8 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
   const imageLimit = Math.max(9, modelImageLimit)
   const referenceLimit = (slot: Slot): number => slot === 'image' ? imageLimit
     : slot === 'video' ? params?.maxReferenceVideos ?? 0 : params?.maxReferenceAudios ?? 0
-  const overReferenceLimit = referenceImages.length > (params?.maxReferenceImages ?? 0)
-    || referenceVideos.length > (params?.maxReferenceVideos ?? 0)
-    || referenceAudios.length > (params?.maxReferenceAudios ?? 0)
+  const overReferenceLimit = params !== null && (referenceImages.length > params.maxReferenceImages
+    || referenceVideos.length > params.maxReferenceVideos || referenceAudios.length > params.maxReferenceAudios)
   const settingsInvalid = params !== null && (specifications !== undefined ? selectedSpecification === undefined
     || duration === 0 || frameWorkflow && !allowedRatios.includes(selectedRatio)
     : frameRatiosUnavailable || durations.length === 0 || params.ratios.length > 0 && selectedRatio === ''
@@ -334,16 +348,22 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
     ratio: selectedRatio, mode: selectedMode, quality: selectedQuality, size: selectedSize,
   }), [model, workflow, duration, selectedResolution, selectedRatio, selectedMode, selectedQuality, selectedSize])
 
-  const loadModels = useCallback(async (): Promise<void> => {
-    const answer = await requestJson<Catalog>('/credits/api/media/catalog')
-    if (!answer.ok || answer.payload === undefined) {
-      setModelsError(t(FAILURE_KEYS[productFailureKind(answer.code)]))
-      return
-    }
-    setModelsError(null)
-    setModels(answer.payload.video)
-    setAudioAvailable((answer.payload.audio?.length ?? 0) > 0)
-  }, [t])
+  // A pending catalog must not hold up account refresh or outlive its owner.
+  useEffect(() => {
+    if (accountIdentity === null || draft.referenceAccountId !== accountIdentity) return
+    const controller = new AbortController()
+    catalogRequest.current = controller
+    setCatalog(previous => ({ status: 'loading', data: previous.data }))
+    void requestJson<Catalog>('/credits/api/media/catalog', { signal: controller.signal }).then((answer) => {
+      if (controller.signal.aborted) return
+      if (!answer.ok || answer.payload === undefined || !Array.isArray(answer.payload?.video)) {
+        setCatalog(previous => ({ status: 'failed', data: previous.data, reason: productFailureKind(answer.code) }))
+        return
+      }
+      setCatalog({ status: 'ready', data: answer.payload })
+    })
+    return () => { controller.abort() }
+  }, [accountIdentity, catalogRevision, draft.referenceAccountId, draft.referenceEpoch])
 
   const loadBalance = useCallback(async (): Promise<void> => {
     const answer = await requestJson<{ balance_points: number }>('/credits/api/summary')
@@ -383,10 +403,12 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
       setStateError(false)
       acceptAccount(answer.payload)
       setCreditsPerYuan(answer.payload.creditsPerYuan)
-      if (answer.payload.signedIn) await Promise.all([loadBalance(), loadModels(), loadHistory()])
-      else setBalance(null)
+      if (answer.payload.signedIn) {
+        refreshModels()
+        await Promise.all([loadBalance(), loadHistory()])
+      } else setBalance(null)
     } finally { refreshing.current = false }
-  }, [acceptAccount, loadBalance, loadModels, loadHistory])
+  }, [acceptAccount, loadBalance, refreshModels, loadHistory])
 
   useEffect(() => {
     void refreshState()
@@ -775,21 +797,23 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
           </li>
         })}
       </ul>
-      {limit === 0 && <p className={css.hint}>{t('unsupportedReferencesRetained')}</p>}
+      {params !== null && limit === 0 && <p className={css.hint}>{t('unsupportedReferencesRetained')}</p>}
     </div>
   }
 
+  const modelHints = { loading: 'modelsLoading', failed: 'modelsRetryRequired', ready: 'noModel' } as const
   const submitHint = signedIn !== true ? t('signedOut') : draft.promptAssisting ? t('submitWriting')
     : uploading !== null ? t('submitUploading') : phase === 'running' ? t('runningShort')
       : sessionId === undefined ? t('sessionRequired') : accountIdentity === null ? t('stateFailed')
         : originalSubmission !== null ? t('originalLocked') : submissionCheck === 'failed' ? t('originalCheckRequired')
-          : submissionCheck !== 'ready' || checkedOwner !== ownerKey ? t('originalChecking') : model === null || params === null ? t('noModel')
-            : prompt.trim() === '' ? t('promptRequired') : workflowUnavailable ? t('workflowUnavailable')
-              : frameRatiosUnavailable ? t('frameRatiosUnavailable') : settingsInvalid ? t('settingsUnavailable')
-                : overReferenceLimit ? t('referenceOverLimit') : referenceBytesExceeded ? t('referenceBytesExceeded')
-                  : (workflow === 'image' || workflow === 'frames') && params.frameSlots > 0 && firstFrame === null ? t('firstFrameRequired')
-                    : workflow === 'frames' && lastFrame === null ? t('lastFrameRequired')
-                      : workflow !== 'text' && !hasReferences ? t('mediaRequired') : null
+          : submissionCheck !== 'ready' || checkedOwner !== ownerKey ? t('originalChecking')
+            : catalog.status !== 'ready' || model === null || params === null ? t(modelHints[catalog.status])
+              : prompt.trim() === '' ? t('promptRequired') : workflowUnavailable ? t('workflowUnavailable')
+                : frameRatiosUnavailable ? t('frameRatiosUnavailable') : settingsInvalid ? t('settingsUnavailable')
+                  : overReferenceLimit ? t('referenceOverLimit') : referenceBytesExceeded ? t('referenceBytesExceeded')
+                    : (workflow === 'image' || workflow === 'frames') && params.frameSlots > 0 && firstFrame === null ? t('firstFrameRequired')
+                      : workflow === 'frames' && lastFrame === null ? t('lastFrameRequired')
+                        : workflow !== 'text' && !hasReferences ? t('mediaRequired') : null
   const generationMaterialSummary = workflowUnavailable ? t('workflowUnavailable') : workflow === 'text' ? t('generationTextOnly')
     : workflow === 'image' && (params?.frameSlots ?? 0) > 0 || workflow === 'frames'
       ? t('generationFrames', { n: String(frameImages.filter(item => item !== null).length) })
@@ -917,7 +941,7 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
               <span className={css.settingsValues} aria-hidden="true">{params === null || settingsInvalid ? t('settingsUnavailable') : <>{selectedRatio !== '' && <span>{ratioLabel}</span>}<span>{selectedResolution}</span><span>{t('secondsCompact', { n: String(duration) })}</span>{selectedQuality !== '' && <span>{selectedQuality}</span>}</>}</span>
             </div>
             <div className={css.settingsPanel}>
-              <div className={css.settingsHeading}><div><h3>{t('settings')}</h3><p>{t('settingsHint')}</p></div><span className={css.settingsOverview}>{settingsInvalid ? t('settingsUnavailable') : t(settingsSummaryKey, settingsValues)}</span></div>
+              <div className={css.settingsHeading}><div><h3>{t('settings')}</h3><p>{t('settingsHint')}</p></div><span className={css.settingsOverview}>{params === null || settingsInvalid ? t('settingsUnavailable') : t(settingsSummaryKey, settingsValues)}</span></div>
               <fieldset className={css.settingsBody} aria-label={t('settings')} disabled={locked}>
                 {specifications !== undefined && <fieldset className={css.settingsGroup}><legend>{t('specification')}</legend>
                   <p className={css.hint}>{t('specificationHint')}</p>
@@ -998,7 +1022,7 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
           <li key={`${String(index)}:${item.name}`}>{t('uploadItemFailed', { name: item.name, reason: item.reason })}</li>)}</ul>}
         {message !== null && <p className={css.notice}>{message}</p>}
         {(stateError || signedIn === true && accountIdentity === null) && <p className={css.error}>{t('stateFailed')} <button type="button" className={css.link} onClick={() => { void refreshState() }}>{t('retry')}</button></p>}
-        {modelsError !== null && <p className={css.error}>{t('modelsFailed', { message: modelsError })} <button type="button" className={css.link} onClick={() => { void loadModels() }}>{t('retry')}</button></p>}
+        {catalog.status === 'failed' && <p className={css.error} role="alert">{t('modelsFailed', { message: t(FAILURE_KEYS[catalog.reason]) })} <button type="button" className={css.link} onClick={refreshModels}>{t('retry')}</button></p>}
       </div>
     </section>
     {model !== null && <details className={css.capabilityNote}><summary>{t('modelInfo')}</summary><p className={css.hint}>{t('capabilityHint')}</p></details>}

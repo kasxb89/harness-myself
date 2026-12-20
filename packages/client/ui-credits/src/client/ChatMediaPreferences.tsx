@@ -15,7 +15,8 @@ import css from './ChatMediaPreferences.module.css'
 export interface ChatMediaPreferencesInjected extends MediaPreferencesInjected { readonly available: boolean }
 type Props = PropsRuntime<'conversation.input.right'> & InjectFace<ChatMediaPreferencesInjected> & PropsLocale<'credits'>
 type EditorProps = Pick<Props, 'useMediaPreferences' | 'loadCatalog' | 'savePreferences' | 't'>
-interface NativeValidity { readonly key: string; readonly valid: boolean }
+interface NativeValidity { readonly model: PreferenceModel; readonly selection: MediaSelection; readonly valid: boolean }
+type SelectionStatus = 'pending' | 'unavailable' | 'invalid' | 'valid'
 interface EditorDraft { readonly choices: MediaPreferenceChoices; readonly baseline: MediaPreferenceChoices; readonly revision: string }
 const kinds = ['image', 'video'] as const
 const names: Record<PreferenceKind, CreditsKey> = { image: 'media.image', video: 'media.video' }
@@ -87,16 +88,22 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
   }), [state.saved?.image, state.saved?.video])
   const choices = editor?.choices ?? saved
   const changed = { image: !equalSelection(choices.image, saved.image), video: !equalSelection(choices.video, saved.video) }
-  const nativeKey = (target: PreferenceKind): string => JSON.stringify([target, choices[target]])
-  const valid = (target: PreferenceKind): boolean => {
-    const selected = choices[target], directory = state.catalog, previous = nativeValidity[target]
-    if (selected === null) return true
-    if (directory === null
-      || !validPreferenceSelection(directory[target].find(model => model.id === selected.model), selected)) return false
-    return selected.native === undefined || previous !== null && previous.key === nativeKey(target) && previous.valid
+  const directory = state.loading || state.failure !== null ? null : state.catalog
+  const status = (target: PreferenceKind): SelectionStatus => {
+    const selected = choices[target]
+    if (selected === null) return 'valid'
+    if (directory === null) return 'pending'
+    const model = directory[target].find(item => item.id === selected.model)
+    if (model === undefined) return 'unavailable'
+    if (!validPreferenceSelection(model, selected)) return 'invalid'
+    if (model.native === undefined) return 'valid'
+    // Only the visible tab mounts its native editor. A different catalog row or draft needs a fresh result.
+    const previous = nativeValidity[target]
+    if (previous?.model !== model || previous.selection !== selected) return 'pending'
+    return previous.valid ? 'valid' : 'invalid'
   }
-  const invalid = { image: !valid('image'), video: !valid('video') }
-  const blocked = kinds.find(target => changed[target] && invalid[target])
+  const statuses = { image: status('image'), video: status('video') }
+  const blocked = kinds.find(target => changed[target] && statuses[target] !== 'valid')
   const dirty = changed.image || changed.video
   const selection = choices[kind]
   const models = state.catalog?.[kind] ?? []
@@ -163,13 +170,15 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
   const submitPreferences = useCallback(() => { void save() }, [save])
   const tabLabel = (target: PreferenceKind) => <span className={css.tabLabel}>{t(names[target])}
     {changed[target] && <span aria-hidden="true" className={css.dirty}>•</span>}
-    {state.catalog !== null && invalid[target] && <small aria-hidden="true">{t(changed[target] ? 'media.needsAdjustment' : 'media.unavailableShort')}</small>}
+    {statuses[target] === 'unavailable' && <small aria-hidden="true">{t(changed[target] ? 'media.needsAdjustment' : 'media.unavailableShort')}</small>}
+    {statuses[target] === 'invalid' && <small aria-hidden="true">{t('media.needsAdjustment')}</small>}
   </span>
   return <>
     <button ref={triggerRef} type="button" className={css.trigger} aria-label={t('media.entryAria')}
       aria-haspopup="dialog" aria-expanded={open} disabled={state.saving}
       onClick={() => {
         if (open) { close(); return }
+        setNativeValidity({ image: null, video: null })
         setEditor(state.saved === null ? null : { revision: state.saved.revision, baseline: saved, choices: saved })
         setSearch({ image: '', video: '' }); setOpen(true); void loadCatalog()
       }}><IconSettingsOutlineRegular size={14} /><span>{t('media.entry')}</span></button>
@@ -202,10 +211,10 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
               </span></span><small>{model.id}</small>
             </button>)}
           {models.length > 0 && !models.some(model => `${model.displayName} ${model.id}`.toLowerCase().includes(search[kind].toLowerCase().trim())) && <p className={css.note}>{t('media.noResults')}</p>}
-          {state.catalog !== null && models.length === 0 && <p className={css.note}>{t('media.noModels')}</p>}
+          {directory !== null && models.length === 0 && <p className={css.note}>{t('media.noModels')}</p>}
         </div>
         <p className={css.currentPrice} role="status">{currentPrice}</p>
-        {selection !== null && currentModel === undefined && <p className={css.warning} role="status">{t('media.unavailable', { model: selection.model })}</p>}
+        {selection !== null && statuses[kind] === 'unavailable' && <p className={css.warning} role="status">{t('media.unavailable', { model: selection.model })}</p>}
         {currentModel !== undefined && selection !== null && <div className={css.parameters}>
           {currentModel.native !== undefined ? <MediaV2Composer kind={kind} accountKey={state.identity}
             language={t('media.price.locale').startsWith('zh') ? 'zh' : 'en'} onExit={close}
@@ -213,11 +222,10 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
               ...selection.native?.intent === undefined ? {} : { intent: selection.native.intent },
               disabled: state.saving, onChange: nativeChange,
               onValidity: (valid) => {
-                const key = nativeKey(kind)
                 setNativeValidity((previous) => {
                   const result = previous[kind]
-                  return result !== null && result.key === key && result.valid === valid
-                    ? previous : { ...previous, [kind]: { key, valid } }
+                  return result?.model === currentModel && result.selection === selection && result.valid === valid
+                    ? previous : { ...previous, [kind]: { model: currentModel, selection, valid } }
                 })
               },
             }} /> : preferenceFields(currentModel, selection.parameters).map(field => <label key={field.key} className={css.field}>
@@ -243,7 +251,8 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
         </div>}
       </div>
       <div className={css.footer}>
-        {blocked !== undefined && <p className={css.invalid} role="alert">{t('media.adjustTab', { kind: t(names[blocked]) })}</p>}
+        {blocked !== undefined && directory !== null && (statuses[blocked] !== 'pending' || blocked !== kind)
+          && <p className={css.invalid} role="alert">{t(statuses[blocked] === 'pending' ? 'media.reviewTab' : 'media.adjustTab', { kind: t(names[blocked]) })}</p>}
         <span className={css.note}>{t('media.price.note')}</span>
         <div className={css.actions}><Button size="sm" disabled={state.saving} onClick={close}>{t('media.cancel')}</Button>
           <Button size="sm" variant="primary" disabled={!dirty || blocked !== undefined || state.saving || state.loading || state.saved === null}
