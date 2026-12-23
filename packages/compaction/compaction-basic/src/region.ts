@@ -112,13 +112,15 @@ function systemHead(session: Session, headSeq: SessionSeq): SessionEvent<'system
  * the range; without one the range starts at node 0.
  * @param session - session supplying authoritative current surface positions.
  * @param measurement - unified pressure and surface measurement from the conversation meter.
- * @param retainTokens - minimum recent tail budget retained verbatim.
+ * @param retainTokens - minimum older-history tail retained verbatim before any protected suffix.
+ * @param protectedSeqs - messages whose suffix must remain verbatim; omitted protects only the retained tail.
  * @returns the inclusive positional seq range to compact, or `null`.
  */
 export function selectCompactableRange(
   session: Session,
   measurement: TokenMeasurement,
   retainTokens: number,
+  protectedSeqs: readonly SessionSeq[] = [],
 ): { start: SessionSeq; end: SessionSeq } | null {
   const pricedNodes = measurement.nodes
   if (pricedNodes.length === 0) return null
@@ -131,9 +133,12 @@ export function selectCompactableRange(
   // oxlint-disable-next-line typescript/no-non-null-assertion
   const firstIdx = systemHead(session, surfaceNodes[0]!) === undefined ? 0 : 1
 
+  const protectedSet = new Set(protectedSeqs)
+  const protectedIndex = surfaceNodes.findIndex((seq, index) => index >= firstIdx && protectedSet.has(seq))
+  const historyEnd = protectedIndex === -1 ? pricedNodes.length : protectedIndex
   let accumulated = 0
-  let keepFromIdx = pricedNodes.length
-  for (let index = pricedNodes.length - 1; index >= 0; index -= 1) {
+  let keepFromIdx = historyEnd
+  for (let index = historyEnd - 1; index >= 0; index -= 1) {
     // oxlint-disable-next-line typescript/no-non-null-assertion
     accumulated += pricedNodes[index]!.tokens
     keepFromIdx = index

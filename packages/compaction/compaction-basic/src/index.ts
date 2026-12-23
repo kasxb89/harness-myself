@@ -78,6 +78,18 @@ function routedTarget(session: Session): SummaryRoute | undefined {
   return completeRoute(session.requestHeader()?.config)
 }
 
+/** Reject a known exhausted request budget before dispatch; an unknown window cannot establish exhaustion. */
+function assertPreparedBudget(inputTokens: number, reservedOutput: number, contextWindow: number | undefined, cause?: unknown): void {
+  if (contextWindow === undefined || inputTokens + reservedOutput <= contextWindow) return
+  throw new LlmError(
+    `The prepared request contains at least ${inputTokens} estimated input tokens plus ${reservedOutput} output tokens, `
+    + `exceeding the ${contextWindow}-token context window. Shorten the new input or runtime context, `
+    + 'or select a model with a larger context window. The conversation request was not sent.',
+    CONTEXT_WINDOW_EXCEEDED_CODE,
+    { cause },
+  )
+}
+
 /**
  * Resolve the route that summarizes the conversation and selects its policy
  * override. The route that last answered already accepted this history; the
@@ -164,10 +176,10 @@ export class BasicCompactionEngine extends CompactionEngine {
   }
 
   /**
-   * Register between-step pressure, model-switch pressure, and request-overflow
-   * recovery. Pressure and overflow dispatch through `compactIfNeeded`; a model
-   * switch prices the step's selected route at pre-step, before the claimed
-   * input is committed to the step. All summaries use `summarize`.
+   * Register complete-request pressure, pre-step model-switch pressure, and
+   * request-overflow recovery. Model switches check before claimed input is
+   * committed; ordinary pressure checks the complete prepared request once.
+   * All summaries use `summarize`.
    */
   private _registerAutomaticCompaction(): void {
     const { ctx } = this
@@ -204,18 +216,41 @@ export class BasicCompactionEngine extends CompactionEngine {
         }
         return next()
       }
+      return next()
+    })
+    ctx.on('agent/request-prepared', async ({ agent, admittedSeqs, recheck, reservedOutputTokens, signal }) => {
+      signal.throwIfAborted()
+      const header = agent.session.requestHeader()
+      if (header === undefined || routedTarget(agent.session) === undefined) return
+      const contextWindow = agent.session.requestContext()?.contextWindow
+      const protectedSet = new Set(admittedSeqs)
+      const preparedMeasurement = this.ctx.tokenMeter.measure(agent.session, header)
+      const admittedTokens = preparedMeasurement.nodes
+        .reduce((total, node) => {
+          if (!protectedSet.has(node.seq)) return total
+          return total + node.tokens
+        }, 0)
+      assertPreparedBudget(admittedTokens, reservedOutputTokens, contextWindow)
+      if (recheck) {
+        assertPreparedBudget(preparedMeasurement.totalTokens, reservedOutputTokens, contextWindow)
+        return
+      }
       try {
-        const result = await this.compactIfNeeded(agent, 'pressure', signal)
-        if (result !== null) logResult(result, 'step pressure')
+        const result = await this.compactPressure(agent, header, signal, true, admittedSeqs, {
+          contextWindow, reservedOutputTokens,
+        })
+        if (result !== null) logResult(result, 'prepared request pressure')
       } catch (error: unknown) {
+        signal.throwIfAborted()
+        const measurement = this.ctx.tokenMeter.measure(agent.session, header)
+        assertPreparedBudget(measurement.totalTokens, reservedOutputTokens, contextWindow, error)
         if (error instanceof TargetPressureConfigError) {
-          if (this.warnedPressureConfigTargets.has(error.targetKey)) return next()
+          if (this.warnedPressureConfigTargets.has(error.targetKey)) return
           this.warnedPressureConfigTargets.add(error.targetKey)
         }
         const message = error instanceof Error ? error.message : String(error)
-        ctx.logger.warn(`step compaction failed: ${message}; continuing the turn`)
+        ctx.logger.warn(`prepared request compaction failed: ${message}; continuing the turn`)
       }
-      return next()
     })
     ctx.on('agent/status', ({ agent, status }) => {
       if (status === 'idle') this.overflowRetries.delete(agent)
@@ -339,16 +374,27 @@ export class BasicCompactionEngine extends CompactionEngine {
     header: EpochHeader,
     signal: AbortSignal,
     requireBelowThreshold: boolean,
+    protectedSeqs: readonly SessionSeq[] = [],
+    preparedBudget?: { contextWindow: number | undefined; reservedOutputTokens: number },
   ): Promise<CompactionResult | null> {
     const target = header.config
     const policy = resolveTargetPolicy(this.config, target)
     const meter = this.ctx.tokenMeter
     let measurement = meter.measure(agent.session, header)
     const prune = this.ctx.get('toolResultPruner')
-    const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
+    let contextWindow: number | undefined
+    let outputReservation: number
+    if (preparedBudget === undefined) {
+      const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
+      contextWindow = info.context?.contextWindow
+      outputReservation = reservedCompletionTokens(header, info)
+    } else {
+      contextWindow = preparedBudget.contextWindow
+      outputReservation = preparedBudget.reservedOutputTokens
+    }
     assertNoActiveCompaction(agent.session, 'automatic pressure compaction')
     const targetKey = `${target.provider}/${target.model}`
-    if (info.context === undefined) {
+    if (contextWindow === undefined) {
       throw new TargetPressureConfigError(
         targetKey,
         `compaction-basic: no context capacity for ${targetKey}; `
@@ -357,8 +403,8 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
     const spec = resolveCompactSpec(
       policy,
-      info.context.contextWindow,
-      reservedCompletionTokens(header, info),
+      contextWindow,
+      outputReservation,
     )
     if (measurement.totalTokens < spec.thresholdTokens) return null
 
@@ -372,7 +418,7 @@ export class BasicCompactionEngine extends CompactionEngine {
 
     let result: CompactionResult | null = null
     for (let attempt = 0; attempt <= spec.compactionRetries; attempt += 1) {
-      const range = selectCompactableRange(agent.session, measurement, spec.retainTokens)
+      const range = selectCompactableRange(agent.session, measurement, spec.retainTokens, protectedSeqs)
       if (range === null) {
         if (result === null && !requireBelowThreshold) return null
         throw new Error(

@@ -194,6 +194,8 @@ export interface PreparedLlmCall {
   readonly retryPolicy: ResolvedRetryPolicy
   /** Detached context metadata resolved with the registration-bound call. */
   readonly context?: LlmModelContext
+  /** Hard output limit captured with this call; absent when the adapter declares none. */
+  readonly maxOutputTokens?: number
   /** A managed route can explicitly disallow tool declarations for this generation. */
   readonly toolsAllowed?: boolean
   /** Exact model modalities captured with the adapter dispatch generation. */
@@ -1075,6 +1077,7 @@ export class LlmRuntime extends TypertRemoteService {
       retryPolicy: registration.retryPolicy,
       adapterDefaults,
       ...context === undefined ? {} : { context },
+      ...modelInfo.maxOutputTokens === undefined ? {} : { maxOutputTokens: modelInfo.maxOutputTokens },
       ...effectiveTextCapability(modelInfo.textCapabilities, 'tools') === false ? { toolsAllowed: false } : {},
       ...modelInfo.inputModalities === undefined
         ? {}

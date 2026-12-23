@@ -73,6 +73,10 @@ const handle = await ctx.agents.create({
 
 当前模型限制暂时降低显式输出预算时，循环只在该 agent 实例内保留原提议，并要求它仍对应最新记录的生效 header。上限提高或切换到更大模型后可以恢复该预算；中间件仍可替换它，或清除后使用适配器默认值。请求与 header 只保存解析后的预算。续接实例从传入的 `AgentOptions` 开始，不从旧进程恢复未记录的意图。
 
+串行实时事件 `agent/request-prepared` 在当前系统、用户、运行时上下文、header/context 和工具通知均已记录后运行，早于历史冻结或对话请求发送给提供方。其 `admittedSeqs` 标识本步骤接纳的消息，包括此前尝试中的消息；监听器可以压缩更早历史，但必须逐字保留这些消息。监听器拒绝会结束本轮，已接纳的日志保持完整。
+
+普通提供方尝试的准备设置 `recheck: false`。只有该事件改变表层后进行的本地重建才设置 `recheck: true`；此时重新计量压力，不再发起摘要。临时值 `reservedOutputTokens` 依次使用已绑定调用解析后的 `config.maxTokens`、其可选 `maxOutputTokens`，两者均未声明时使用 `0`，不增加持久化请求头字段。循环在派发前从同一份已捕获组装结果重建，不会重跑 `agent/pre-step`、收件箱准入或工具执行。
+
 循环在每个派生消息对象首次进入请求时执行深冻结，并且仅在同一 agent 内复用该证明。恢复的消息保留对象身份；构造请求不会冻结包含消息的事件包装对象。每个请求都会冻结本地规范化 header、新消息数组和请求封装，同时保留取消信号的可变性。[已归档的请求冻结决策](../../../.agents/notes/archived/simplification/2026-09-06-agent-request-freeze-evidence.md)解释了所有权与测量依据。
 
 ### 源码地图

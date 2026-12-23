@@ -6,6 +6,7 @@ import type { BasicCompactionConfig } from '@deepseek-ai/dsh-compaction-basic'
 import { selectCompactableRange } from '@deepseek-ai/dsh-compaction-basic/src/region.ts'
 import { answeredRouteProjectionDefinition } from '@deepseek-ai/dsh-compaction-basic/src/answered-route.ts'
 import { frameSummary } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.ts'
+import { reservedCompletionTokens } from '@deepseek-ai/dsh-compaction-basic/src/request-budget.ts'
 import type { SummarizationInput, SummaryResult } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { CompactionId } from '@deepseek-ai/dsh-compaction/types'
@@ -2202,6 +2203,22 @@ describe('model-switch pressure', () => {
 
 describe('automatic listener and loader composition', () => {
 
+  async function prepared(ctx: Context, owner: Agent, signal = SIGNAL): Promise<void> {
+    const header = owner.session.requestHeader()!
+    const info = await ctx.llm.resolveModelInfo(header.config.provider, header.config.model, signal)
+    const metadata = vi.spyOn(owner.session, 'requestContext').mockReturnValue({
+      provider: info.provider, model: info.id, ...info.context,
+    })
+    try {
+      await agentEvents(ctx, owner).serial('agent/request-prepared', {
+        turn: 1, step: 1, signal, admittedSeqs: [], recheck: false,
+        reservedOutputTokens: reservedCompletionTokens(header, info),
+      })
+    } finally {
+      metadata.mockRestore()
+    }
+  }
+
   function preStep(ctx: Context, owner: Agent, signal = SIGNAL) {
     return agentEvents(ctx, owner).waterfall(
       'agent/pre-step', { modelSelection: { provider: MODEL, model: MODEL }, messages: [], turn: 1, step: 1, signal },
@@ -2229,7 +2246,7 @@ describe('automatic listener and loader composition', () => {
     return Object.assign(new Error(message), { code: CONTEXT_WINDOW_EXCEEDED_CODE })
   }
 
-  it('compacts before a step above threshold using the durable routed model and remains idle below it', async () => {
+  it('compacts the prepared request above threshold using its routed model and remains idle below it', async () => {
     const ctx = createContext()
     const compact = new TestCompactionEngine(ctx, {
       headroomTokens: 0,
@@ -2238,11 +2255,11 @@ describe('automatic listener and loader composition', () => {
       retainTokens: 180,
     })
     const pressured = await conversation(ctx, 4)
-    await preStep(ctx, agent(pressured, 'unconfigured-agent-fallback'))
+    await prepared(ctx, agent(pressured, 'unconfigured-agent-fallback'))
     expect(pressured.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
 
     const small = await conversation(ctx, 1)
-    await preStep(ctx, agent(small, MODEL))
+    await prepared(ctx, agent(small, MODEL))
     expect(small.snapshotEvents().some(event => event.type === 'compaction/start')).toBe(false)
     expect(compact.calls).toHaveLength(1)
   })
@@ -2278,7 +2295,7 @@ describe('automatic listener and loader composition', () => {
     compact.error = 'temporary failure'
     const session = await conversation(ctx, 4)
 
-    await expect(preStep(ctx, agent(session, MODEL))).resolves.toEqual({ kind: 'enter', messages: [] })
+    await expect(prepared(ctx, agent(session, MODEL))).resolves.toBeUndefined()
     expect(warnings).toContainEqual(expect.stringContaining('temporary failure'))
     expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(false)
   })
@@ -2300,8 +2317,8 @@ describe('automatic listener and loader composition', () => {
     })
     const session = await conversation(ctx, 4)
 
-    await preStep(ctx, agent(session, MODEL))
-    await preStep(ctx, agent(session, MODEL))
+    await prepared(ctx, agent(session, MODEL))
+    await prepared(ctx, agent(session, MODEL))
 
     expect(warnings).toEqual([
       expect.stringContaining(`no context capacity for ${MODEL}/${MODEL}`),
@@ -2320,15 +2337,15 @@ describe('automatic listener and loader composition', () => {
     })
     const session = await conversation(ctx, 4)
 
-    await preStep(ctx, agent(session, MODEL))
-    await preStep(ctx, agent(session, MODEL))
+    await prepared(ctx, agent(session, MODEL))
+    await prepared(ctx, agent(session, MODEL))
 
     expect(warnings).toEqual([
       expect.stringContaining('retainTokens (500) must be less than threshold tokens 500'),
     ])
   })
 
-  it.each([1_000, 1_500])('warns once and continues when the output reserve is %i for a 1,000-token window', async (maxTokens) => {
+  it.each([1_000, 1_500])('rejects before dispatch when the output reserve is %i for a 1,000-token window', async (maxTokens) => {
     const ctx = createContext(1_000)
     const warnings: string[] = []
     ctx.logger.warn = ((message: string) => void warnings.push(message)) as typeof ctx.logger.warn
@@ -2343,13 +2360,8 @@ describe('automatic listener and loader composition', () => {
     const session = await conversation(ctx, 4)
     const before = session.snapshotEvents()
 
-    await expect(preStep(ctx, agent(session, MODEL))).resolves.toEqual({ kind: 'enter', messages: [] })
-    await expect(preStep(ctx, agent(session, MODEL))).resolves.toEqual({ kind: 'enter', messages: [] })
-
-    expect(warnings).toEqual([
-      expect.stringContaining(`reserves ${maxTokens} completion tokens`),
-    ])
-    expect(warnings[0]).toContain('configure the adapter model\'s contextWindow above the effective request maxTokens')
+    await expect(prepared(ctx, agent(session, MODEL))).rejects.toMatchObject({ code: CONTEXT_WINDOW_EXCEEDED_CODE })
+    expect(warnings).toEqual([])
     expect(session.snapshotEvents()).toEqual(before)
     expect(compact.calls).toHaveLength(0)
   })
@@ -2647,7 +2659,7 @@ describe('automatic listener and loader composition', () => {
       retainTokens: 180,
     })
     const session = await conversation(ctx, 4)
-    await preStep(ctx, agent(session, MODEL))
+    await prepared(ctx, agent(session, MODEL))
     const summaries = session.snapshotEvents().filter(event => event.type === 'compaction/summary').length
     expect(summaries).toBe(1)
     expect(await recover(ctx, agent(session, MODEL), overflow())).toBe(false)
@@ -2664,7 +2676,7 @@ describe('automatic listener and loader composition', () => {
       retainTokens: 180,
     })
     const session = await conversation(ctx, 4)
-    await preStep(ctx, agent(session, MODEL))
+    await prepared(ctx, agent(session, MODEL))
     expect(session.snapshotEvents().some(event => event.type === 'compaction/start')).toBe(false)
     expect(await recover(ctx, agent(session, MODEL), overflow())).toBe(false)
   })
@@ -2688,6 +2700,8 @@ describe('automatic listener and loader composition', () => {
   it('removes its automatic listener with the plugin fiber', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    ctx.llm.registerAdapter([MODEL], new ContextAdapter(1000))
     await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(TokenMeter)
@@ -2698,7 +2712,7 @@ describe('automatic listener and loader composition', () => {
     await fiber.dispose()
 
     const session = await conversation(ctx, 4)
-    await preStep(ctx, agent(session, MODEL))
+    await prepared(ctx, agent(session, MODEL))
     expect(session.snapshotEvents().some(event => event.type === 'compaction/start')).toBe(false)
     expect(await recover(ctx, agent(session, MODEL), overflow())).toBe(false)
   })

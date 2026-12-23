@@ -98,6 +98,7 @@ turn/start
      commit system/message updates; rebuild the system head after compaction
      append entered messages as user/message; reconcile retained runtime context
      log request/header and request/context as needed
+     agent/request-prepared -> repeat preparation if the surface changed
      derive and freeze model history from the log
      stream the bound prepared call -> llm/stream -> agent/assistant-stream start
        agent/assistant-stream chunk*
@@ -109,7 +110,7 @@ turn/start
 turn/end
 ```
 
-`turn/*`、`step/*`、`system/message`、`user/message`、`assistant/message`、`assistant/attempt` 和 `tool/*` 是持久会话事件；其余是分属三个事件域的实时扩展点。`agent/assistant-stream` 发布进程本地 start、瞬态 chunk 与 end frame。loop 会在 committed end frame 前把完整紧凑 stream 提交为一个 message 或仅日志 attempt；Web Session-follow adapter 是该 live event 唯一的远程消费方。`agent/pre-step`、`agent/request`、`llm/stream` 和三个 `tools/*` 事件是 waterfall（瀑布式事件），其监听器必须调用 `next()` 才能委托下去；`agent/turn-stopping` 是 serial 事件，没有 `next()`。
+`turn/*`、`step/*`、`system/message`、`user/message`、`assistant/message`、`assistant/attempt` 和 `tool/*` 是持久事件，其余为实时事件。`agent/assistant-stream` 发布进程本地 start、瞬态 chunk 与 end frame，远程消费方只有 Web Session-follow。committed end 出现在消息或仅日志 attempt 的持久结算之后。`agent/pre-step`、`agent/request`、`llm/stream` 和 `tools/*` 是 waterfall（瀑布式事件），监听器调用 `next()` 才能委托下去。`agent/request-prepared` 和 `agent/turn-stopping` 是 serial 事件，没有 `next()`。
 
 创建、恢复和 fork 都通过 `ctx.agents`，由其委托给循环注册的工厂；它们使用从 `ctx.sessionData` 获取、由循环持有的 `SessionData`（[生命周期](../packages/core/agent-loop/README.zh.md#understand-the-implementation)）；共享前缀的后端先持久化父前缀。setup 在 Session 进入 SessionStore 并完成 `session/created` 之后、`agent/created` 之前运行；收尾事件先于移除提交。
 
@@ -117,11 +118,11 @@ turn/end
 
 组装前，循环捕获模型选择和 [`ToolStep`](subsystems/tools.zh.md#tool-registries-roots-and-model-steps)。省略推理强度时使用适配器默认值。`agent/pre-step` 接纳、改写或拒绝已领取的消息。首次领取为空或被拒绝时，关闭轮次而不开启步骤。包装监听器通过 `{ ...decision, messages }` 保留 `startsRequestSeries`。
 
-`step/start` 后，已弃用的 `agent/request` 调整控制参数，保持模型选择不变。`prepareCall()` 绑定适配器。在这两个阶段取消都不会接纳用户消息或系统更新。每次尝试刷新运行时事实并派生历史。
+`step/start` 后，已弃用的 `agent/request` 调整控制参数，保持模型选择不变；`prepareCall()` 绑定适配器。在任一阶段取消都不会接纳用户消息或系统更新。每次尝试刷新运行时事实，记录输入、生效 header/context 和工具通知。串行 `agent/request-prepared` 随后检查完整输入，早于历史冻结或对话请求派发。表层变化会从已捕获组装结果重新进行本地准备；重新检查不会增加摘要、收件箱准入、pre-step、工具执行或提供方派发。
 
-[Agent-loop](../packages/core/agent-loop/README.zh.md) 构建可取消的不可变请求。请求头记录生效参数。上一份请求头仍有效时，同一 Agent 在 `maxOutputTokens` 临时收紧期间保留显式 `maxTokens`。确认模型不支持工具时，请求头和实际请求都省略工具。仅凭能力未经验证不会禁用工具。
+[Agent-loop](../packages/core/agent-loop/README.zh.md) 构建可取消的不可变请求，请求头记录生效参数。上一份请求头仍有效时，Agent 在 `maxOutputTokens` 临时收紧期间保留显式 `maxTokens`。确认模型不支持工具时会省略工具；仅凭能力未经验证不会禁用工具。
 
-组装时捕获来源与已提交的准入。常规重试保留模型选择和组装结果。每次尝试追加 `systemUpdates()`。压缩后的首次尝试通过 `system/message` 替换初始指令并清空增量。surface 替换和图片卸载开启新请求序列，未变更的恢复沿用原序列。新序列会写入 `request/header`，原因为 `series`。封装也变化时，原因为 `change`，同时标记 `startsSeries: true`。
+组装时捕获来源与已提交的准入，常规重试保留模型选择和组装结果。每次尝试追加 `systemUpdates()`，压缩后通过 `system/message` 合并指令。表层替换和图片卸载开启请求序列；未变更的恢复沿用原序列。`request/header` 记录 `series`，控制参数或工具变化时则记录 `change` 和 `startsSeries: true`。
 
 [受管文本恢复](../packages/api/session-controller/src/request-model-recovery.ts) 只有在确认未提交、尚未收到内容或用量时才可请求 `reassemble: true`。循环在当前步骤检查取消信号，按最新模型选择和原 `ToolStep` 重新组装提示词。此过程不会再次领取输入、重跑 `agent/pre-step`、重复追加消息或重放工具执行。
 

@@ -98,6 +98,7 @@ turn/start
      commit system/message updates; rebuild the system head after compaction
      append entered messages as user/message; reconcile retained runtime context
      log request/header and request/context as needed
+     agent/request-prepared -> repeat preparation if the surface changed
      derive and freeze model history from the log
      stream the bound prepared call -> llm/stream -> agent/assistant-stream start
        agent/assistant-stream chunk*
@@ -109,7 +110,7 @@ turn/start
 turn/end
 ```
 
-`turn/*`, `step/*`, `system/message`, `user/message`, `assistant/message`, `assistant/attempt`, and `tool/*` are durable session events; the rest are live extension points across three domains. `agent/assistant-stream` publishes process-local start, transient chunk, and end frames. The loop commits the complete compact stream as one message or log-only attempt before a committed end frame, and the Web Session-follow adapter is the live event's only remote consumer. `agent/pre-step`, `agent/request`, `llm/stream`, and the three `tools/*` events are waterfalls, whose listeners must call `next()` to delegate; `agent/turn-stopping` is serial and has no `next()`.
+`turn/*`, `step/*`, `system/message`, `user/message`, `assistant/message`, `assistant/attempt`, and `tool/*` are durable; other events are live. `agent/assistant-stream` publishes process-local start, transient chunk, and end frames, consumed remotely only by Web Session-follow. Committed end follows durable settlement as a message or log-only attempt. `agent/pre-step`, `agent/request`, `llm/stream`, and `tools/*` are waterfalls; listeners call `next()` to delegate. `agent/request-prepared` and `agent/turn-stopping` are serial, without `next()`.
 
 Creation, resume, and fork go through `ctx.agents`, which delegates to the loop's registered factory; they use loop-owned `SessionData` from `ctx.sessionData` ([lifecycle](../packages/core/agent-loop/README.md#understand-the-implementation)); sharing backends persist parent prefixes first. Setup follows SessionStore entry and `session/created`, before `agent/created`; closing events precede removal.
 
@@ -117,11 +118,11 @@ Injected context waits for a wake. The `inbox` projection tracks queues and [cla
 
 Before assembly, the loop captures model selection and [`ToolStep`](subsystems/tools.md#tool-registries-roots-and-model-steps). Omitted effort uses adapter defaults. `agent/pre-step` accepts, rewrites or rejects claims. An empty or rejected first claim closes the turn without opening a step. Wrappers preserve `startsRequestSeries` via `{ ...decision, messages }`.
 
-After `step/start`, deprecated `agent/request` adjusts controls without changing selection. `prepareCall()` binds the adapter. Cancellation during either phase admits neither users nor system updates. Attempts refresh runtime facts and derive history.
+After `step/start`, deprecated `agent/request` adjusts controls without changing selection; `prepareCall()` binds the adapter. Cancellation during either admits neither users nor system updates. Each attempt refreshes runtime facts and logs inputs, effective header/context, and tool notices. Serial `agent/request-prepared` then checks complete input before freezing history or dispatching the conversation request. A surface change repeats local preparation from captured assembly; the recheck adds no summaries, inbox admissions, pre-step, tool execution, or provider dispatch.
 
-[Agent-loop](../packages/core/agent-loop/README.md) builds immutable, cancellable requests. Headers record effective controls. The same Agent retains explicit `maxTokens` across temporary `maxOutputTokens` caps while its header stays current. Confirmed tool incompatibility suppresses tools in headers and requests. Unverified support alone does not.
+[Agent-loop](../packages/core/agent-loop/README.md) builds immutable, cancellable requests with effective controls in headers. An Agent retains explicit `maxTokens` across temporary `maxOutputTokens` caps while its header stays current. Confirmed tool incompatibility suppresses tools; unverified support does not.
 
-Assembly captures sources and committed admissions. Ordinary retries retain selection and assembly. Each attempt appends `systemUpdates()`. After compaction, the first attempt replaces initial instructions and clears additions through `system/message`. Surface replacements and image offloading start new request series. Unchanged resume continues one. A new series writes `request/header` with reason `series`, or `change` and `startsSeries: true` for a changed envelope.
+Assembly captures sources and committed admissions; ordinary retries retain selection and assembly. Each attempt appends `systemUpdates()`, consolidating instructions through `system/message` after compaction. Surface replacements and image offloading start request series; unchanged resume continues one. `request/header` records `series`, or `change` with `startsSeries: true` for changed controls or tools.
 
 [Managed text recovery](../packages/api/session-controller/src/request-model-recovery.ts) requires proof of non-submission and no content or usage before `reassemble: true`. Within the current step, the loop checks cancellation and reassembles with the latest selection and original `ToolStep`. It never claims input again, repeats `agent/pre-step`, duplicates messages or replays tools.
 

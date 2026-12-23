@@ -877,6 +877,26 @@ describe('LlmRuntime', () => {
     expect(preparedExplicit.adapterDefaults).toEqual({})
   })
 
+  it('captures a hard output limit without turning it into an undeclared default or resolving it again', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    let maximum = 300
+    let lookups = 0
+    ctx.llm.registerAdapter(['route'], new class extends ScriptedAdapter {
+      override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        lookups += 1
+        return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: 1000 }, maxOutputTokens: maximum })
+      }
+    }([]))
+    const prepared = await ctx.llm.prepareCall({ provider: 'route', model: 'model' })
+    maximum = 900
+    expect(prepared.maxOutputTokens).toBe(300)
+    expect(prepared.config.maxTokens).toBeUndefined()
+    expect(prepared.adapterDefaults).toEqual({})
+    expect(lookups).toBe(1)
+    expect(Object.isFrozen(prepared)).toBe(true)
+  })
+
   it.each([0, 1.5, Number.MAX_SAFE_INTEGER + 1])(
     'rejects invalid adapter-owned default maxTokens %s',
     async (defaultMaxTokens) => {

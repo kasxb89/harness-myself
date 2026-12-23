@@ -1099,6 +1099,36 @@ Types: [LlmFailure](llm-streaming.zh.md) · [ResolvedRetryPolicy](llm-streaming.
 
 Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
 
+<a id="agentrequest-prepared--serial"></a>
+
+#### `agent/request-prepared` — serial
+
+Inspect the complete durable request before its history is frozen and dispatched. Runs on every attempt after system, user, runtime, tool notices, header and context admission. Listeners may compact older history, but must retain this step's admitted messages verbatim. A rejection stops this attempt before provider I/O and preserves its log.
+
+```ts cordis-catalog
+/**
+ * Inspect the complete durable request before its history is frozen and
+ * dispatched. Runs on every attempt after system, user, runtime, tool
+ * notices, header and context admission. Listeners may compact older
+ * history, but must retain this step's admitted messages verbatim. A
+ * rejection stops this attempt before provider I/O and preserves its log.
+ * @param payload.agent - the agent whose request is prepared.
+ * @param payload.turn - the open turn number.
+ * @param payload.step - the step whose request this is.
+ * @param payload.admittedSeqs - surface messages admitted by this step, including earlier attempts.
+ * @param payload.recheck - local surface-rebuild check; listeners remeasure without starting another compaction budget.
+ * @param payload.reservedOutputTokens - output reservation from this call's bound controls and hard output limit.
+ * @param payload.signal - the turn cancellation signal.
+ * Scope-filtered dispatch: agent-scoped listeners receive only that agent.
+ * @mode serial
+ */
+'agent/request-prepared'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; step: number; admittedSeqs: readonly SessionSeq[]; recheck: boolean; reservedOutputTokens: number; signal: AbortSignal }): Promise<void> | void
+```
+
+Types: [Scoped](scope.zh.md) · [SessionSeq](session.zh.md)
+
+Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
+
 <a id="agentstatus--emit"></a>
 
 #### `agent/status` — emit

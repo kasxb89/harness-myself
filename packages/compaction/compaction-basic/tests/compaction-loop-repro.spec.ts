@@ -88,7 +88,9 @@ class OverflowRecoveryAdapter extends LlmAdapter {
       provider,
       id: model,
       name: model,
-      context: { contextWindow: 128 },
+      context: { contextWindow: 4096 },
+      defaultMaxTokens: 64,
+      maxOutputTokens: 64,
     })
   }
 
@@ -233,7 +235,7 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
     }
   })
 
-  it('runs automatic pressure between the completed tool step and the next step', async () => {
+  it('runs automatic pressure after the next step admits complete input', async () => {
     const { ctx } = await harness(8)
     try {
       const agent = await ctx.agentLoop.create(brandString<SessionId>('post-step-order'), { provider: 'mock', model: 'mock' })
@@ -255,11 +257,12 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
       const nextStepStart = events.find(event =>
         event.type === 'step/start'
         && event.data.step === precedingResult.data.step + 1
-        && event.seq > compactStart!.seq,
+        && event.seq < compactStart!.seq,
       )
       expect(precedingResult.seq).toBeLessThan(compactStart!.seq)
       expect(precedingStepEnd!.seq).toBeLessThan(compactStart!.seq)
-      expect(compactStart!.seq).toBeLessThan(nextStepStart!.seq)
+      expect(precedingStepEnd!.seq).toBeLessThan(nextStepStart!.seq)
+      expect(nextStepStart!.seq).toBeLessThan(compactStart!.seq)
     } finally {
       await ctx.fiber.dispose()
     }

@@ -441,6 +441,8 @@ export class ReactLoopAgent implements Agent {
     let { assembly, selection } = decision
     let freshAssembly = true
     let firstAttempt = true
+    let recheck = false
+    const admittedSeqs = new Set<SessionSeq>()
     while (true) {
       const { config, preparedCall, proposedMaxTokens } = await this.prepareRequest(turn, step, selection, signal)
       const currentContext = this.loopCtx.systemPrompt.refreshContext(assembly, {
@@ -453,27 +455,33 @@ export class ReactLoopAgent implements Agent {
       let contextAdmitted = false
       // A retry writes only the rebuild that an intervening compaction requires.
       for (const { message, intent } of assembly.systemUpdates(!freshAssembly)) {
-        this.session.append('system/message', { turn, step, message }, intent)
+        admittedSeqs.add(this.session.append('system/message', { turn, step, message }, intent).seq)
       }
       freshAssembly = false
       if (firstAttempt) {
         for (const message of decision.messages) {
           if (message.source.kind === 'runtime-context') {
             if (context !== undefined && !contextAdmitted) {
-              this.session.append('user/message', context, { surfaceOp: 'append' })
+              admittedSeqs.add(this.session.append('user/message', context, { surfaceOp: 'append' }).seq)
               contextAdmitted = true
             }
           } else {
-            this.session.append('user/message', message, { surfaceOp: 'append' })
+            admittedSeqs.add(this.session.append('user/message', message, { surfaceOp: 'append' }).seq)
           }
         }
       }
       if (context !== undefined && !contextAdmitted) {
-        this.session.append('user/message', context, { surfaceOp: 'append' })
+        admittedSeqs.add(this.session.append('user/message', context, { surfaceOp: 'append' }).seq)
       }
       firstAttempt = false
-      const request = this.buildRequest(config, preparedCall, preparedCall?.toolsAllowed === false ? [] : assembly.tools, { turn, step },
-        startsRequestSeries, signal, proposedMaxTokens)
+      const tools = preparedCall?.toolsAllowed === false ? [] : assembly.tools
+      const request = await this.buildRequest(config, preparedCall, tools, { turn, step },
+        startsRequestSeries, signal, proposedMaxTokens, admittedSeqs, recheck)
+      if (request === undefined) {
+        recheck = true
+        continue
+      }
+      recheck = false
       const live = new AssistantStreamAttempt(
         this.session.id,
         ++this.assistantAttemptCounter,
@@ -679,8 +687,8 @@ export class ReactLoopAgent implements Agent {
     return { config, proposedMaxTokens: proposedConfig.maxTokens, ...preparedCall === undefined ? {} : { preparedCall } }
   }
 
-  /** Log the resolved envelope and derive a frozen request from the admitted surface. */
-  private buildRequest(
+  /** Log and check the admitted request; surface changes require local prompt rebuilding before freezing. */
+  private async buildRequest(
     config: LlmCallConfig,
     preparedCall: PreparedLlmCall | undefined,
     tools: GenerateOptions['tools'] & object,
@@ -688,7 +696,9 @@ export class ReactLoopAgent implements Agent {
     startsRequestSeries: boolean,
     signal: AbortSignal,
     proposedMaxTokens: number | undefined,
-  ): GenerateOptions {
+    admittedSeqs: Set<SessionSeq>,
+    recheck: boolean,
+  ): Promise<GenerateOptions | undefined> {
     const { session } = this
     const surfaceGeneration = session.surface.contentGeneration
     const header = canonicalHeader({
@@ -728,15 +738,13 @@ export class ReactLoopAgent implements Agent {
       const removals = (baseline.tools ?? []).filter(tool => !currentNames.has(tool.name))
         .map(tool => ({ type: 'tool-removal' as const, toolName: tool.name }))
       if (additions.length > 0 || removals.length > 0) {
-        session.append('developer/message', {
+        admittedSeqs.add(session.append('developer/message', {
           ...position,
           message: createDeveloperMessage({ source: { kind: 'tool-registry' }, content: [...additions, ...removals] }),
           ...additions.length > 0 ? { headerSeq } : {},
-        }, { surfaceOp: 'append' })
+        }, { surfaceOp: 'append' }).seq)
       }
     }
-    this.requestSurfaceGeneration = surfaceGeneration
-
     const contextWindow = preparedCall?.context?.contextWindow
     const systemPromptUpdate = preparedCall?.systemPromptUpdate
     const requestContext: RequestContext = {
@@ -753,6 +761,14 @@ export class ReactLoopAgent implements Agent {
       session.append('request/context', requestContext)
     }
     signal.throwIfAborted()
+    const reservedOutputTokens = config.maxTokens ?? preparedCall?.maxOutputTokens ?? 0
+    await this.dispatch.serial('agent/request-prepared', {
+      ...position, admittedSeqs: [...admittedSeqs], recheck, reservedOutputTokens, signal,
+    })
+    signal.throwIfAborted()
+    const preparedGeneration = session.surface.contentGeneration
+    if (preparedGeneration !== surfaceGeneration) return undefined
+    this.requestSurfaceGeneration = preparedGeneration
 
     // canonicalHeader is shallow; append logs a detached snapshot, not these local values.
     deepFreeze(header)

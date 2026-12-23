@@ -61,6 +61,42 @@ function expectFrozen(value: unknown): void {
 }
 
 describe('loop-owned request freezing', () => {
+  it('awaits complete-input checks and honors cancellation before provider dispatch', async () => {
+    const adapter = new MockAdapter([textResponse('must not be sent')])
+    const { ctx } = await harness(adapter)
+    const entered = Promise.withResolvers<undefined>()
+    const released = Promise.withResolvers<undefined>()
+    const message = createUserMessage({ content: [{ type: 'text', text: 'preserve this input' }], source: { kind: 'user' } })
+    ctx.on('agent/request-prepared', async ({ agent, admittedSeqs }) => {
+      expect(agent.session.requestHeader()?.config).toMatchObject({ provider: 'mock', model: 'mock' })
+      expect(agent.session.requestContext()).toMatchObject({ provider: 'mock', model: 'mock' })
+      const input = agent.session.snapshotEvents().find(event => event.type === 'user/message' && event.data.id === message.id)
+      expect(admittedSeqs).toContain(input?.seq)
+      entered.resolve(undefined)
+      await released.promise
+    })
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('prepared-cancel'), { provider: 'mock', model: 'mock' })
+    try {
+      agent.followup(message)
+      await Promise.race([entered.promise, agent.whenIdle().then(() => {
+        throw new Error('request completed without the complete-input check')
+      })])
+      expect(adapter.requests).toHaveLength(0)
+      agent.cancel({ kind: 'user' })
+      released.resolve(undefined)
+      await agent.whenIdle()
+      expect(adapter.requests).toHaveLength(0)
+      expect(agent.session.snapshotEvents().filter(event => event.type === 'user/message' && event.data.id === message.id)).toHaveLength(1)
+      expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+        type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'user' } } },
+      })
+    } finally {
+      released.resolve(undefined)
+      agent.cancel({ kind: 'disposed' })
+      await agent.whenIdle()
+    }
+  })
+
   it('adopts restored identities, freezes nested messages at dispatch, and leaves event wrappers mutable', async () => {
     const { ctx, loopCtx } = await harness(new MockAdapter([textResponse('one'), textResponse('two'), textResponse('three'), textResponse('four')]))
     const id = brandString<SessionId>('restored-freeze')

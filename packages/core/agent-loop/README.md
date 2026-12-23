@@ -73,6 +73,10 @@ After `agent/request`, `ctx.llm.prepareCall()` validates adapter-owned fields an
 
 When a live model limit temporarily lowers an explicit output budget, the loop retains the original proposal only inside that agent instance while it matches the latest recorded effective header. A higher limit or a larger model can restore that budget; middleware can replace it or clear it to use the adapter default. Requests and headers contain only the resolved budget. A resumed instance starts from its supplied `AgentOptions`, without restoring unlogged intent from a previous process.
 
+The serial live `agent/request-prepared` event runs after the current system, user, runtime-context, header/context, and tool-notice records are logged, before history is frozen or the conversation request reaches the provider. Its `admittedSeqs` identifies messages admitted by this step, including earlier attempts; listeners may compact older history but must preserve these messages verbatim. A listener rejection ends the turn with the admitted log intact.
+
+Ordinary provider-attempt preparation sets `recheck: false`. Only a local rebuild after this event changes the surface sets `recheck: true`; pressure is remeasured without starting another summary. The transient `reservedOutputTokens` uses the bound call's resolved `config.maxTokens`, then its optional `maxOutputTokens`, or `0` if neither is declared; it adds no persisted header field. The loop rebuilds from the same captured assembly before dispatch, without repeating `agent/pre-step`, inbox admission, or tool execution.
+
 The loop deep-freezes each derived message identity on its first request and reuses that proof only within the same agent. Restored messages keep their identity; request construction does not freeze their containing event wrappers. Each request freezes its local canonical header, fresh message array, and envelope while leaving the cancellation signal live. The [archived request-freeze decision](../../../.agents/notes/archived/simplification/2026-09-06-agent-request-freeze-evidence.md) explains ownership and measurement.
 
 ### Source map

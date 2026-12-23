@@ -65,7 +65,7 @@ for await (const chunk of ctx.llm.stream({
 
 `GenerateOptions.messages` 接受持久 `Message` 值和仅供请求使用的 `RequestUserInput` 值。仅供请求使用的输入包含 user-role 内容，不含 `id` 或 `source`；Session 写入和 Agent 投递仍然要求持久消息。调用方必须在流结束前保持辅助输入不变。会记录完整请求的调用方（例如会话标题生成）必须使用持久消息。
 
-`prepareCall(config, signal, configure?)` 接受具体的 `LlmCallConfig` 值。可选的同步纯函数 `ConfigureCall` 接收已分离且深度冻结的 `LlmCallControls`，以及捕获的适配器代次所提供的模型元数据。调用方可组合普通函数来选择具体控制项；后执行的写入替换先前的值。准备操作保留捕获的路由，为省略的控制项应用默认值，校验结果，再返回用于记录与分发的冻结配置。回调失败或取消会在分发前拒绝。准备操作要求注册适配器。
+`prepareCall(config, signal, configure?)` 接受具体的 `LlmCallConfig` 值。可选的同步纯函数 `ConfigureCall` 接收已分离且深度冻结的 `LlmCallControls`，以及捕获的适配器代次所提供的模型元数据。调用方可组合普通函数来选择具体控制项；后执行的写入替换先前的值。准备操作保留捕获的路由，为省略的控制项应用默认值，校验结果，再返回用于记录与分发的冻结配置。返回的调用还会随该适配器注册捕获可选只读 `maxOutputTokens`，因此预算消费方无需之后再查模型。回调失败或取消会在分发前拒绝。准备操作要求注册适配器。
 
 需要记录分发控制项的辅助调用方，可通过 `ctx.llm.stream(options, observeConfig)` 传入同步观察函数。它会在中间件完成路由并解析精确模型限制后、提供方 I/O 前，收到已分离且冻结的控制项。中间件自行提供结果时不会调用它；观察函数失败会在分发前终止请求。记录的预算是上界；提供方窗口保护仍可根据当前历史进一步降低实际请求的预算。
 
