@@ -227,6 +227,19 @@ describe('account-bound video relay requests', () => {
     expect(f.calls.map(call => [call.method, call.path])).toEqual([['POST', capacity.path], ['GET', canonical.path]])
   })
 
+  it('keeps a complete H3 UNKNOWN query unconfirmed and rejects a different ID without posting', async () => {
+    const taskId = 'task_' + 'H'.repeat(32)
+    const model = 'MiniMax-H3'
+    const f = await fixture((_request, response) => {
+      json(response, { id: taskId, task_id: taskId, model, media_kind: 'video', status: 'UNKNOWN', platform: '35',
+        progress: '0%', fail_reason: '', finished_at: 0, created_at: 1000 })
+    })
+    const check = (id: string) => f.relay.check(id, '/v1/video/generations', signal(), model)
+    await expect(check(taskId)).rejects.toMatchObject({ code: 'VIDEO_SUBMISSION_UNCONFIRMED', taskId })
+    await expect(check('task_' + 'X'.repeat(32))).rejects.toMatchObject({ code: 'VIDEO_STATUS_INVALID' })
+    expect(f.calls.map(call => call.method)).toEqual(['GET', 'GET'])
+  })
+
   it('keeps an actual uncertain non-H3 original task and queries only its fixed canonical GET', async () => {
     const taskId = uncertain.response.id
     if (typeof taskId !== 'string') throw new Error('Actual uncertainty fixture must retain its original task ID')

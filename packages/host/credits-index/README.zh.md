@@ -355,11 +355,13 @@ Host 在唯一一次生成 POST 前原子保存私有记录。不同 UUID 的独
 
 网关确认未外发的 H3 尝试保留原 HTTP 状态及安全业务码，并精确携带 `submission_code: h3_submission_not_sent`、`submission_state: not_submitted`、`upstream_submitted: false`、`retryable: false`、`resubmittable: true` 及一致的原 `id`/`task_id`。`billing_state` 必须是 `not_charged`，或是带 `refund_confirmed: true` 的 `refunded`。同一原任务的 GET 可在 `submission_receipt` 中提供相同证明；仅终结对应本地尝试，保留原任务和请求编号，不设置本地提交前标志，也不再次生成。字段缺失、身份冲突或旧未知尝试没有任务编号时继续保锁。在正在执行的项目中，完整未提交拒绝或账号资金不足会停止新增片段提交，其他已知任务继续按原编号查询和保存。被拒绝片段与原错误保留，部分产物不会将整个项目标记为完成。用户取消、账号或授权失效以及无关故障仍会停止本地查询。
 
+未外发的 HTTP 400 携带 `h3_material_aspect_ratio_invalid` 时，可用 `material_error` 标识已测量的参考素材：`kind`、该媒体类型内从 1 开始的 `index`、全部内容中从 1 开始的 `content_index`，以及整数像素 `width`/`height`。测量一致且比例超限时，提示图片或视频序号、尺寸及允许的宽高比 0.4～2.5。测量缺失或不一致时，仅提示裁剪或补边建议。已验证退款的 H3 创建拒绝携带 `failure_code: h3_upstream_material_rejected` 时，也只显示一般建议，不猜测哪份素材出错。这两种提示都不修改素材或再次提交生成。
+
 其它图片和视频型号使用独立的 `media_submission_receipt` 证明。版本 1 将精确公开型号、媒体类型与原任务编号绑定到 `media_submission_not_sent`、`not_submitted`、`upstream_submitted: false`、`retryable: false`、`resubmittable: true` 及同一任务的 canonical GET 恢复路径。`not_charged` 只允许没有退款确认字段或值为 `false`；`refunded` 必须确认 `true`。H3 和通用媒体证明字段不能混用。完整证明将已发生的 HTTP 尝试结算为失败并保留原回执；畸形或冲突证明继续待核对，不能按普通失败解锁。任何证明均不授权自动重发。
 
 `media_submission_rejected` 回执确认上游收到请求后拒绝受理，且平台已退款。提交须返回 HTTP 400，或原任务 GET 返回 HTTP 200 且状态为 `FAILURE`。原始身份必须一致，且回执须包含 `upstream_submitted: true`、`provider_response_received: true`、`billing_state: refunded`、`refund_confirmed: true` 和 `retryable: false`。原因 `upstream_model_not_available` 要求 `resubmittable: true`，`upstream_create_rejected` 要求 `resubmittable: false`。两者均不允许自动重发。仅凭 404、超时或容量错误不能确认退款。
 
-H3 原任务查询固定使用 canonical `/v1/tasks/:id` 路由。失败或取消响应只有在 HTTP 200 明确包含 `provider_terminal_confirmed: true`、一致的原任务标识和对应终态，且不存在提交或计费证据冲突时，才终结该原任务。这只确认上游结果，不代表退款，也不会触发再次生成。缺少这些证据的历史 H3 失败状态仍保持待确认。
+H3 原任务查询固定使用 canonical `/v1/tasks/:id` 路由。失败或取消响应只有在 HTTP 200 明确包含 `provider_terminal_confirmed: true`、一致的原任务标识和对应终态，且不存在提交或计费证据冲突时，才终结该原任务。返回的 `model` 和 `media_kind` 必须与保留的 H3 视频请求一致；旧响应可缺少这两个可选字段。这只确认上游结果，不代表退款，也不会触发再次生成。缺少这些证据的历史 H3 失败状态仍保持待确认。
 
 `stateDir/video-projects/<project_id>/manifest.json` 对新项目使用版本 2。读取方兼容版本 1 和 2，并在保存时保留原版本；旧客户端会在提交生成前拒绝版本 2。既有记录不被迁移，也不补上当前模型元数据。私有记录仅所有者可读写，保留账号编号、非秘密登录指纹、所属聊天与工作区、原始说明和完整已准备请求、分镜计划、上游任务编号、已保存片段路径及最终状态。每次提交前以及任务编号和片段保存后均原子替换记录；记录不含凭据或上游原始响应。可选的本地 `title` 与 `shotTitles` 保留输出命名上下文；旧记录使用已保留的提示词。这些标签不会进入提供方请求。原始片段保留在私有项目缓存，供剪辑和恢复使用。每个校验完成的片段及最终成片还通过产物保存服务发布到生成前捕获的保存目录；后续片段失败时，已完成片段仍可在产物库找到。旧版仅使用工作区的项目将片段发布到原工作区的 `videoProjectOutputDirectory`。经过授权的项目读取及 `video_project_status` 会在本机补发布已有历史片段，不再提交生成请求。可重试的本机复制失败时，已授权项目继续可见并提示发布失败；恢复保存目录或原文件后刷新即可重试复制。本地剪辑先在沙箱内将成片保留到工作区，再执行发布；返回的媒体路径指向已发布副本。记录和素材不自动清理。`video_project_status` 按账号、聊天和工作区校验读取权限。进程重启后保留的是记录，不会虚构仍在运行的任务；显式调用 `resume_video_project` 会复用已保存片段并读取已知任务编号。只有清单与实际请求均选择 H3 的项目，才允许提交从未提交的剩余片段；非 H3 恢复要继续付费生成时，须提出新的生成请求并重新选择型号。没有已持久化任务编号的提交属于未知结果，可能已计费，绝不自动重提；失败的上游任务同样需要明确创建新项目，或剪辑已保留片段。
 

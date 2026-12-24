@@ -27,8 +27,34 @@ function identifier(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(value) && !/^(?:sk-|nap_)/iu.test(value)
 }
 
+const h3RatioAdvice = '请将参考素材的宽高比（宽÷高）调整到 0.4～2.5 之间，可裁剪或补边。'
+
+function positiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+/** Positions count each media kind separately. The content list can also contain prompt text. */
+function h3RatioHint(detail: unknown): string {
+  const item = record(detail)
+  if (item === undefined) return h3RatioAdvice
+  const { kind, index, content_index: position, width, height } = item
+  if ((kind !== 'image' && kind !== 'video') || !positiveInteger(index) || !positiveInteger(position)
+    || index > position || !positiveInteger(width) || !positiveInteger(height)
+    || width / height >= 0.4 && width / height <= 2.5) return h3RatioAdvice
+  const label = kind === 'image' ? '张图片' : '段视频'
+  return `第${String(index)}${label}（${String(width)}×${String(height)} 像素）的宽高比超出范围。${h3RatioAdvice}`
+}
+
+/** Only the verified H3 create refusal identifies an upstream ratio error. It never identifies a specific file. */
+function h3RefusalHint(model: unknown, value: unknown): string {
+  const body = record(value)
+  if (model !== 'MiniMax-H3' || body?.failure_code !== 'h3_upstream_material_rejected'
+    || record(body.media_submission_receipt)?.rejection_reason !== 'upstream_create_rejected') return ''
+  return h3RatioAdvice
+}
+
 /** Ledger proof that the gateway created an original local task but never sent it upstream. */
-function notSent(value: Record<string, unknown>, code: unknown): VideoSubmissionRejection | undefined {
+function notSent(value: Record<string, unknown>, code: unknown, materialError?: unknown): VideoSubmissionRejection | undefined {
   if (value.submission_code !== 'h3_submission_not_sent' || value.submission_state !== 'not_submitted'
     || value.upstream_submitted !== false || value.retryable !== false || value.resubmittable !== true
     || !identifier(value.id) || value.id !== value.task_id
@@ -41,8 +67,9 @@ function notSent(value: Record<string, unknown>, code: unknown): VideoSubmission
   const settlement = value.billing_state === 'refunded'
     ? '原视频请求未发送至上游，退款已确认；原任务记录保留，不会自动重新生成。'
     : '原视频请求未发送至上游且未扣费；原任务记录保留，不会自动重新生成。'
+  const hint = code === 'h3_material_aspect_ratio_invalid' ? h3RatioHint(materialError) : ''
   return new VideoSubmissionRejection(balance?.code ?? (typeof code === 'string' ? code : 'H3_SUBMISSION_NOT_SENT'),
-    balance === undefined ? settlement : `${balance.message}。${settlement}`, 'not_submitted', value.id)
+    balance === undefined ? hint + settlement : `${balance.message}。${settlement}`, 'not_submitted', value.id)
 }
 
 /**
@@ -72,7 +99,8 @@ export function h3SubmissionQueryRejection(
     if (proof === undefined) return undefined
     const balance = accountBalanceFailure(record(value)?.failure_code ?? record(record(value)?.data)?.failure_code)
     return new VideoSubmissionRejection(balance?.code ?? proof.code,
-      (balance === undefined ? '' : `${balance.message}。`) + mediaSubmissionMessage(proof), 'not_submitted', proof.taskId, proof.upstreamSubmitted)
+      (balance === undefined ? h3RefusalHint(model, value) : `${balance.message}。`) + mediaSubmissionMessage(proof),
+      'not_submitted', proof.taskId, proof.upstreamSubmitted)
   }
   const body = record(value)
   if (model !== 'MiniMax-H3' || httpStatus !== 200 || body === undefined || !identifier(taskId)) return undefined
@@ -80,7 +108,9 @@ export function h3SubmissionQueryRejection(
   const containers = [body, ...nested === undefined ? [] : [nested]]
   const proofs = containers.filter(container => Object.hasOwn(container, 'submission_receipt'))
   if (proofs.length !== 1 || containers.some(container =>
-    container.provider_terminal_confirmed !== undefined && container.provider_terminal_confirmed !== false
+    container.model !== undefined && container.model !== model
+    || container.media_kind !== undefined && container.media_kind !== 'video'
+    || container.provider_terminal_confirmed !== undefined && container.provider_terminal_confirmed !== false
     || ['id', 'task_id'].some(key => container[key] !== undefined && container[key] !== taskId))) return undefined
   const proof = record(proofs[0]?.submission_receipt)
   if (proof === undefined || proof.id !== taskId || proof.task_id !== taskId) return undefined
@@ -120,6 +150,8 @@ export function h3ProviderTerminalRejection(
     || identities.some(id => id !== taskId) || states.length === 0
     || states.some(state => typeof state !== 'string' || !['failed', 'failure', 'fail', 'error', 'cancelled', 'canceled'].includes(state.toLowerCase()))
     || containers.some(container => Object.hasOwn(container, 'submission_receipt') || container.resubmittable === true
+      || container.model !== undefined && container.model !== model
+      || container.media_kind !== undefined && container.media_kind !== 'video'
       || container.object !== undefined && container.object !== 'video')) return undefined
   const balance = accountBalanceFailure(body.failure_code ?? nested?.failure_code)
   return new VideoSubmissionRejection(balance?.code ?? 'PROVIDER_TASK_FAILED',
@@ -140,14 +172,18 @@ export function h3SubmissionRejection(model: unknown, httpStatus: number, value:
     if (proof === undefined) return undefined
     const balance = accountBalanceFailure(proof.code)
     return new VideoSubmissionRejection(balance?.code ?? proof.code,
-      (balance === undefined ? '' : `${balance.message}。`) + mediaSubmissionMessage(proof), 'not_submitted', proof.taskId, proof.upstreamSubmitted)
+      (balance === undefined ? h3RefusalHint(model, value) : `${balance.message}。`) + mediaSubmissionMessage(proof),
+      'not_submitted', proof.taskId, proof.upstreamSubmitted)
   }
   if (model !== 'MiniMax-H3' || value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
   const body = value as Record<string, unknown>
-  if (httpStatus >= 400 && httpStatus <= 599) {
+  if (httpStatus >= 400 && httpStatus <= 599 && (body.model === undefined || body.model === model)
+    && (body.media_kind === undefined || body.media_kind === 'video')) {
     const nested = record(body.error)
     if (body.code === undefined || nested?.code === undefined || body.code === nested.code) {
-      const rejected = notSent(body, body.code ?? nested?.code)
+      const code = body.code ?? nested?.code
+      if (code === 'h3_material_aspect_ratio_invalid' && httpStatus !== 400) return undefined
+      const rejected = notSent(body, code, body.material_error)
       if (rejected !== undefined && (body.data === undefined || body.data === null)) return rejected
     }
   }

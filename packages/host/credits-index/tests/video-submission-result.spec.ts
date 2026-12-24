@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { h3SubmissionRejection, h3SubmissionQueryRejection, h3ProviderTerminalRejection } from '../src/video-submission-result.ts'
 import notSentContract from './fixtures/h3-not-sent-contract.json' with { type: 'json' }
 import terminalContract from './fixtures/h3-terminal-api-contract.json' with { type: 'json' }
+import refusals from './fixtures/media-submission-rejected-synthetic.json' with { type: 'json' }
 
 const capacity = { code: 'h3_account_capacity_exhausted', data: null, submission_state: 'not_submitted', retryable: false, resubmittable: true }
 const refunded = { code: 'h3_upstream_auth_rejected', data: null, submission_state: 'failed', id: 'original-h3-task', task_id: 'original-h3-task',
@@ -10,6 +11,68 @@ const refunded = { code: 'h3_upstream_auth_rejected', data: null, submission_sta
 const terminal = terminalContract.fixtures.find(entry => entry.name === 'canonical_get_confirmed_provider_failure')
 if (terminal === undefined || typeof terminal.body.task_id !== 'string') throw new Error('Expected the actual provider-terminal fixture')
 const terminalTaskId = terminal.body.task_id
+
+describe('H3 reference aspect ratios', () => {
+  const model = 'MiniMax-H3'
+  const detail = { kind: 'image', index: 2, content_index: 4, width: 300, height: 100 }
+  const preflight = { ...notSentContract.notCharged.body, code: 'h3_material_aspect_ratio_invalid', material_error: detail }
+  const video = refusals.cases.video.body
+  const rejected = { ...video, model, resubmittable: false, failure_code: 'h3_upstream_material_rejected',
+    media_submission_receipt: { ...video.media_submission_receipt, model, resubmittable: false, rejection_reason: 'upstream_create_rejected' },
+    message: 'private diagnostic', material_error: detail }
+
+  it('reports the measured image position independently of prompt text and retains the no-charge proof', () => {
+    const result = h3SubmissionRejection(model, 400, preflight)
+    expect(result).toMatchObject({ code: preflight.code, taskId: preflight.id, submissionState: 'not_submitted', upstreamSubmitted: false })
+    expect(result?.message).toBe('第2张图片（300×100 像素）的宽高比超出范围。请将参考素材的宽高比（宽÷高）调整到 0.4～2.5 之间，可裁剪或补边。原视频请求未发送至上游且未扣费；原任务记录保留，不会自动重新生成。')
+  })
+
+  it('identifies a tall video by its video index', () => {
+    const material = { ...detail, kind: 'video', index: 1, width: 100, height: 300 }
+    expect(h3SubmissionRejection(model, 400, { ...preflight, material_error: material })?.message)
+      .toContain('第1段视频（100×300 像素）')
+  })
+
+  it.each([
+    { index: 0 }, { index: 5 }, { index: '1' }, { content_index: -1 }, { content_index: undefined }, { kind: 'text' },
+    { width: 'private' }, { height: 0 }, { width: 1.5 }, { width: 40 }, { width: 250 }, { width: 100 },
+  ])('gives only general advice for inconsistent measurements %j', (patch) => {
+    const result = h3SubmissionRejection(model, 400, { ...preflight, material_error: { ...detail, ...patch } })
+    expect(result?.message).toMatch(/0\.4～2\.5.*未扣费/u)
+    expect(result?.message).not.toMatch(/第|像素|private/u)
+  })
+
+  it('does not use the error message or a partial receipt to confirm a charge or refusal', () => {
+    expect(h3SubmissionRejection(model, 400, { ...preflight, billing_state: undefined })).toBeUndefined()
+    expect(h3SubmissionRejection(model, 400, { ...preflight, model: 'other' })).toBeUndefined()
+    expect(h3SubmissionRejection(model, 502, preflight)).toBeUndefined()
+    expect(h3SubmissionRejection(model, 400, { ...preflight, code: 'other', message: 'aspect ratio' })?.message).not.toContain('宽高比')
+    expect(h3SubmissionRejection(model, 400, { ...rejected, refund_confirmed: false })).toBeUndefined()
+    expect(h3SubmissionRejection(model, 400, { ...rejected, failure_code: undefined })?.message).not.toContain('宽高比')
+  })
+
+  it('keeps the original unsent receipt on GET without guessing an image number', () => {
+    const body = { model, task_id: preflight.id, status: 'FAILURE', failure_code: preflight.code,
+      submission_receipt: notSentContract.receipt, fail_reason: 'private diagnostic' }
+    const result = h3SubmissionQueryRejection(model, 200, body, preflight.id)
+    expect(result?.message).toMatch(/0\.4～2\.5.*未扣费/u)
+    expect(result?.message).not.toMatch(/第|像素|private/u)
+    expect(h3SubmissionQueryRejection(model, 200, { ...body, media_kind: 'image' }, preflight.id)).toBeUndefined()
+    expect(h3SubmissionQueryRejection(model, 200, { ...body, submission_receipt: undefined }, preflight.id)).toBeUndefined()
+  })
+
+  it('shows the ratio and confirmed refund on the verified POST and original GET without naming a file', () => {
+    const query = { model, task_id: rejected.id, media_kind: 'video', status: 'FAILURE', failure_code: rejected.failure_code,
+      media_submission_receipt: rejected.media_submission_receipt, fail_reason: 'private diagnostic' }
+    for (const result of [h3SubmissionRejection(model, 400, rejected), h3SubmissionQueryRejection(model, 200, query, rejected.id)]) {
+      expect(result).toMatchObject({ taskId: rejected.id, code: 'media_submission_rejected', upstreamSubmitted: true })
+      expect(result?.message).toMatch(/0\.4～2\.5.*退款已确认.*不会自动重新生成/u)
+      expect(result?.message).not.toMatch(/第|像素|private/u)
+    }
+    expect(h3SubmissionQueryRejection(model, 200, query, 'wrong-task')).toBeUndefined()
+    expect(h3SubmissionQueryRejection(model, 200, { ...query, status: 'UNKNOWN' }, rejected.id)).toBeUndefined()
+  })
+})
 
 describe('strict H3 submission settlement proofs', () => {
   it('adds a safe recharge reason to an original never-sent GET proof without replacing its settlement facts', () => {
@@ -33,6 +96,7 @@ describe('strict H3 submission settlement proofs', () => {
     { task_id: undefined }, { task_id: 'another-task' }, { id: 'another-task' }, { id: 1 },
     { status: 'UNKNOWN' }, { status: 'SUCCESS' }, { task_status: 'running' }, { resubmittable: true }, { object: 'response' },
     { submission_receipt: null }, { data: { provider_terminal_confirmed: true } }, { data: { task_id: 'another-task' } },
+    { model: 'another-model' }, { media_kind: 'image' }, { data: { model: 'another-model' } }, { data: { media_kind: 'image' } },
   ])('does not terminalize a partial or conflicting provider marker %j', (patch) => {
     expect(h3ProviderTerminalRejection('MiniMax-H3', 200, { ...terminal.body, ...patch }, terminalTaskId)).toBeUndefined()
   })
