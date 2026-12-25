@@ -230,10 +230,11 @@ it('records two explicit H3 attempts with confirmed capacity and refunded-auth f
       creditsPerYuan: 1000, stateDir: join(root, 'credits') } },
     { id: 'llm-pi-ai', disabled: true },
     { id: 'llm-deepseek', disabled: !firstRecording, config: { apiKeyEnv: KEY, baseURL: origin,
-      reasoningEffort: 'off', thinking: 'disabled', models: [{ id: 'deepseek-v4-flash', contextWindow: 128_000, inputModalities: ['text'] }] } },
+      reasoningEffort: 'off', thinking: 'disabled', models: [{ id: 'deepseek-v4-flash', contextWindow: 128_000,
+        maxTokens: 8192, inputModalities: ['text'] }] } },
     ...firstRecording ? [] : [{ insert: [{ id: 'llm-replay', name: REPLAY_MODULE, config: { file: FIXTURE,
       providers: [{ id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-v4-flash', contextWindow: 128_000,
-        inputModalities: ['text'], defaultMaxTokens: 256_000, reasoningEfforts: ['off'], defaultReasoningEffort: 'off' }] }] } }] }],
+        inputModalities: ['text'], defaultMaxTokens: 8192, reasoningEfforts: ['off'], defaultReasoningEffort: 'off' }] }] } }] }],
   ]))
   const host = await startWeb(root, workspace, overlay)
   cleanup.host = () => host.stop()
@@ -262,7 +263,10 @@ it('records two explicit H3 attempts with confirmed capacity and refunded-auth f
         throw error
       }
     }, { timeout: 30_000 }).toBe(index + 1)
-    expect(posts).toHaveLength(index + 1)
+    const observedRaw = await storedSession(persistence, sessionId)
+    expect(posts, JSON.stringify({ results: toolResults(observedRaw), paths, errors,
+      events: rows(observedRaw).map(row => row.type === 'turn/end' ? row : { type: row.type }) }))
+      .toHaveLength(index + 1)
   }
   await host.stop()
   const raw = await storedSession(persistence, sessionId)

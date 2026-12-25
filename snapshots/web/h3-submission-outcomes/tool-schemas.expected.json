@@ -17,8 +17,36 @@
       }
     },
     {
+      "name": "apply_patch",
+      "description": "Create, update, delete, or move UTF-8 text files with one patch; prefer it over multiple edit calls when a change spans several files or separated regions.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string",
+            "description": "Patch text: start with *** Begin Patch and end with *** End Patch. Use *** Add File: path with + lines; *** Update File: path, optionally followed by *** Move to: path, with @@ or @@ context and space-prefixed context, + added, or - removed lines; *** End of File anchors the last hunk to the file end. Use *** Delete File: path to delete. Paths are relative to the Session working directory."
+          },
+          "sandbox_permissions": {
+            "type": "string",
+            "description": "The narrowest wider sandbox mode for a one-shot retry of the exact operation the sandbox just denied; the retry asks the user for approval.",
+            "enum": [
+              "workspace-write",
+              "danger-full-access"
+            ]
+          },
+          "justification": {
+            "type": "string",
+            "description": "Required with sandbox_permissions: one sentence for the user explaining why this exact file operation needs the wider access. Use the language of the user’s current request."
+          }
+        },
+        "required": [
+          "input"
+        ]
+      }
+    },
+    {
       "name": "ask_user_question",
-      "description": "Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding.",
+      "description": "Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. An answer item with empty selected and no custom means the user skipped that question: continue without it, do not ask it again, and do not treat the skip as permission.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -140,6 +168,45 @@
       }
     },
     {
+      "name": "cordis_inspect",
+      "description": "Inspect runtime APIs before writing or configuring plugins. Omit query to discover providers, methods, and input schemas; then query an exact entry from that directory. Read-only: cannot invoke business Service methods or modify the runtime. Client queries require a connected page.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "platform": {
+                "type": "string",
+                "description": "Provider platform.",
+                "enum": [
+                  "host",
+                  "client"
+                ]
+              },
+              "provider": {
+                "type": "string",
+                "description": "Provider ID from the directory."
+              },
+              "method": {
+                "type": "string",
+                "description": "Method name from the directory."
+              },
+              "input": {
+                "description": "Arguments matching the method's input schema."
+              }
+            },
+            "required": [
+              "platform",
+              "provider",
+              "method"
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "create_goal",
       "description": "Create a persisted goal that keeps this session working across automatic continuation rounds. Use it when the direct human request is a long-running objective, even if the user did not say \"goal\"; not for single-turn work.",
       "parameters": {
@@ -240,24 +307,8 @@
       }
     },
     {
-      "name": "exit_plan_mode",
-      "description": "Use only in plan mode. Present your plan for the user's review and, on approval, leave plan mode. The user may approve (carry out the plan from your next step) or keep planning — their feedback comes back in the tool result; revise and present again.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "plan": {
-            "type": "string",
-            "description": "The complete plan, as markdown, starting with a # heading that names it."
-          }
-        },
-        "required": [
-          "plan"
-        ]
-      }
-    },
-    {
       "name": "generate_image",
-      "description": "Generate images or edit reference images through the signed-in account relay and save every result into the artifacts directory. Quick completions return paths; longer operations return a background job_id with original plan_id and operation_id. Use job_output at measured intervals for progress and completion, then present the real paths. job_kill stops local waiting; accepted upstream work may continue billing. Never resubmit to wait for a background result. For pending or unknown results, never resubmit this tool: use query_image_task with the original plan_id and operation_id to query an accepted task or save a retained synchronous result without generating again. The task listing marks recoverable records with can_query. If neither an original task id nor a retained result is available, keep the unknown outcome and reconcile the original request before any paid retry. For image-to-image requests, pass the current-chat user attachment or an authorized workspace image in reference_images. Use list_image_models when the requested model or image controls need checking; preserve its exact model ids, size strings, independent resolution tiers and count/reference limits. Ask the user to choose a model only when their request requires that choice. For failed operations, give users only a safe Simplified Chinese summary based on the observed failure category; connection failures and timeouts do not establish whether the cause is local, network, platform or upstream. Distinguish confirmed request or media validation, permission, rate limiting, service HTTP 5xx and upstream task failures; unknown causes remain unconfirmed; never repeat raw HTTP responses, diagnostic JSON, error codes, stacks, internal paths or credentials. Keep actionable guidance for confirmed sign-in, product-credit, file-validation and cancellation failures. When submission or billing outcome is unknown, check existing tasks and artifacts first; do not immediately retry or automatically resubmit. Preserve real tool results. This restriction does not prevent software or code diagnostics explicitly requested by the user.",
+      "description": "Generate images or edit reference images through the signed-in account relay and save every result into the artifacts directory. Quick completions return paths; longer operations return a background job_id with original plan_id and operation_id. Use job_output at measured intervals for progress and completion, then present the real paths. job_kill stops local waiting; accepted upstream work may continue billing. Never resubmit to wait for a background result. For pending or unknown results, never resubmit this tool: use query_image_task with the original plan_id and operation_id to query an accepted task or save a retained synchronous result without generating again. The task listing marks recoverable records with can_query. If neither an original task id nor a retained result is available, keep the unknown outcome and reconcile the original request before any paid retry. For image-to-image requests, pass the current-chat user attachment or an authorized workspace image in reference_images. Use list_image_models when the requested model or image controls need checking; preserve its exact model ids, size strings, independent resolution tiers and count/reference limits. Ask the user to choose a model only when their request requires that choice. For failed operations, give users only a safe Simplified Chinese summary based on the observed failure category; connection failures and timeouts do not establish whether the cause is local, network, platform or upstream. Distinguish confirmed request or media validation, permission, rate limiting, service HTTP 5xx and upstream task failures; unknown causes remain unconfirmed; never repeat raw HTTP responses, diagnostic JSON, error codes, stacks, internal paths or credentials. Keep actionable guidance for confirmed sign-in, product-credit, file-validation and cancellation failures. When submission or billing outcome is unknown, check existing tasks and artifacts first; do not immediately retry or automatically resubmit. Preserve real tool results. This restriction does not prevent software or code diagnostics explicitly requested by the user. Simple new native videos use generate_video_project with the brief and actual materials; the Host resolves saved choices and declared defaults without a parameter questionnaire. Advanced native media-generation-v2 plans and processors use list_media_models_v2 with explicit intent, typed parameters and ordered assets, then quote_media_operation, generate_media_operation and query_media_operation. A listed execution=media-v2 or read_details selects that native tool path, including when the exact same ID previously used a legacy generator. Native summary rows expose native_intents and read_details; omitted legacy menus and reference limits do not describe native capabilities. Read its native schema before mapping saved scalar preferences; never reuse old clip lengths, silently shorten duration or drop reference material. Models absent from this legacy catalog cannot fall back to this tool or text generation; preserve their original V2 operation rather than using a legacy route.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -335,8 +386,23 @@
       }
     },
     {
+      "name": "generate_media_operation",
+      "description": "Submit the exact quoted V2 media operation requested by the human, once. Supply only its original client_operation_id; this cannot change the model, references or parameters. Accepted/unknown original records are queried, never resubmitted. A normal pending task returns immediately: use query_media_operation at measured intervals and present all real returned paths. Do not call another generator, provider or new work_key to wait for this result. Every requested output remains part of this original operation, including GIF/layers/processed video.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "client_operation_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_operation_id"
+        ]
+      }
+    },
+    {
       "name": "generate_video",
-      "description": "Compatibility single-clip generation through the account relay. Read list_video_models first. Prefer generate_video_project for new video requests, including a single clip: its background job exposes queue and generation progress without holding chat open. Default to one finished work. For several user-requested works, first prepare_video_works with their concrete count and pass a separate returned work_id for each work. Reuse work_id when confirming, correcting or retrying the same finished work: even a new tool-call id returns its original operation instead of another generation POST. A separate actual human request can prepare independent work even with the same brief or plan, while the original accepted or unknown work retains its own task. Natural-language intent and inferred total counts do not gate execution. Progress checks and continuing the original task use its existing query or resume tools. Do not write submission, polling or download scripts or probe invalid paid durations. For story direction, character/reference continuity, dialogue or subtitles, use the yunshu-video-director skill. For a complete video such as 40 seconds or automatic assembly, always use generate_video_project; several camera beats may fit one clip. Accepted work that outlasts this foreground wait returns pending: query_video_task reads its original receipt without repeating that submission. Edit existing clips with edit_video. Only declared duration, resolution, ratio, frames and references are accepted.结合完整对话理解创作意图，不要求用户使用固定句式或反复重述数量。未指定数量默认一条；用户明确需要几条成片，就先用 prepare_video_works 准备对应数量，再逐个使用返回的 work_id 生成。单条简单请求可以直接生成，Host 自动准备一个默认作品编号。作品编号用于同一成片的防重复，不是从用户措辞推算的权限额度。普通确认、修改参数和继续同一作品时复用已有 work_id；尚未提交时可以纠正参数，已提交或结果未知时只查询、恢复原任务，不通过换工具调用或重新准备编号再生成。台词、字幕和故事里的疑问或否定不代表取消。准备同一请求会返回原作品清单，不增加版本；若已准备清单后，用户在真实问题回答中明确增加数量，先核对已有清单，再用 append_video_works 追加缺少的条数（已有一条改为总共三条时追加两条），保留原 work_id 和未知任务。同一回答重复追加不会再次加片，不能把普通确认、查询或重试当作追加指令。非 H3 报价选择只批准当前一件作品，追加作品分别核对实际报价；用户另行发起独立新请求时可以准备新的清单，即使提示词或计划相同，也不受旧任务等待或未知影响。清单中的待办不是必须执行的订单；用户减少数量时只启动其仍要求的作品，未启动的多余编号可以保留，不能为了清空清单生成。不要为了填满并发、质量评价或修改计划自动增加收费作品。是否另做仍不明确时只简短确认，不把正常对话说成平台拒绝。 For failed operations, give users only a safe Simplified Chinese summary based on the observed failure category; connection failures and timeouts do not establish whether the cause is local, network, platform or upstream. Distinguish confirmed request or media validation, permission, rate limiting, service HTTP 5xx and upstream task failures; unknown causes remain unconfirmed; never repeat raw HTTP responses, diagnostic JSON, error codes, stacks, internal paths or credentials. Keep actionable guidance for confirmed sign-in, product-credit, file-validation and cancellation failures. When submission or billing outcome is unknown, check existing tasks and artifacts first; do not immediately retry or automatically resubmit. Preserve real tool results. This restriction does not prevent software or code diagnostics explicitly requested by the user.",
+      "description": "Compatibility single-clip generation through the account relay. Read list_video_models first. Prefer generate_video_project for new video requests, including a single clip: its background job exposes queue and generation progress without holding chat open. Default to one finished work. For several user-requested works, first prepare_video_works with their concrete count and pass a separate returned work_id for each work. Reuse work_id when confirming, correcting or retrying the same finished work: even a new tool-call id returns its original operation instead of another generation POST. A separate actual human request can prepare independent work even with the same brief or plan, while the original accepted or unknown work retains its own task. Natural-language intent and inferred total counts do not gate execution. Progress checks and continuing the original task use its existing query or resume tools. Do not write submission, polling or download scripts or probe invalid paid durations. For story direction, character/reference continuity, dialogue or subtitles, use the yunshu-video-director skill. For a complete video such as 40 seconds or automatic assembly, always use generate_video_project; several camera beats may fit one clip. Accepted work that outlasts this foreground wait returns pending: query_video_task reads its original receipt without repeating that submission. Edit existing clips with edit_video. Only declared duration, resolution, ratio, frames and references are accepted.结合完整对话理解创作意图，不要求用户使用固定句式或反复重述数量。未指定数量默认一条；用户明确需要几条成片，就先用 prepare_video_works 准备对应数量，再逐个使用返回的 work_id 生成。单条简单请求可以直接生成，Host 自动准备一个默认作品编号。作品编号用于同一成片的防重复，不是从用户措辞推算的权限额度。普通确认、修改参数和继续同一作品时复用已有 work_id；尚未提交时可以纠正参数，已提交或结果未知时只查询、恢复原任务，不通过换工具调用或重新准备编号再生成。台词、字幕和故事里的疑问或否定不代表取消。准备同一请求会返回原作品清单，不增加版本；若已准备清单后，用户在真实问题回答中明确增加数量，先核对已有清单，再用 append_video_works 追加缺少的条数（已有一条改为总共三条时追加两条），保留原 work_id 和未知任务。同一回答重复追加不会再次加片，不能把普通确认、查询或重试当作追加指令。非 H3 报价选择只批准当前一件作品，追加作品分别核对实际报价；用户另行发起独立新请求时可以准备新的清单，即使提示词或计划相同，也不受旧任务等待或未知影响。清单中的待办不是必须执行的订单；用户减少数量时只启动其仍要求的作品，未启动的多余编号可以保留，不能为了清空清单生成。不要为了填满并发、质量评价或修改计划自动增加收费作品。是否另做仍不明确时只简短确认，不把正常对话说成平台拒绝。 For failed operations, give users only a safe Simplified Chinese summary based on the observed failure category; connection failures and timeouts do not establish whether the cause is local, network, platform or upstream. Distinguish confirmed request or media validation, permission, rate limiting, service HTTP 5xx and upstream task failures; unknown causes remain unconfirmed; never repeat raw HTTP responses, diagnostic JSON, error codes, stacks, internal paths or credentials. Keep actionable guidance for confirmed sign-in, product-credit, file-validation and cancellation failures. When submission or billing outcome is unknown, check existing tasks and artifacts first; do not immediately retry or automatically resubmit. Preserve real tool results. This restriction does not prevent software or code diagnostics explicitly requested by the user. Simple new native videos use generate_video_project with the brief and actual materials; the Host resolves saved choices and declared defaults without a parameter questionnaire. Advanced native media-generation-v2 plans and processors use list_media_models_v2 with explicit intent, typed parameters and ordered assets, then quote_media_operation, generate_media_operation and query_media_operation. A listed execution=media-v2 or read_details selects that native tool path, including when the exact same ID previously used a legacy generator. Native summary rows expose native_intents and read_details; omitted legacy menus and reference limits do not describe native capabilities. Read its native schema before mapping saved scalar preferences; never reuse old clip lengths, silently shorten duration or drop reference material. Models absent from this legacy catalog cannot fall back to this tool or text generation; preserve their original V2 operation rather than using a legacy route.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -432,7 +498,7 @@
     },
     {
       "name": "generate_video_project",
-      "description": "Default fixed background workflow for every new chat video, including a single short clip and a finished video longer than one model clip. Default to one finished work. For several user-requested works, first prepare_video_works with the concrete count and use each returned work_id once. This tool starts one finished work per invocation; clips and gateway concurrency never add works. Reuse work_id when continuing, correcting or retrying the same finished work. Its durable claim survives new tool-call ids and restarts; an existing work returns original task coordinates without a new generation POST. A new actual human request can prepare independent work even with the same prompt, plan or shots, and an earlier unknown task cannot block it. Natural-language phrasing and inferred work totals are not permission gates. pending_work_ids identifies concrete prepared works still available to start; start only those still requested by the user, without waiting for earlier jobs. If the user reduces the count, leave unwanted prepared works unstarted; never generate merely to empty this list. remaining_works counts that list, not a user allowance. Query or resume accepted and unknown original projects instead of generating again. For a simple single-clip brief without an explicit duration, call this tool directly with prompt and any requested model or references; omit total_duration_seconds so the Host resolves actual defaults in one call. Do not load directing skills, write a long storyboard or call list_video_models first for that simple case. For explicit timing or complex plans, read list_video_models for the effective default_model_id, selected_parameters and that model’s own actual controls before splitting clips. An incomplete-default error preserves its selected model; choose from that same model’s complete specifications rather than switching to H3. A model conflict requires correcting the unsubmitted selection, not trying alternative paid combinations. Never discover support by paid retries, inspect installed application archives for a creation request, or silently replace an explicitly named model. Use the yunshu-video-director skill for story, character/reference continuity, dialogue and subtitles, then call this native workflow; do not write polling, download or assembly scripts or manually repeat generate_video for each visual cut. One paid clip can contain several camera beats. A saved seconds preference chooses a single clip only when no final duration was requested; it never caps clip length for a timed project. With a requested total, use the full duration menu for the selected resolution, ratio, quality and mode: first minimize paid clips, then surplus seconds. A supported 15-second work is one 15-second clip even when the saved default is five seconds. For requests such as a 40-second video, plan the fewest supported clips (for a 15-second limit: 15+15+10, or three 15-second clips trimmed to 40), generate independent clips with gateway-approved bounded parallelism using the signed-in account, then normalize, trim, and join them in timeline order. Without a valid gateway declaration, concurrency defaults to four clips. Respect verified pool capacity and any lower local or gateway ceiling. The API owns shared account capacity. Do not launch a separate agent or generation-tool call for every clip. For a catalog with H3 single clips limited to 4–15 seconds, 60 seconds means four 15-second clips, never one 30-second clip. All local tools and every request are checked before billing. Returns a background job_id and durable project_id; read job_output at measured intervals for queued/generating progress and call present on the completed final_path. A busy response without an accepted task id is unknown, not confirmed queue admission. Use job_kill when the user stops; accepted provider tasks may continue billing. A query deadline retains task ids for explicit resume, never a fresh submission. Never claim completion before the job reports a saved final_path. If a current user-supplied chat attachment is outside the workspace, first copy that read-authorized attachment into this workspace with the existing file tools, then pass the copied path; do not copy unrelated files.结合完整对话理解创作意图，不要求用户使用固定句式或反复重述数量。未指定数量默认一条；用户明确需要几条成片，就先用 prepare_video_works 准备对应数量，再逐个使用返回的 work_id 生成。单条简单请求可以直接生成，Host 自动准备一个默认作品编号。作品编号用于同一成片的防重复，不是从用户措辞推算的权限额度。普通确认、修改参数和继续同一作品时复用已有 work_id；尚未提交时可以纠正参数，已提交或结果未知时只查询、恢复原任务，不通过换工具调用或重新准备编号再生成。台词、字幕和故事里的疑问或否定不代表取消。准备同一请求会返回原作品清单，不增加版本；若已准备清单后，用户在真实问题回答中明确增加数量，先核对已有清单，再用 append_video_works 追加缺少的条数（已有一条改为总共三条时追加两条），保留原 work_id 和未知任务。同一回答重复追加不会再次加片，不能把普通确认、查询或重试当作追加指令。非 H3 报价选择只批准当前一件作品，追加作品分别核对实际报价；用户另行发起独立新请求时可以准备新的清单，即使提示词或计划相同，也不受旧任务等待或未知影响。清单中的待办不是必须执行的订单；用户减少数量时只启动其仍要求的作品，未启动的多余编号可以保留，不能为了清空清单生成。不要为了填满并发、质量评价或修改计划自动增加收费作品。是否另做仍不明确时只简短确认，不把正常对话说成平台拒绝。",
+      "description": "Default fixed background workflow for every new chat video, including a single short clip and a finished video longer than one model clip. A new single native video also uses this entry: preserve the selected model and materials, omit unspecified technical controls, and let the Host apply this request’s saved choices and declared compatible defaults. Do not ask the human to fill a model schema or choose a control with one legal value. Only unresolved required choices or ambiguous material roles need clarification; an existing multi-shot native plan keeps its original plan and operation tools. Default to one finished work. For several user-requested works, first prepare_video_works with the concrete count and use each returned work_id once. This tool starts one finished work per invocation; clips and gateway concurrency never add works. Reuse work_id when continuing, correcting or retrying the same finished work. Its durable claim survives new tool-call ids and restarts; an existing work returns original task coordinates without a new generation POST. A new actual human request can prepare independent work even with the same prompt, plan or shots, and an earlier unknown task cannot block it. Natural-language phrasing and inferred work totals are not permission gates. pending_work_ids identifies concrete prepared works still available to start; start only those still requested by the user, without waiting for earlier jobs. If the user reduces the count, leave unwanted prepared works unstarted; never generate merely to empty this list. remaining_works counts that list, not a user allowance. Query or resume accepted and unknown original projects instead of generating again. For a simple single-clip brief without an explicit duration, call this tool directly with prompt and any requested model or references; omit total_duration_seconds so the Host resolves actual defaults in one call. Do not load directing skills, write a long storyboard or call list_video_models first for that simple case. For explicit timing or complex plans, read list_video_models for the effective default_model_id, selected_parameters and that model’s own actual controls before splitting clips. An incomplete-default error preserves its selected model; choose from that same model’s complete specifications rather than switching to H3. A model conflict requires correcting the unsubmitted selection, not trying alternative paid combinations. Never discover support by paid retries, inspect installed application archives for a creation request, or silently replace an explicitly named model. Use the yunshu-video-director skill for story, character/reference continuity, dialogue and subtitles, then call this native workflow; do not write polling, download or assembly scripts or manually repeat generate_video for each visual cut. One paid clip can contain several camera beats. A saved seconds preference chooses a single clip only when no final duration was requested; it never caps clip length for a timed project. With a requested total, use the full duration menu for the selected resolution, ratio, quality and mode: first minimize paid clips, then surplus seconds. A supported 15-second work is one 15-second clip even when the saved default is five seconds. For requests such as a 40-second video, plan the fewest supported clips (for a 15-second limit: 15+15+10, or three 15-second clips trimmed to 40), generate independent clips with gateway-approved bounded parallelism using the signed-in account, then normalize, trim, and join them in timeline order. Without a valid gateway declaration, concurrency defaults to four clips. Respect verified pool capacity and any lower local or gateway ceiling. The API owns shared account capacity. Do not launch a separate agent or generation-tool call for every clip. For a catalog with H3 single clips limited to 4–15 seconds, 60 seconds means four 15-second clips, never one 30-second clip. All local tools and every request are checked before billing. Returns a background job_id and durable project_id; read job_output at measured intervals for queued/generating progress and call present on the completed final_path. A busy response without an accepted task id is unknown, not confirmed queue admission. Use job_kill when the user stops; accepted provider tasks may continue billing. A query deadline retains task ids for explicit resume, never a fresh submission. Never claim completion before the job reports a saved final_path. If a current user-supplied chat attachment is outside the workspace, first copy that read-authorized attachment into this workspace with the existing file tools, then pass the copied path; do not copy unrelated files.结合完整对话理解创作意图，不要求用户使用固定句式或反复重述数量。未指定数量默认一条；用户明确需要几条成片，就先用 prepare_video_works 准备对应数量，再逐个使用返回的 work_id 生成。单条简单请求可以直接生成，Host 自动准备一个默认作品编号。作品编号用于同一成片的防重复，不是从用户措辞推算的权限额度。普通确认、修改参数和继续同一作品时复用已有 work_id；尚未提交时可以纠正参数，已提交或结果未知时只查询、恢复原任务，不通过换工具调用或重新准备编号再生成。台词、字幕和故事里的疑问或否定不代表取消。准备同一请求会返回原作品清单，不增加版本；若已准备清单后，用户在真实问题回答中明确增加数量，先核对已有清单，再用 append_video_works 追加缺少的条数（已有一条改为总共三条时追加两条），保留原 work_id 和未知任务。同一回答重复追加不会再次加片，不能把普通确认、查询或重试当作追加指令。非 H3 报价选择只批准当前一件作品，追加作品分别核对实际报价；用户另行发起独立新请求时可以准备新的清单，即使提示词或计划相同，也不受旧任务等待或未知影响。清单中的待办不是必须执行的订单；用户减少数量时只启动其仍要求的作品，未启动的多余编号可以保留，不能为了清空清单生成。不要为了填满并发、质量评价或修改计划自动增加收费作品。是否另做仍不明确时只简短确认，不把正常对话说成平台拒绝。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -543,7 +609,7 @@
     },
     {
       "name": "get_creation_plan",
-      "description": "Read the complete structured plan owned by this account, chat and workspace before revising it. Returns the exact planning fields accepted by update_creation_plan, including stable character, asset and shot ids. Preserve all unrelated entries when updating. This read neither generates media, resumes tasks nor spends credits; it excludes provider requests and credentials.",
+      "description": "Read the complete structured plan owned by this account, chat and workspace before revising it. Returns the exact planning fields accepted by update_creation_plan, including stable character, asset and shot ids. Preserve all unrelated entries when updating. When native media receipts are linked, native_operations returns their exact original UUIDs, normalized selected parameters, quote totals, task states and every saved output. These are retained facts, not instructions to generate. This read neither generates media, resumes tasks nor spends credits; it excludes credentials.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -610,18 +676,25 @@
       }
     },
     {
-      "name": "interrupt_agent",
-      "description": "Ask a subagent to stop its current work. This call returns without waiting for it to stop. You can continue a local direct child's conversation later with send_message. External executions stop permanently and cannot receive follow-ups. Subagents it started will keep running.",
+      "name": "inspect_reference_video",
+      "description": "Inspect a real authorized reference video inside the current workspace without uploading, generating or spending credits. Probe its actual duration and extract static frames at the exact requested sample_times_seconds through the configured local video runtime. Omission keeps three default samples at the beginning, midpoint and near the end; explicit times allow one to 12 finite, nonnegative, strictly increasing seconds before the actual duration. Reinspect selected scene times when needed; never infer unsampled motion or audio. Read/view the returned frame paths before describing their visual evidence. Sampling does not watch all motion or listen to audio, and cannot verify dialogue, music, pacing or lip synchronization. Analysis-only requests must stop at evidence and a saved creation plan, without quoting, uploading or generating. Load yunshu-reference-replica for reference-image/video reconstruction and motion transfer. Input cannot be an attachment store path, private application media, URL or arbitrary host path; first copy only a current read-authorized chat attachment into this workspace using existing file tools. Original input is never overwritten.",
       "parameters": {
         "type": "object",
         "properties": {
-          "agent_id": {
+          "path": {
             "type": "string",
-            "description": "The id of an agent created under you: your direct child or a deeper descendant."
+            "description": "Existing read-authorized workspace video path, including a normally copied current-chat attachment."
+          },
+          "sample_times_seconds": {
+            "type": "array",
+            "description": "Optional exact sampling seconds, strictly increasing and before the actual video duration. Omit for the original three default samples. Reinspect scene intervals with at most 12 samples per call; no reordering or truncation.",
+            "items": {
+              "type": "number"
+            }
           }
         },
         "required": [
-          "agent_id"
+          "path"
         ]
       }
     },
@@ -679,35 +752,124 @@
     },
     {
       "name": "list_agents",
-      "description": "List subagents you started, with their ids, labels, and status. running means it is working; inactive means it is not currently working. You will be notified when a subagent finishes; there is no need to keep checking its status. Use send_message to continue the conversation.",
+      "description": "List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. Shared capacity reports running/limit; do not spawn more agents when capacity is limited. Rows carry names, descriptions, and status. A descendant's name is its path from the root, such as reviewer/checker. You can message any other agent in the subagent tree. running means it is working; inactive means no turn is executing; it does not indicate task completion, success, or failure. corrupt, unsupported, or unavailable means this row's own descendants could not be read; the row itself is still a member you can message. While you remain active, you will be notified when a direct child finishes; there is no need to keep checking its status. Use send_message to continue the conversation.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_image_models",
+      "description": "Read the signed-in account’s available image models and current Host-validated generation controls without submitting images or charging for generation. Read when an exact image model, size, aspect ratio, resolution, count or reference-image limit is needed. Use exact ids and the size strings as returned, including aspect-ratio strings; resolution is a separate field. generation_modes identifies executable text-to-image and image-to-image inputs. For image-to-image, use edit_specifications when present and supply real reference_images; an edits-only model cannot generate without references. Empty menus and omitted fields offer no optional choice. Unverified model limits are conservative local limits, not confirmed upstream capabilities. Only pass controls declared by generate_image; this catalog also describes controls available to AI Creation. Read default_model_id, default_source and selected_parameters before choosing a model or static controls. A default_error_code with an available model means complete its selection from that same model’s declared specifications; it does not authorize a different model. Before asking about an image model or static parameters, read this listing. Saved selected_parameters already answer those choices; a single supported value needs no question. Offer only unresolved choices from the selected model’s compatible complete specifications, never a generic ratio menu. Listing does not reserve capacity, estimate prices or authorize a generation. Simple new native videos use generate_video_project with the brief and actual materials; the Host resolves saved choices and declared defaults without a parameter questionnaire. Advanced native media-generation-v2 plans and processors use list_media_models_v2 with explicit intent, typed parameters and ordered assets, then quote_media_operation, generate_media_operation and query_media_operation. A listed execution=media-v2 or read_details selects that native tool path, including when the exact same ID previously used a legacy generator. Native summary rows expose native_intents and read_details; omitted legacy menus and reference limits do not describe native capabilities. Read its native schema before mapping saved scalar preferences; never reuse old clip lengths, silently shorten duration or drop reference material. Models absent from this legacy catalog cannot fall back to this tool or text generation; preserve their original V2 operation rather than using a legacy route.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_media_models_v2",
+      "description": "Read executable native image/video/audio generation and processing models, exact operation intents, complete recursive JSON schemas, finite selection_constraints, conditions, asset roles/limits and indicative pricing. This is free. For a complex native-media request, load yunshu-media-agent to coordinate the existing tools and retained plan; a simple request needs no extra planning round. Use this path for motion replication, reference video, lip-sync/avatar, super-resolution, layer decomposition and other native controls not declared by legacy image/video tools. Ordinary mode/quality values remain distinct from text/reference/frames/transform intent. Never discover support through a paid trial. Without model, return a compact overview. Then call again with the exact model ID for its full typed schema and conditions before selecting parameters; preserve nested objects, arrays, ordered frames and declared values exactly, and follow all required/conditional fields; do not put every model schema into chat context. Optional chat_preferences contains only this human request’s saved image/video choices. A choice.native carries its original typed parameters, model_version and optional intent; preserve its native field names and array order, while supplied materials and prompts belong only to this work. Never merge those fields with legacy scalar aliases or re-read later preferences for an already captured request. For new work, obtain the current model_version from exact details and check the retained choices against it; an older saved version does not authorize a quote or justify dropping selected values. Explicit new user requirements take precedence; saved preferences are candidates, not native-schema validation. Read the exact current model schema and map only its supported fields without forcing unsupported preference parameters. Follow with upload_media_asset for real materials and quote_media_operation for exact product credits.",
       "parameters": {
         "type": "object",
         "properties": {
-          "scope": {
+          "kind": {
             "type": "string",
-            "description": "children (default) lists direct children, which accept send_message in any status. descendants lists the whole tree below you with each entry's parent session id and depth; entries deeper than 1 accept only interrupt_agent.",
             "enum": [
-              "children",
-              "descendants"
+              "image",
+              "video",
+              "audio"
             ]
+          },
+          "model": {
+            "type": "string"
           }
         }
       }
     },
     {
-      "name": "list_image_models",
-      "description": "Read the signed-in account’s available image models and current Host-validated generation controls without submitting images or charging for generation. Read when an exact image model, size, aspect ratio, resolution, count or reference-image limit is needed. Use exact ids and the size strings as returned, including aspect-ratio strings; resolution is a separate field. generation_modes identifies executable text-to-image and image-to-image inputs. For image-to-image, use edit_specifications when present and supply real reference_images; an edits-only model cannot generate without references. Empty menus and omitted fields offer no optional choice. Unverified model limits are conservative local limits, not confirmed upstream capabilities. Only pass controls declared by generate_image; this catalog also describes controls available to AI Creation. Read default_model_id, default_source and selected_parameters before choosing a model or static controls. A default_error_code with an available model means complete its selection from that same model’s declared specifications; it does not authorize a different model. Before asking about an image model or static parameters, read this listing. Saved selected_parameters already answer those choices; a single supported value needs no question. Offer only unresolved choices from the selected model’s compatible complete specifications, never a generic ratio menu. Listing does not reserve capacity, estimate prices or authorize a generation.",
+      "name": "list_subagent_models",
+      "description": "Inspect the routes available for explicit subagent model selection. No arguments: authorized providers. `provider`: that provider's authorized models. `provider` + `model`: that model and its reasoning efforts.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "Provider id from the no-argument listing."
+          },
+          "model": {
+            "type": "string",
+            "description": "Exact model id; requires provider."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_video_models",
+      "description": "Read the signed-in account’s current video models and exact generation parameters without submitting or charging for generation. Call when planning explicit model controls or paid clip lengths. A simple single-clip request can directly call generate_video_project without total_duration_seconds: the Host resolves actual model defaults in the same call. Use exact ids, durations by resolution, size strings, reference limits and audio_output; do not infer audio from a missing switch or use display names as ids. Read default_model_id, default_source and selected_parameters before planning. selected_parameters.seconds is a default single-clip length, not the largest clip this model supports. For a requested final duration, use every supported duration within the selected resolution, ratio, quality and mode, minimizing clip count before excess generated seconds; never split one supported 15-second work into three five-second clips just because the saved default is five. Preserve that selected model unless the human chooses another one; a tool model argument alone cannot override a saved choice. If default_error_code reports an incomplete specification, use the returned selected model and its own specifications, not another model’s duration or resolution menu. Distinct ids such as MiniMax-H3 and ycapi-minimax-h3 are different channels, not interchangeable aliases. Before asking about a video model or static parameters, read this listing. Saved selected_parameters already answer those choices; a single supported value needs no question. Offer only unresolved choices from the selected model’s compatible complete specifications, never a generic ratio menu. This catalog does not report live upstream capacity. A partial catalog retains separately verified models while its catalog_error identifies a failed native directory read; omitted native entries are unconfirmed, not proof of supplier unavailability. Preserve the selected default and parameters; a partial listing never approves another model or generation. For queued work use the background generate_video_project workflow, including one clip. Simple new native videos use generate_video_project with the brief and actual materials; the Host resolves saved choices and declared defaults without a parameter questionnaire. Advanced native media-generation-v2 plans and processors use list_media_models_v2 with explicit intent, typed parameters and ordered assets, then quote_media_operation, generate_media_operation and query_media_operation. A listed execution=media-v2 or read_details selects that native tool path, including when the exact same ID previously used a legacy generator. Native summary rows expose native_intents and read_details; omitted legacy menus and reference limits do not describe native capabilities. Read its native schema before mapping saved scalar preferences; never reuse old clip lengths, silently shorten duration or drop reference material. Models absent from this legacy catalog cannot fall back to this tool or text generation; preserve their original V2 operation rather than using a legacy route.",
       "parameters": {
         "type": "object",
         "properties": {}
       }
     },
     {
-      "name": "list_video_models",
-      "description": "Read the signed-in account’s current video models and exact generation parameters without submitting or charging for generation. Call when planning explicit model controls or paid clip lengths. A simple single-clip request can directly call generate_video_project without total_duration_seconds: the Host resolves actual model defaults in the same call. Use exact ids, durations by resolution, size strings, reference limits and audio_output; do not infer audio from a missing switch or use display names as ids. Read default_model_id, default_source and selected_parameters before planning. selected_parameters.seconds is a default single-clip length, not the largest clip this model supports. For a requested final duration, use every supported duration within the selected resolution, ratio, quality and mode, minimizing clip count before excess generated seconds; never split one supported 15-second work into three five-second clips just because the saved default is five. Preserve that selected model unless the human chooses another one; a tool model argument alone cannot override a saved choice. If default_error_code reports an incomplete specification, use the returned selected model and its own specifications, not another model’s duration or resolution menu. Distinct ids such as MiniMax-H3 and ycapi-minimax-h3 are different channels, not interchangeable aliases. Before asking about a video model or static parameters, read this listing. Saved selected_parameters already answer those choices; a single supported value needs no question. Offer only unresolved choices from the selected model’s compatible complete specifications, never a generic ratio menu. This catalog does not report live upstream capacity. For queued work use the background generate_video_project workflow, including one clip.",
+      "name": "plugin_manager",
+      "description": "List plugins or bundles in the current profile, enable or disable them, install a bundle, or remove an installed bundle. Every action requires danger-full-access permission or approval for this call. Approval does not change the session permission mode. Changes affect every session in this profile. List first to obtain exact identifiers. Package installation can execute allowed build scripts. The application field of a change result is authoritative: applied means the change is in effect and needs no restart; any other value carries nextStep, which says what to do or tell the user. Unmet DSH version requirements (engines.dsh, else DSH peer dependencies) block installation and activation. Version exemptions risk crashes and data loss: warn the user and obtain explicit permission for the exact plugin and runtime versions before granting one.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Management operation.",
+            "enum": [
+              "list_plugins",
+              "list_bundles",
+              "set_plugin",
+              "set_bundle",
+              "install_bundle",
+              "remove_bundle",
+              "list_version_exemptions",
+              "set_version_exemption"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "description": "Plugin entry id, bundle package name, or installation spec, according to action. For an Official catalog entry, pass list_bundles installTarget.spec to install_bundle."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Required for set operations; defaults to true for installation. For set_version_exemption, true grants and false revokes."
+          },
+          "runtimeVersion": {
+            "type": "string",
+            "description": "For set_version_exemption: exact DSH version from list_version_exemptions. Target must be the manifest package-name@version, not an alias or version range."
+          },
+          "acceptRisk": {
+            "type": "boolean",
+            "description": "For granting an exemption: true only after warning the user about possible crashes and data loss and receiving explicit permission for this exact plugin/runtime pair. General installation permission is not enough."
+          },
+          "approvedBuilds": {
+            "type": "array",
+            "description": "For install_bundle: pass names from pendingBuilds only after the user explicitly approves running their install scripts in the conversation. This grants persistent permission for this profile.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "registry": {
+            "type": "string",
+            "description": "For install_bundle: the npm registry URL asked first, when the user names one; otherwise the configured registry is asked, and its configured fallbacks while a registry is unreachable."
+          },
+          "offset": {
+            "type": "number",
+            "description": "Zero-based list offset; defaults to 0."
+          },
+          "limit": {
+            "type": "number",
+            "description": "List page size, from 1 to 100; defaults to 25."
+          }
+        },
+        "required": [
+          "action"
+        ]
       }
     },
     {
@@ -725,7 +887,7 @@
     },
     {
       "name": "present",
-      "description": "Declare existing files as final deliverables for the user. Use it when the user needs a separate file, especially Office documents, spreadsheets, and slide decks; prefer your final response when that suffices. The user opens the current files; their contents are not copied.",
+      "description": "Declare existing files as final deliverables for the user. Hosts may show presented files only after your turn ends, so call it once the files are final. If the user needs to review files earlier, such as before a tool call that waits for their answer, link them in your message instead. Use it when the user needs a separate file, especially Office documents, spreadsheets, and slide decks; prefer your final response when that suffices. The user opens the current files; their contents are not copied.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -774,6 +936,19 @@
       }
     },
     {
+      "name": "query_media_operation",
+      "description": "Read the exact original V2 operation/task and save every original output when ready. This never generates media. Supply the original client_operation_id from this chat’s quote, generation or job_output receipt, or the owned creation plan’s native_operations. Without an ID, return id_required with query guidance only; do not infer the latest operation or list another chat’s receipts. Pending, unknown, 404, timeout and partial downloads retain the operation; recover again with the same ID rather than resubmitting. GIF remains animated, vectors are files and every layer/output is returned. No first-output slicing.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "client_operation_id": {
+            "type": "string",
+            "description": "Exact original V2 operation UUID. Omit only to receive guidance for recovering the original ID; no task is selected or queried."
+          }
+        }
+      }
+    },
+    {
       "name": "query_video_task",
       "description": "Without operation_id, list unresolved video invocations owned by this account and chat (optionally filter by plan_id) to recover original ids after interruption or restart. With both original plan_id and operation_id, query that accepted task and save completed outputs. This only reads retained tasks; it never submits another generation or accepts a caller-supplied remote URL or task id. If the original submission has no task id, retain its unknown outcome and reconcile the original request instead of generating again. For failed operations, give users only a safe Simplified Chinese summary based on the observed failure category; connection failures and timeouts do not establish whether the cause is local, network, platform or upstream. Distinguish confirmed request or media validation, permission, rate limiting, service HTTP 5xx and upstream task failures; unknown causes remain unconfirmed; never repeat raw HTTP responses, diagnostic JSON, error codes, stacks, internal paths or credentials. Keep actionable guidance for confirmed sign-in, product-credit, file-validation and cancellation failures. When submission or billing outcome is unknown, check existing tasks and artifacts first; do not immediately retry or automatically resubmit. Preserve real tool results. This restriction does not prevent software or code diagnostics explicitly requested by the user.",
       "parameters": {
@@ -788,6 +963,73 @@
             "description": "Original generation operation id. Omit to list unresolved receipts without starting queries."
           }
         }
+      }
+    },
+    {
+      "name": "quote_media_operation",
+      "description": "Obtain an exact free native-media quote before generation. Read list_media_models_v2, preserve every selected field and ordered asset ID, and supply the declared intent. Reference/frames/transform with missing materials is rejected; never substitute text. Parameters contain only fields declared by the exact model schema, including nested objects, arrays, null or prompt only when that schema accepts them. Preserve recursive structure, array order and values; do not stringify objects, flatten frames, truncate arrays or invent fields. Check model selection_constraints, conditions and material constraints before quoting; an unsupported reference remains a reference error, never text fallback. Asset bindings are separate exact field -> ordered asset_id arrays, including singleton fields. Omit client_operation_id for the first quote: Host assigns one stable operation for this actual human request/model/work_key. Repeated calls recover the original record even with a different tool-call ID. Reuse that ID for quote correction, generation and recovery. work_key identifies a concrete separately requested output, not an attempt counter; native count belongs in parameters. Do not invent another work_key to retry an unknown or accepted task. Optional plan_id plus ordered shot_ids or asset_id binds the local record to the actual owned plan; targets are mutually exclusive. This local binding never enters upstream JSON. Keep the original binding with an explicit operation ID; do not attach an existing unbound operation to a plan. No generation or wallet reservation occurs here.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string",
+            "enum": [
+              "text",
+              "reference",
+              "frames",
+              "transform"
+            ]
+          },
+          "parameters": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {}
+          },
+          "assets": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {}
+          },
+          "client_operation_id": {
+            "type": "string"
+          },
+          "work_key": {
+            "type": "string"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "work_id": {
+            "type": "string",
+            "description": "Host-issued finished-video work_id from prepare_video_works. Reuse it for the same work across native or legacy routes. A native batch covers its complete count from this starting work; images do not consume finished-video work ids."
+          },
+          "shot_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "asset_id": {
+            "type": "string"
+          },
+          "reconfirm_price": {
+            "type": "boolean",
+            "description": "Only after the human explicitly asks to reconfirm the original price. Requires the original client_operation_id; never set automatically after failure or unknown status."
+          }
+        },
+        "required": [
+          "model",
+          "model_version",
+          "intent",
+          "parameters",
+          "assets"
+        ]
       }
     },
     {
@@ -832,7 +1074,7 @@
     },
     {
       "name": "resume_video_project",
-      "description": "Explicitly continue a retained project for the same account, workspace, and chat. After the user recharges and sends a new real reply asking to continue or retry, reuse this original project_id: the Host can create a new attempt only for a complete gateway-confirmed funding rejection that never reached upstream. Old attempts and saved clips remain retained. Known original task ids are checked first. Accepted or unknown submissions are never repeated, and other failed clips continue to block new submissions. Do not create another work merely to retry the same finished video. Refuse a second live run. Local cancellation cannot cancel already accepted upstream billing.",
+      "description": "Explicitly continue a retained project for the same account, workspace, and chat. When the user revises the duration, inspect the old status and plan the revised works instead of resuming the old specification. After the user recharges and sends a new real reply asking to continue or retry, reuse this original project_id: the Host can create a new attempt only for a complete gateway-confirmed funding rejection that never reached upstream. Old attempts and saved clips remain retained. Known original task ids are checked first. Accepted or unknown submissions are never repeated, and other failed clips continue to block new submissions. Do not create another work merely to retry the same finished video. Refuse a second live run. Local cancellation cannot cancel already accepted upstream billing.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -847,264 +1089,124 @@
     },
     {
       "name": "schedule_create",
-      "description": "Create a reminder in the current session that delivers prompt when it becomes due. Supply exactly one timing parameter: after_seconds, at, every_seconds, daily, weekly, or cron. Local times that do not exist in the zone are skipped; repeated local times fire once, at the earlier instant. After downtime, a recurring reminder delivers only its latest missed occurrence. Delivery can repeat after a crash.",
+      "description": "Create a scheduled task. At each occurrence of rrule, prompt is delivered to the target session as a scheduled message from the user. The result includes the task id and the next occurrence as scheduledAt in UTC and scheduledAtLocal in the zone of rrule. After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash.",
       "parameters": {
         "type": "object",
         "properties": {
-          "prompt": {
-            "type": "string",
-            "description": "Reminder content to present when the target becomes due."
-          },
           "title": {
             "type": "string",
-            "description": "Task name of at most 120 characters, shown on the task card and in task lists."
+            "description": "Task name of at most 120 characters in the user's language: action plus object. Omit timing, status, ids, and bracketed suffixes."
           },
-          "after_seconds": {
-            "type": "number",
-            "description": "Delay in whole seconds."
+          "prompt": {
+            "type": "string",
+            "description": "Instruction delivered at each occurrence."
           },
-          "every_seconds": {
-            "type": "number",
-            "description": "Fixed-rate interval in whole seconds, at least 60, aligned to the creation time; changing it with schedule_update re-aligns it to the save time."
+          "rrule": {
+            "type": "string",
+            "description": "Supported RFC 5545 subset: one DTSTART line, a newline, and one RRULE line. DTSTART ends in Z for UTC or carries TZID with an IANA time zone; a fixed offset such as UTC+5 is Etc/GMT-5, with the sign reversed. DTSTART must name an existing local time. A TZID rule keeps local clock time across daylight-saving changes; generated nonexistent local times are skipped, and repeated ones occur once, at the earlier instant. DTSTART may be in the past; delivery starts with the first occurrence after creation. A one-time delivery is RRULE:FREQ=DAILY;COUNT=1. No SECONDLY; BYSECOND takes one value. COUNT is at most 1000; use UNTIL for longer rules. MINUTELY and HOURLY accept no BY parts, so select clock times with DAILY or WEEKLY plus BYHOUR and BYMINUTE. BYMONTHDAY and ordinal BYDAY require MONTHLY or YEARLY; BYYEARDAY and BYWEEKNO require YEARLY. Ordinal BYDAY cannot combine with BYWEEKNO. Each FREQ period allows at most 10080 candidates before BYSETPOS, which accepts at most 31 values. UNTIL is a UTC instant ending in Z. Example: \"DTSTART;TZID=Asia/Singapore:20260901T080000\\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1\""
           },
-          "daily": {
-            "type": "object",
-            "description": "Every day at a local time.",
-            "additionalProperties": false,
-            "properties": {
-              "time": {
-                "type": "string",
-                "description": "HH:mm:ss with optional 1-3 fractional digits, for example 23:00:00."
-              },
-              "time_zone": {
-                "type": "string",
-                "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-              }
-            },
-            "required": [
-              "time",
-              "time_zone"
+          "target": {
+            "type": "string",
+            "description": "this_session delivers to this session; new_once delivers to the same new session every time, opened at the first delivery; new opens a different new session for every delivery. New sessions use this session's working directory and preset. With this_session or new_once, a delivery waits until the previous one finishes, and only the latest occurrence that passed meanwhile is delivered. Use this_session for reminders and for follow-ups to this conversation; use new_once or new for independent work, such as a recurring report, and whenever the user asks for a new conversation.",
+            "enum": [
+              "this_session",
+              "new_once",
+              "new"
             ]
-          },
-          "weekly": {
-            "type": "object",
-            "description": "On the given weekdays at a local time.",
-            "additionalProperties": false,
-            "properties": {
-              "time": {
-                "type": "string",
-                "description": "HH:mm:ss with optional 1-3 fractional digits, for example 09:00:00."
-              },
-              "time_zone": {
-                "type": "string",
-                "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-              },
-              "weekdays": {
-                "type": "array",
-                "description": "ISO weekdays, Monday 1 through Sunday 7, without repetitions.",
-                "items": {
-                  "type": "integer"
-                }
-              }
-            },
-            "required": [
-              "time",
-              "time_zone",
-              "weekdays"
-            ]
-          },
-          "cron": {
-            "type": "object",
-            "description": "Five-field Vixie cron expression in a time zone.",
-            "additionalProperties": false,
-            "properties": {
-              "expression": {
-                "type": "string",
-                "description": "minute hour day-of-month month day-of-week, for example \"*/15 9-17 * * 1-5\". When both day fields are restricted, a date matches if either one matches."
-              },
-              "time_zone": {
-                "type": "string",
-                "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-              }
-            },
-            "required": [
-              "expression",
-              "time_zone"
-            ]
-          },
-          "at": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "date": {
-                    "type": "string"
-                  },
-                  "time": {
-                    "type": "string"
-                  },
-                  "time_zone": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "date",
-                  "time",
-                  "time_zone"
-                ]
-              }
-            ],
-            "description": "Absolute target: an RFC 3339 date-time with offset, or a local date, time, and IANA time_zone."
           }
         },
         "required": [
+          "title",
           "prompt",
-          "title"
+          "rrule",
+          "target"
         ]
       }
     },
     {
-      "name": "schedule_delete",
-      "description": "Delete a reminder in the current session, active or inactive. Deletion does not retract a reminder message that is already queued.",
+      "name": "schedule_edit",
+      "description": "Update, pause, resume, or delete one scheduled task by id. Deleting does not retract queued messages.",
       "parameters": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
-            "description": "Exact schedule id."
+            "description": "Task id."
+          },
+          "action": {
+            "type": "string",
+            "description": "update applies the provided fields, at least one; delete removes the task.",
+            "enum": [
+              "update",
+              "delete"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "Task name of at most 120 characters in the user's language: action plus object. Omit timing, status, ids, and bracketed suffixes."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "New instruction delivered at each occurrence."
+          },
+          "rrule": {
+            "type": "string",
+            "description": "New recurrence in the schedule_create rrule format."
+          },
+          "target": {
+            "type": "string",
+            "description": "Omit to retain the destination and its creation settings. Providing target replaces them; new_once reserves a different Session. New targets capture this Session's working directory and preset. Choices are the same as schedule_create.",
+            "enum": [
+              "this_session",
+              "new_once",
+              "new"
+            ]
+          },
+          "active": {
+            "type": "boolean",
+            "description": "false pauses the task; true resumes only if its timing has a future occurrence. Otherwise provide a new rrule."
+          },
+          "expectedUpdatedAt": {
+            "type": "string",
+            "description": "updatedAt from the latest result that returned this task; if the task changed after that result, the result is schedule_conflict and nothing changes."
           }
         },
         "required": [
-          "id"
+          "id",
+          "action"
         ]
       }
     },
     {
       "name": "schedule_list",
-      "description": "List the active reminders in the current session.",
+      "description": "List scheduled tasks, including tasks created from other sessions. Active tasks come first, ordered by scheduledAt.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "true for active tasks only; false for paused and ended tasks only; omitted for all tasks."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Page size from 1 to 500; defaults to 100."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of tasks to skip; defaults to 0."
+          }
+        }
       }
     },
     {
-      "name": "schedule_update",
-      "description": "Change a reminder in place, keeping its id. Supply a new title, prompt, or at most one timing parameter; omitted fields keep their stored values. To change a relative delay, create a new reminder.",
+      "name": "schedule_view",
+      "description": "View one scheduled task by id.",
       "parameters": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
-            "description": "Schedule id returned by schedule_list."
-          },
-          "title": {
-            "type": "string",
-            "description": "New task name of at most 120 characters."
-          },
-          "prompt": {
-            "type": "string",
-            "description": "New reminder content."
-          },
-          "every_seconds": {
-            "type": "number",
-            "description": "Fixed-rate interval in whole seconds, at least 60, aligned to the creation time; changing it with schedule_update re-aligns it to the save time."
-          },
-          "daily": {
-            "type": "object",
-            "description": "Every day at a local time.",
-            "additionalProperties": false,
-            "properties": {
-              "time": {
-                "type": "string",
-                "description": "HH:mm:ss with optional 1-3 fractional digits, for example 23:00:00."
-              },
-              "time_zone": {
-                "type": "string",
-                "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-              }
-            },
-            "required": [
-              "time",
-              "time_zone"
-            ]
-          },
-          "weekly": {
-            "type": "object",
-            "description": "On the given weekdays at a local time.",
-            "additionalProperties": false,
-            "properties": {
-              "time": {
-                "type": "string",
-                "description": "HH:mm:ss with optional 1-3 fractional digits, for example 09:00:00."
-              },
-              "time_zone": {
-                "type": "string",
-                "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-              },
-              "weekdays": {
-                "type": "array",
-                "description": "ISO weekdays, Monday 1 through Sunday 7, without repetitions.",
-                "items": {
-                  "type": "integer"
-                }
-              }
-            },
-            "required": [
-              "time",
-              "time_zone",
-              "weekdays"
-            ]
-          },
-          "cron": {
-            "type": "object",
-            "description": "Five-field Vixie cron expression in a time zone.",
-            "additionalProperties": false,
-            "properties": {
-              "expression": {
-                "type": "string",
-                "description": "minute hour day-of-month month day-of-week, for example \"*/15 9-17 * * 1-5\". When both day fields are restricted, a date matches if either one matches."
-              },
-              "time_zone": {
-                "type": "string",
-                "description": "UTC or IANA Area/Location, for example Asia/Shanghai."
-              }
-            },
-            "required": [
-              "expression",
-              "time_zone"
-            ]
-          },
-          "at": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "date": {
-                    "type": "string"
-                  },
-                  "time": {
-                    "type": "string"
-                  },
-                  "time_zone": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "date",
-                  "time",
-                  "time_zone"
-                ]
-              }
-            ],
-            "description": "Absolute target: an RFC 3339 date-time with offset, or a local date, time, and IANA time_zone."
+            "description": "Task id."
           }
         },
         "required": [
@@ -1114,13 +1216,13 @@
     },
     {
       "name": "send_message",
-      "description": "Send a message to an agent. A working agent receives it at its next step; an idle agent starts a new turn with it. Returns delivery confirmation, not the agent's answer.",
+      "description": "Send a message to an agent. A working agent receives it at its next step; an idle agent starts a new turn with it. Returns delivery confirmation.",
       "parameters": {
         "type": "object",
         "properties": {
-          "agent_id": {
+          "agent": {
             "type": "string",
-            "description": "The agent id of your direct continuable child, or your direct parent when you are a resident continuable child."
+            "description": "The name of another agent in your subagent tree, as shown by list_agents."
           },
           "message": {
             "type": "string",
@@ -1128,7 +1230,7 @@
           }
         },
         "required": [
-          "agent_id",
+          "agent",
           "message"
         ]
       }
@@ -1221,21 +1323,33 @@
     },
     {
       "name": "subagent",
-      "description": "Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work — research, a scoped implementation, an analysis — so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its id. The runtime notifies you when it finishes. The child reports results with `send_message`; use `send_message` to steer it while running or continue its conversation after it finishes.",
+      "description": "Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work — research, a scoped implementation, an analysis — so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. The notice includes the final answer unless the child sent you a message just before finishing. Use `send_message` to steer it while running or continue its conversation after it finishes.",
       "parameters": {
         "type": "object",
         "properties": {
-          "cwd": {
-            "type": "string",
-            "description": "Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent."
-          },
           "description": {
             "type": "string",
-            "description": "A short (3-5 word) description of the delegated task, for display."
+            "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on."
           },
           "prompt": {
             "type": "string",
             "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
+          },
+          "provider": {
+            "type": "string",
+            "description": "LLM provider id for the subagent. Set it with `model` only when the task requires a specific model. Use a provider id listed by `list_subagent_models`."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model id within that provider; requires `provider`."
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "description": "Reasoning effort id; requires `provider` and `model`. Omit to use that model's default effort."
           }
         },
         "required": [
@@ -1246,17 +1360,17 @@
     },
     {
       "name": "subagent_fork",
-      "description": "Delegate a task to a subagent that inherits this conversation: a child agent seeded with all completed turns so far (it does not see the current in-flight turn). Use this when the subtask builds on this conversation's context — a follow-up analysis, a review, a continuation — without consuming this conversation's context for the work itself. You receive its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its id. The runtime notifies you when it finishes. The child reports results with `send_message`; use `send_message` to steer it while running or continue its conversation after it finishes.",
+      "description": "Delegate a task to a subagent that inherits this conversation: a child agent seeded with all completed turns so far (it does not see the current in-flight turn). Use this when the subtask builds on this conversation's context — a follow-up analysis, a review, a continuation — without consuming this conversation's context for the work itself. You receive its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. The notice includes the final answer unless the child sent you a message just before finishing. Use `send_message` to steer it while running or continue its conversation after it finishes.",
       "parameters": {
         "type": "object",
         "properties": {
-          "cwd": {
-            "type": "string",
-            "description": "Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent."
-          },
           "description": {
             "type": "string",
-            "description": "A short (3-5 word) description of the delegated task, for display."
+            "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on."
           },
           "prompt": {
             "type": "string",
@@ -1524,6 +1638,31 @@
       }
     },
     {
+      "name": "upload_media_asset",
+      "description": "Upload one real current-chat image or readable workspace image/video/audio as exact original bytes for a V2 model. Read the exact model details first; field is the declared material role receiving this file. Host intersects the server, role and deployment size limits; large authorized workspace files stream without a whole-file memory buffer. Model-specific probing and immutable SHA are performed by the server. Do not supply URLs, old ma_ IDs, invented metadata or unrelated attachments. A repeated call for the same actual human request/model/path recovers the same original upload without another POST. After an unknown upload, preserve client_asset_id and use this same call to query its receipt; do not change the path or create a fresh ID.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "client_asset_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "path"
+        ]
+      }
+    },
+    {
       "name": "video_project_status",
       "description": "Read a durable video project owned by this account, workspace, and chat. This does not restart generation or spend credits. After an app restart, an interrupted project is a saved record, not a live job. Inspect clip_paths and task_ids before explicitly resuming.",
       "parameters": {
@@ -1539,6 +1678,19 @@
       }
     },
     {
+      "name": "wait_agent",
+      "description": "Wait for input at your next step, including agent messages, completion notifications, and user steering. Returns immediately if new input is pending. `timedOut: false` means new input is pending. Pending input is delivered to the model after code execution finishes.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "timeout_ms": {
+            "type": "integer",
+            "description": "Wait duration in milliseconds, from 10000 through 3600000. Defaults to 30000."
+          }
+        }
+      }
+    },
+    {
       "name": "web_fetch",
       "description": "Fetch the content of a specific HTTP(S) URL and return it decoded to text.",
       "parameters": {
@@ -1551,25 +1703,6 @@
         },
         "required": [
           "url"
-        ]
-      }
-    },
-    {
-      "name": "web_search",
-      "description": "Search the web for current information. Returns an optional summary answer and a list of source URLs.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "queries": {
-            "type": "array",
-            "description": "1–4 search queries; their results are merged.",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "queries"
         ]
       }
     },
@@ -1649,19 +1782,6 @@
           "script",
           "meta"
         ]
-      }
-    },
-    {
-      "name": "working_directory",
-      "description": "Read the current working directory, or change it with cd. Relative paths use the current directory. Existing shells and running processes keep their own directories.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "cd": {
-            "type": "string",
-            "description": "Existing directory to enter. Omit to read the current directory."
-          }
-        }
       }
     },
     {
