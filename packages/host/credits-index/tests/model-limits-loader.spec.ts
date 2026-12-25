@@ -1,4 +1,5 @@
 import { mountOwner, ownerFetch } from './fixtures/owner.ts'
+import { createHash } from 'node:crypto'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -25,6 +26,7 @@ import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import * as Credits from '../src/index.ts'
 import { productModelLimitsScope } from '../src/model-limits.ts'
 import { profileComposition } from '../../../settings/settings/tests/profile-composition.ts'
+import controllerRevalidation from './fixtures/controller-revalidation-20261225.json' with { type: 'json' }
 
 const reference = credentialRef('MODEL_LIMITS_SYNTHETIC_RELAY')
 const first = 'fixture-capacity-one'
@@ -38,6 +40,12 @@ let loginAccount = 7
 let catalog: Record<string, unknown>[] = []
 let modelStatus = 200
 let signInCount = 0
+let conditionalCatalogs = false
+let oversizedStatus = false
+let modelReadGate: Promise<void> | undefined
+const metadataReplies: { path: string; status: number }[] = []
+let controllerStage: 'initial' | 'changed' | undefined
+const controllerReplies: { case: string; path: string; status: number; bodySha256: string }[] = []
 const requests: { method: string; path: string; body?: Record<string, unknown>; modelConfigVersion?: string }[] = []
 
 function object(value: unknown): Record<string, unknown> {
@@ -71,6 +79,13 @@ afterEach(async () => {
   catalog = []
   modelStatus = 200
   signInCount = 0
+  conditionalCatalogs = false
+  oversizedStatus = false
+  modelReadGate = undefined
+  metadataReplies.length = 0
+  controllerStage = undefined
+  controllerReplies.length = 0
+  vi.useRealTimers()
   requests.length = 0
 })
 
@@ -90,8 +105,42 @@ async function boot(models: readonly Record<string, unknown>[] = [{ id: first },
       requests.push({ method: request.method ?? 'GET', path, ...body === undefined ? {} : { body },
         ...typeof modelConfigVersion === 'string' ? { modelConfigVersion } : {} })
       response.setHeader('content-type', 'application/json')
-      const answer = (data: unknown) => response.end(JSON.stringify({ success: true, data }))
-      if (path === '/harness/api/status') { answer({ quota_per_unit: 500000, usd_exchange_rate: 7.3 }); return }
+      const controllerPath = path.slice('/harness'.length)
+      if (controllerStage !== undefined && ['/api/status', '/api/pricing', '/v1/models', '/v1/media-v2/models'].includes(controllerPath)) {
+        let name = `initial ${controllerPath}`
+        if (controllerStage === 'changed' && controllerPath === '/api/status') name = 'status configuration changed'
+        if (controllerStage === 'changed' && controllerPath === '/api/pricing') name = 'retail pricing changed'
+        let saved = controllerRevalidation.cases.find(item => item.case === name)
+        if (saved === undefined) throw new Error(`Missing actual controller case ${name}`)
+        if (request.headers['if-none-match'] === saved.etag) saved = controllerRevalidation.cases.find(item =>
+          item.path === controllerPath && item.status === 304 && item.etag === saved?.etag) ?? saved
+        expect(createHash('sha256').update(saved.body).digest('hex')).toBe(saved.body_sha256)
+        controllerReplies.push({ case: saved.case, path: saved.path, status: saved.status, bodySha256: saved.body_sha256 })
+        response.setHeader('etag', saved.etag)
+        response.setHeader('cache-control', saved.cache_control)
+        response.setHeader('vary', saved.vary.join(', '))
+        response.writeHead(saved.status)
+        response.end(saved.status === 304 ? undefined : saved.body)
+        return
+      }
+      const reply = (payload: unknown, status = 200) => {
+        const body = JSON.stringify(payload)
+        if (conditionalCatalogs && status === 200 && ['/harness/api/status', '/harness/api/pricing', '/harness/v1/models'].includes(path)) {
+          const etag = `W/"${createHash('sha256').update(body).digest('hex')}"`
+          response.setHeader('etag', etag)
+          response.setHeader('cache-control', 'private, no-cache')
+          response.setHeader('vary', 'Authorization, Cookie, Accept-Encoding, X-Yunshu-Model-Limits-Version')
+          if (request.headers['if-none-match'] === etag) status = 304
+          metadataReplies.push({ path, status })
+        }
+        response.writeHead(status)
+        response.end(status === 304 ? undefined : body)
+      }
+      const answer = (data: unknown) => { reply({ success: true, data }) }
+      if (path === '/harness/api/status') {
+        answer({ quota_per_unit: 500000, usd_exchange_rate: 7.3,
+          ...oversizedStatus ? { padding: 'x'.repeat(1024 * 1024) } : {} }); return
+      }
       if (path === '/harness/api/user/phone/challenge') {
         answer({ challenge_id: `fixture-challenge-${signInCount}`, delivery_status: 'accepted',
           expires_at: Math.floor(Date.now() / 1000) + 300, resend_after_seconds: 0, expires_in_minutes: 5 }); return
@@ -120,8 +169,8 @@ async function boot(models: readonly Record<string, unknown>[] = [{ id: first },
       }
       if (path === '/harness/v1/models') {
         expect(request.headers.authorization).toBe(`Bearer sk-fixture-relay-${loginAccount}`)
-        response.writeHead(modelStatus)
-        response.end(JSON.stringify({ data: catalog.map(row => ({ supported_endpoint_types: ['openai'], ...row })) })); return
+        await modelReadGate
+        reply({ data: catalog.map(row => ({ supported_endpoint_types: ['openai'], ...row })) }, modelStatus); return
       }
       if (path === '/harness/v1/chat/completions') {
         expect(request.headers.authorization).toBe(`Bearer sk-fixture-relay-${loginAccount}`)
@@ -199,6 +248,75 @@ async function capacity(id: string) {
   const model = await context!.llm.resolveModelInfo('yunshu-local', id)
   return { contextWindow: model.context?.contextWindow, maxOutputTokens: model.maxOutputTokens, defaultMaxTokens: model.defaultMaxTokens }
 }
+
+it('coalesces periodic and explicit model refresh, revalidates 304, and observes new configuration and account', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  conditionalCatalogs = true
+  catalog = [{ id: first, context_window: 32000, max_output_tokens: 4000 }]
+  const f = await boot()
+  await signIn(f.base)
+  await f.refresh()
+  const before = requests.length
+  const gate = Promise.withResolvers<undefined>()
+  modelReadGate = gate.promise
+  vi.advanceTimersByTime(60_000)
+  await vi.waitFor(() => { expect(requests.slice(before).filter(item => item.path === '/harness/v1/models')).toHaveLength(1) })
+  const explicit = Promise.all(Array.from({ length: 10 }, () => f.refresh()))
+  gate.resolve(undefined)
+  await explicit
+  modelReadGate = undefined
+  const calls = requests.slice(before)
+  for (const path of ['/harness/v1/models', '/harness/api/pricing', '/harness/api/status']) {
+    expect(calls.filter(item => item.path === path)).toHaveLength(1)
+    expect(metadataReplies.filter(item => item.path === path).at(-1)?.status).toBe(304)
+  }
+  expect(await capacity(first)).toMatchObject({ contextWindow: 32000, maxOutputTokens: 4000 })
+  catalog = [{ id: first, context_window: 64000, max_output_tokens: 8000 }]
+  await f.refresh()
+  expect(await capacity(first)).toMatchObject({ contextWindow: 64000, maxOutputTokens: 8000 })
+  expect(metadataReplies.filter(item => item.path === '/harness/v1/models').at(-1)?.status).toBe(200)
+  loginAccount = 8
+  const switchStart = metadataReplies.length
+  await signIn(f.base)
+  await f.refresh()
+  expect(metadataReplies.slice(switchStart).filter(item => item.path === '/harness/v1/models').at(-1)?.status).toBe(200)
+})
+
+it('consumes exact actual-Go controller metadata through normal Loader refresh and native catalog parsing', async () => {
+  controllerStage = 'initial'
+  const model = 'synthetic-catalog-573aad38'
+  const f = await boot([{ id: model }])
+  await signIn(f.base)
+  expect(await f.refresh()).toEqual([model])
+  const before = controllerReplies.length
+  expect(await f.refresh()).toEqual([model])
+  for (const path of ['/api/status', '/api/pricing', '/v1/models']) {
+    expect(controllerReplies.slice(before).filter(item => item.path === path)).toEqual([
+      expect.objectContaining({ status: 304 }),
+    ])
+  }
+  for (let index = 0; index < 2; index++) {
+    const result = await ownerFetch(context!, f.base + '/api/media-v2/models')
+    expect(object(await result.json())).toMatchObject({ success: true, data: { models: [], credits_per_yuan: 1000,
+      capabilities: { max_upload_bytes: 16 * 1024 * 1024 } } })
+  }
+  expect(controllerReplies.filter(item => item.path === '/v1/media-v2/models').map(item => item.status)).toEqual([200, 304])
+  controllerStage = 'changed'
+  expect(await f.refresh()).toEqual([model])
+  expect(controllerReplies.findLast(item => item.path === '/api/status')?.case).toBe('status configuration changed')
+  expect(controllerReplies.findLast(item => item.path === '/api/pricing')?.case).toBe('retail pricing changed')
+  expect(requests.some(item => item.method === 'POST' && /\/v1\/(?:media-v2|chat|video)/u.test(item.path))).toBe(false)
+})
+
+it('keeps the existing public status byte-limit failure a protocol error in account reads', async () => {
+  catalog = [{ id: first }]
+  const f = await boot()
+  await signIn(f.base)
+  await f.refresh()
+  oversizedStatus = true
+  const result = object(await (await ownerFetch(context!, f.base + '/api/summary')).json())
+  expect(result).toMatchObject({ ok: false, code: 'BALANCE_INVALID_RESPONSE', httpStatus: 200 })
+})
 
 describe('gateway display names through real Host model synchronization', () => {
   it('shows gateway display names for new and ID-only entries while preserving manual names and request IDs', async () => {

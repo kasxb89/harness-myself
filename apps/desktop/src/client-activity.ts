@@ -21,6 +21,7 @@ export class DesktopClientActivity {
   private pending: { controller: AbortController; done: Promise<void> } | undefined
   private lastForeground: boolean | undefined
   private lastSentAt = 0
+  private lastSendSucceeded = false
   private stopped = false
   private disposal: Promise<void> | undefined
   private locked = false
@@ -50,6 +51,7 @@ export class DesktopClientActivity {
     this.timer = undefined
     this.lastForeground = undefined
     this.lastSentAt = 0
+    this.lastSendSucceeded = false
     if (sender === undefined) return
     this.timer = setInterval(() => { this.sample() }, 5_000)
     this.timer.unref()
@@ -62,7 +64,7 @@ export class DesktopClientActivity {
   /** @param suspended - true immediately before sleep; no timer gap is reported as foreground use. */
   setSuspended(suspended: boolean): void { this.suspended = suspended; this.sample(true) }
 
-  /** Notify native focus changes without waiting for the idle poll. */
+  /** Sample native focus changes immediately; successful unchanged state keeps its heartbeat interval. */
   changed(): void { this.sample(true) }
 
   /** Stop timers, settle the pending sample and attempt one bounded final stop. */
@@ -92,13 +94,17 @@ export class DesktopClientActivity {
     try { foreground = !this.locked && !this.suspended && this.isForeground() }
     catch (_unavailableNativeState: unknown) { /* Unknown OS state contributes no foreground time. */ }
     const now = performance.now()
-    if (!force && foreground === this.lastForeground && now - this.lastSentAt < 30_000) return
+    if (foreground === this.lastForeground && now - this.lastSentAt < 30_000 && (!force || this.lastSendSucceeded)) return
     const controller = new AbortController()
     const first = this.lastForeground === undefined
     this.lastForeground = foreground
     this.lastSentAt = now
+    this.lastSendSucceeded = false
     const done = Promise.resolve().then(async () => {
-      try { await sender(this.payload(first ? 'start' : 'heartbeat', foreground), AbortSignal.any([controller.signal, AbortSignal.timeout(2_000)])) }
+      try {
+        await sender(this.payload(first ? 'start' : 'heartbeat', foreground), AbortSignal.any([controller.signal, AbortSignal.timeout(2_000)]))
+        if (this.pending?.controller === controller && this.sender === sender && !controller.signal.aborted) this.lastSendSucceeded = true
+      }
       catch (_unavailableActivityHost: unknown) { /* Presence cannot interrupt ordinary software use. */ }
     }).finally(() => {
       if (this.pending?.controller !== controller) return

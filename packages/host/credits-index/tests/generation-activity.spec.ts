@@ -217,6 +217,73 @@ describe('complete workload snapshots', () => {
 })
 
 describe('publication lifecycle and monotonic scheduling', () => {
+  it('keeps unchanged refresh notifications on the acknowledged 30-second heartbeat', async () => {
+    fakeClock()
+    const { reporter, snapshots, send } = fixture()
+    reporter.observeChat(epoch, session)
+    await vi.advanceTimersByTimeAsync(0)
+    for (let elapsed = 0; elapsed < 29; elapsed += 1) {
+      reporter.refresh()
+      reporter.refresh()
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    expect(snapshots).toHaveLength(1)
+    expect(send.mock.calls.filter(([url]) => url.endsWith('/api/status'))).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(snapshots.map(snapshot => snapshot.sequence)).toEqual([1, 2])
+    expect(snapshots[1]?.activities).toEqual(snapshots[0]?.activities)
+  })
+
+  it('publishes a newly acknowledged presence identity without waiting for the previous heartbeat', async () => {
+    fakeClock()
+    const context = fixture()
+    context.reporter.observeChat(epoch, session)
+    await vi.advanceTimersByTimeAsync(0)
+    const nextRuntime = '21234567-89ab-4cde-8fab-0123456789ab'
+    context.account({ epoch, token: 'same-account-renewed-access', runtimeSessionId: nextRuntime })
+    context.reporter.refresh()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(context.snapshots).toHaveLength(2)
+    expect(context.snapshots[1]).toMatchObject({ sequence: 1, runtime_session_id: nextRuntime })
+    expect(context.snapshots[1]?.activities).toEqual(context.snapshots[0]?.activities)
+  })
+
+  it('resumes an unchanged runtime immediately after a short observation gap', async () => {
+    fakeClock()
+    const { reporter, snapshots } = fixture()
+    reporter.observeChat(epoch, session)
+    await vi.advanceTimersByTimeAsync(0)
+    reporter.setRuntimeAvailable(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    reporter.setRuntimeAvailable(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(snapshots.map(snapshot => snapshot.sequence)).toEqual([1, 2])
+  })
+
+  it('keeps capability rediscovery on time despite repeated unsupported refreshes', async () => {
+    fakeClock()
+    let supported = false
+    const send = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/api/status')) {
+        if (supported) return capability()
+        return Response.json({ success: true, data: {} })
+      }
+      return acknowledged(published(init).sequence)
+    })
+    const { reporter } = fixture({ fetch: send })
+    reporter.observeChat(epoch, session)
+    await vi.advanceTimersByTimeAsync(0)
+    supported = true
+    for (let elapsed = 0; elapsed < 29; elapsed += 1) {
+      reporter.refresh()
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    expect(send).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(send.mock.calls.filter(([url]) => url.endsWith('/api/status'))).toHaveLength(2)
+    expect(send.mock.calls.filter(([url]) => url.endsWith('/workload-snapshot'))).toHaveLength(1)
+  })
+
   it('preserves observations without usable access or acknowledged presence, then resumes the same epoch', async () => {
     fakeClock()
     const context = fixture()
@@ -304,6 +371,29 @@ function published(init: RequestInit): PublishedSnapshot {
 }
 
 describe('bounded serialized transport', () => {
+  it('coalesces unchanged refresh notifications during an in-flight acknowledgement', async () => {
+    fakeClock()
+    const wait = Promise.withResolvers<Response>()
+    const posted: PublishedSnapshot[] = []
+    const { reporter } = fixture({ fetch: async (url, init) => {
+      if (url.endsWith('/api/status')) return capability()
+      posted.push(published(init))
+      return posted.length === 1 ? await wait.promise : acknowledged(published(init).sequence)
+    } })
+    reporter.observeChat(epoch, session)
+    await vi.advanceTimersByTimeAsync(0)
+    reporter.refresh()
+    reporter.refresh()
+    await vi.advanceTimersByTimeAsync(1000)
+    wait.resolve(acknowledged(1))
+    await vi.advanceTimersByTimeAsync(0)
+    reporter.refresh()
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(posted).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(posted.map(snapshot => snapshot.sequence)).toEqual([1, 2])
+  })
+
   it('coalesces updates behind one request and publishes the latest state after its acknowledgement', async () => {
     fakeClock()
     const wait = Promise.withResolvers<Response>()

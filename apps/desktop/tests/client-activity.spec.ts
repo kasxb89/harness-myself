@@ -18,6 +18,75 @@ function fixture() {
 }
 
 describe('Desktop activity ownership', () => {
+  it('coalesces repeated native events when foreground state has not changed', async () => {
+    const f = fixture()
+    f.activity.connect(f.sender)
+    await vi.advanceTimersByTimeAsync(0)
+    for (let elapsed = 0; elapsed < 29; elapsed += 1) {
+      f.activity.changed()
+      f.activity.setLocked(false)
+      f.activity.setSuspended(false)
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    expect(f.events).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(f.events.map(event => event.event)).toEqual(['start', 'heartbeat'])
+    f.focus(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.events.at(-1)).toMatchObject({ event: 'heartbeat', foreground: false })
+  })
+
+  it('rechecks the latest foreground state once after a pending report', async () => {
+    const f = fixture()
+    const wait = Promise.withResolvers<undefined>()
+    f.sender.mockImplementationOnce(async (sample) => { f.events.push(sample); await wait.promise })
+    f.activity.connect(f.sender)
+    await vi.advanceTimersByTimeAsync(0)
+    f.focus(false)
+    f.focus(true)
+    f.activity.changed()
+    wait.resolve(undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.events).toHaveLength(1)
+    f.focus(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.events).toHaveLength(2)
+    expect(f.events.at(-1)).toMatchObject({ event: 'heartbeat', foreground: false })
+  })
+
+  it('allows a native event to retry the current state after the first send fails', async () => {
+    const f = fixture()
+    f.sender.mockRejectedValueOnce(new Error('offline'))
+    f.activity.connect(f.sender)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.sender).toHaveBeenCalledTimes(1)
+    f.activity.changed()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.sender).toHaveBeenCalledTimes(2)
+    expect(f.events).toMatchObject([{ event: 'heartbeat', foreground: true }])
+    f.activity.changed()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.sender).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves the latest foreground change after its send fails', async () => {
+    const f = fixture()
+    f.activity.connect(f.sender)
+    await vi.advanceTimersByTimeAsync(0)
+    f.sender.mockRejectedValueOnce(new Error('offline'))
+    f.focus(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.sender).toHaveBeenCalledTimes(2)
+    expect(f.events.at(-1)?.foreground).toBe(true)
+    f.activity.changed()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.events.at(-1)).toMatchObject({ event: 'heartbeat', foreground: false })
+    expect(f.sender).toHaveBeenCalledTimes(3)
+    f.activity.changed()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.sender).toHaveBeenCalledTimes(3)
+  })
+
   it.each([-86_400_000, 86_400_000])('keeps the 30-second heartbeat interval when wall time changes by %i ms', async (shift) => {
     const f = fixture()
     f.activity.connect(f.sender)

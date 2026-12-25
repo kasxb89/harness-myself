@@ -91,6 +91,7 @@ interface ActivityEpoch {
   dirty: boolean
   stopped: boolean
   retry: Snapshot | undefined
+  acknowledgedAt: number | undefined
 }
 interface Flight { readonly controller: AbortController; done: Promise<void> }
 
@@ -264,10 +265,13 @@ export class GenerationActivityReporter {
     if (this.closed || this.runtimeAvailable === available) return
     this.runtimeAvailable = available
     if (!available) this.flight?.controller.abort()
-    else this.schedule(0)
+    else {
+      if (this.epoch !== undefined) this.epoch.acknowledgedAt = undefined
+      this.schedule(0)
+    }
   }
 
-  /** Recheck the current epoch and schedule the latest state after presence or access becomes usable. */
+  /** Recheck presence and access without advancing an unchanged, acknowledged heartbeat. */
   refresh(): void { this.schedule(0) }
 
   /** Drop the previous login's state and cancel its transport; late leases and acknowledgements are inert. */
@@ -306,7 +310,7 @@ export class GenerationActivityReporter {
       this.flight?.controller.abort()
       this.epoch = { owner: account.epoch, chats: new Map(), tasks: new Map(), unknown: new Map(), ended: new Map(),
         untracked: 0, unknownUntracked: false, everSent: false, runtimeId: undefined,
-        sequence: 0, dirty: true, stopped: false, retry: undefined }
+        sequence: 0, dirty: true, stopped: false, retry: undefined, acknowledgedAt: undefined }
     }
     return this.epoch
   }
@@ -410,6 +414,11 @@ export class GenerationActivityReporter {
       epoch.sequence = 0
       epoch.retry = undefined
       epoch.dirty = true
+      epoch.acknowledgedAt = undefined
+    }
+    if (!epoch.dirty && epoch.retry === undefined && epoch.acknowledgedAt !== undefined) {
+      const remaining = epoch.acknowledgedAt + this.options.heartbeatMs - performance.now()
+      if (remaining > 0) { this.schedule(remaining); return }
     }
     this.nextChangeAt = performance.now() + this.options.minReportIntervalMs
     const operation: Flight = { controller: new AbortController(), done: Promise.resolve() }
@@ -503,6 +512,7 @@ export class GenerationActivityReporter {
       if (current?.epoch !== epoch.owner || current.runtimeSessionId !== epoch.runtimeId) return
       for (const id of snapshot.tombstones) epoch.ended.delete(id)
       epoch.retry = undefined
+      epoch.acknowledgedAt = performance.now()
       this.failure = undefined
     } catch (error) {
       if (owner.aborted || this.closed || epoch !== this.epoch || !this.runtimeAvailable) return

@@ -113,6 +113,7 @@ import { ImageResultStore, type ImageResultRef } from './image-result-store.ts'
 import { ImageJobs } from './image-jobs.ts'
 import { GenerationPerformance } from './generation-performance.ts'
 import { MediaCatalogCache, MediaCatalogReadError } from './media-catalog-cache.ts'
+import { ModelMetadataCache, ModelMetadataSizeError } from './model-metadata-cache.ts'
 import { transferMedia, readMediaBytes, MediaTransferLimitError } from './media-transfer.ts'
 import { ImageConcurrency, imageConcurrencyCeiling } from './image-concurrency.ts'
 import { imageServerArtifactUrl, imageServerResultRecovery, imageServerSubmissionRequiresUpdate, loadImageRecoverySources } from './image-server-recovery.ts'
@@ -923,6 +924,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const store = new SessionStore(ctx, join(stateDir, 'session.json'))
   const imageExecutions = new ImageConcurrency(resolved.imageConcurrency)
   const mediaCatalogCache = new MediaCatalogCache(resolved.mediaCatalogCacheTtlMs)
+  const modelMetadataCache = new ModelMetadataCache()
+  ctx.effect(() => async () => { await modelMetadataCache.dispose() }, 'credits-index: conditional model metadata reads')
   const mediaDefaultsCache = new MediaDefaultsCache(resolved.mediaCatalogCacheTtlMs)
   const mediaPreferences = new MediaPreferencesStore(join(stateDir, 'media-preferences'))
   const generationPerformance = new GenerationPerformance(resolved.generationPerformanceMaxRecords)
@@ -1062,6 +1065,14 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     publicStatusLife.abort()
     await Promise.allSettled([...publicStatusReads])
   }, 'credits-index: public status presentation reads')
+  /** Revalidate fixed metadata GETs under the exact login, without caching any task or financial operation. */
+  const readModelMetadata = async (owner: string,
+    path: '/api/status' | '/api/pricing' | '/v1/models' | '/v1/media-v2/models', headers: HeadersInit,
+    signal?: AbortSignal, fresh = false, maximumBytes = Infinity): Promise<Response> =>
+    await modelMetadataCache.read(JSON.stringify([apiBaseUrl, owner, identityVersion]), path, headers,
+      async (conditional, shared) => await apiFetch(path, { headers: conditional,
+        signal: AbortSignal.any([shared, AbortSignal.timeout(resolved.timeoutMs)]) }),
+      AbortSignal.any([publicStatusLife.signal, ...signal === undefined ? [] : [signal]]), fresh, maximumBytes)
   const surveyLife = new AbortController()
   const surveyOperations = new Set<Promise<void>>()
   ctx.effect(() => async () => {
@@ -1128,7 +1139,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
    * each one declares. This is the live source the model pickers follow, so a
    * channel added on the new-api side shows up here without any config edit.
    */
-  const readNewApiModels = async (session?: StoredSession, signal?: AbortSignal): Promise<{
+  const readNewApiModels = async (session?: StoredSession, signal?: AbortSignal, fresh = false): Promise<{
     ok: boolean
     code?: string
     message?: string
@@ -1142,14 +1153,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     versions?: ReadonlyMap<string, ModelConfigVersion | undefined>
     modelConfigRevision?: ModelConfigRevision
   }> => {
-    const owned = await accountKey(session)
+    const captured = session ?? await liveSession()
+    if (captured?.token === undefined) return { ok: false, ...noCredential('signed-out'),
+      chat: [], image: [], video: [], audio: [], limits: new Map(), names: new Map() }
+    const owned = await accountKey(captured)
     if ('reason' in owned) return { ok: false, ...noCredential(owned.reason), chat: [], image: [], video: [], audio: [], limits: new Map(), names: new Map() }
     const key = owned.key
     try {
-      const response = await apiFetch('/v1/models', {
-        headers: { authorization: `Bearer ${key}`, accept: 'application/json', ...PRODUCT_MODEL_LIMITS_HEADERS },
-        signal: signal ?? AbortSignal.timeout(resolved.timeoutMs),
-      })
+      const response = await readModelMetadata(productOwner(captured), '/v1/models', {
+        authorization: `Bearer ${key}`, accept: 'application/json', ...PRODUCT_MODEL_LIMITS_HEADERS,
+      }, signal, fresh)
       if (!response.ok) {
         void response.body?.cancel().catch(() => {})
         const error = modelCatalogHttpError(response.status)
@@ -1203,7 +1216,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
    * channel on the new-api side and its declared image and video models appear
    * in the panels. Submission still validates account access and billing.
    */
-  const readMediaCatalog = async (signal?: AbortSignal, includePublicUnitPrices = false): Promise<{
+  const readMediaCatalog = async (signal?: AbortSignal, includePublicUnitPrices = false, fresh = false): Promise<{
     ok: boolean
     code?: string
     message?: string
@@ -1228,10 +1241,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const [self, snapshot] = await Promise.all([
         session === null ? Promise.resolve(null) : readSelf(session),
         mediaCatalogCache.snapshot(JSON.stringify([apiBaseUrl, owner, epoch]), headers,
-          () => apiFetch('/api/pricing', { headers,
-            signal: signal === undefined ? AbortSignal.timeout(resolved.timeoutMs)
-              : AbortSignal.any([signal, AbortSignal.timeout(resolved.timeoutMs)]),
-          }), signal),
+          () => readModelMetadata(owner, '/api/pricing', headers, signal, fresh), signal),
       ])
       const current = await store.read()
       if (epoch !== identityVersion || (current === null ? 'signed-out' : productOwner(current)) !== owner) {
@@ -1416,7 +1426,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const catalog = suppliedCatalog === undefined ? await readMediaCatalog(life) : { ok: true, models: suppliedCatalog }
     const [defaults, visible] = await Promise.all([
       mediaDefaultsCache.read(JSON.stringify([apiBaseUrl, owner, version]),
-        () => apiFetch('/api/status', { headers: { accept: 'application/json' }, signal: life }), life, current),
+        () => readModelMetadata(owner, '/api/status', { accept: 'application/json' }, life, false, 1024 * 1024), life, current),
       readNewApiModels(session, life),
     ])
     await current()
@@ -1488,8 +1498,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           throw new CreativeError('MODEL_CONFIG_CHANGED', 409, '模型配置已变化，请刷新当前目录后重新发起；尚未提交生成。')
         }
         mediaCatalogCache.clear()
-        catalog = await readMediaCatalog(signal, includePublicUnitPrices)
-        visible = await readNewApiModels(session, signal)
+        catalog = await readMediaCatalog(signal, includePublicUnitPrices, true)
+        visible = await readNewApiModels(session, signal, true)
       }
     }
     return { catalog, visible }
@@ -2567,6 +2577,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         chatUsage.reset()
         accountReads.reset()
         mediaCatalogCache.clear()
+        modelMetadataCache.clear()
         mediaDefaultsCache.clear()
         generationPerformance.clear()
         const committed = identityVersion
@@ -2619,6 +2630,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       chatUsage.reset()
       accountReads.reset()
       mediaCatalogCache.clear()
+      modelMetadataCache.clear()
       mediaDefaultsCache.clear()
       generationPerformance.clear()
       invalidateModelCatalog()
@@ -2759,7 +2771,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       fetch: async (path: string, init: RequestInit) => {
         const key = await binding.key()
         signal.throwIfAborted()
-        return await apiFetch(path, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers)), authorization: `Bearer ${key}` },
+        const headers = { ...Object.fromEntries(new Headers(init.headers)), authorization: `Bearer ${key}` }
+        if (path === '/v1/media-v2/models' && (init.method ?? 'GET') === 'GET') {
+          return await readModelMetadata(`${binding.identity.accountId}:${binding.identity.sessionFingerprint}`, path, headers,
+            init.signal ?? signal, false, 8 * 1024 * 1024)
+        }
+        return await apiFetch(path, { ...init, headers,
           signal: init.signal ?? signal })
       },
     }
@@ -2870,6 +2887,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         }
       }
       return response
+    }
+    if (body === undefined && path === '/api/status') {
+      try {
+        return await readModelMetadata(session === null ? 'signed-out' : productOwner(session), path,
+          init.headers, bounded, false, 1024 * 1024)
+      } catch (error) {
+        if (!(error instanceof ModelMetadataSizeError)) throw error
+        if (error.status >= 400) return new Response(null, { status: error.status, headers: error.headers })
+        throw new AccountReadError('protocol', error.status)
+      }
     }
     return await apiFetch(path, { ...init, signal: bounded })
   }
@@ -3140,7 +3167,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
       await mutateSession(async () => { await currentIdentity(); await writeProductModels(undefined, undefined, { scope: limitsScope }) })
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(resolved.timeoutMs)])
-      let discovered = await readNewApiModels(session, signal)
+      let discovered = await readNewApiModels(session, signal, true)
       let pricingRows: readonly unknown[] = []
       for (let attempt = 0; attempt < 2; attempt += 1) {
         if (!discovered.ok) throw LlmError.fromFailure({
@@ -3148,7 +3175,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           code: discovered.code ?? 'MODEL_CATALOG_UNAVAILABLE',
           ...discovered.httpStatus === undefined ? {} : { status: discovered.httpStatus },
         })
-        const pricing = await apiFetch('/api/pricing', { headers: { accept: 'application/json', ...PRODUCT_MODEL_LIMITS_HEADERS }, signal })
+        const pricing = await readModelMetadata(productOwner(session), '/api/pricing', {
+          accept: 'application/json', ...PRODUCT_MODEL_LIMITS_HEADERS,
+        }, signal, true)
           .catch((error: unknown) => { throw modelCatalogReadError(error, signal) })
         if (!pricing.ok) {
           void pricing.body?.cancel().catch(() => {})
@@ -3165,7 +3194,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           break
         } catch (error) {
           if (!(error instanceof ModelCatalogChangedError) || attempt === 1) throw error
-          discovered = await readNewApiModels(session, signal)
+          discovered = await readNewApiModels(session, signal, true)
         }
       }
       const media = new Set(mediaModelIds(pricingRows))
@@ -3179,7 +3208,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       let presentation = productModelOwner === owner ? productModelPresentation : { defaultChatModel: null, modelOrder: [] }
       let displays = productModelOwner === owner ? productModelDisplays : undefined
       try {
-        const response = await apiFetch('/api/status', { headers: { accept: 'application/json' }, signal })
+        const response = await readModelMetadata(owner, '/api/status', { accept: 'application/json' }, signal, true, 1024 * 1024)
         if (!response.ok || response.body === null) throw new Error('Client model configuration unavailable')
         const chunks: Uint8Array[] = []
         let size = 0
@@ -4190,6 +4219,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           chatUsage.reset()
           accountReads.reset()
           mediaCatalogCache.clear()
+          modelMetadataCache.clear()
           mediaDefaultsCache.clear()
           generationPerformance.clear()
           await stopActivity(previous?.token)
