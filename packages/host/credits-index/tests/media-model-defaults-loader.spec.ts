@@ -19,6 +19,8 @@ import Tools, { projectToolSchema } from '@deepseek-ai/dsh-tools'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import LocalJobs from '@deepseek-ai/dsh-jobs-local'
+import { JobId } from '@deepseek-ai/dsh-jobs'
+import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
 import LocalFS from '@deepseek-ai/dsh-fs-local'
 import UserQuestions from '@deepseek-ai/dsh-user-questions'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
@@ -30,6 +32,7 @@ import * as Credits from '../src/index.ts'
 import { catalogFromPricing } from '../src/media.ts'
 import { MediaPreferencesStore, mediaPreferencesScope } from '../src/media-preferences.ts'
 import type { MediaPreferenceSelection } from '../src/media-preferences-types.ts'
+import type { MediaV2Model } from '../src/media-v2-protocol.ts'
 
 const video = 'ycapi-seedance-2-0-official'
 function videoPricing(durations: readonly number[]) {
@@ -82,12 +85,12 @@ async function fixture(savedPreferences = true, squareOnly = false,
   const posts: string[] = []
   const submissions: unknown[] = []
   const quotes: unknown[] = []
-  let directoryReply: ((path: string) => Response | undefined) | undefined
+  let directoryReply: ((path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>) | undefined
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
     if (url.origin !== 'http://127.0.0.1:32127') throw new Error('Only the fixture relay is permitted')
     if (init?.method === 'POST') posts.push(url.pathname)
-    const overridden = directoryReply?.(url.pathname)
+    const overridden = await directoryReply?.(url.pathname, init)
     if (overridden !== undefined) return overridden
     if (url.pathname === '/harness/v1/video/quote') {
       if (typeof init?.body !== 'string') throw new Error('Expected fixture JSON quote')
@@ -113,7 +116,7 @@ async function fixture(savedPreferences = true, squareOnly = false,
   }))
   const config = join(directory, 'cordis.yml')
   await writeFile(config, [
-    '- name: system-prompt', '- name: tools', '- name: agents', '- name: session-projections', '- name: jobs', '- name: fs', '- name: user-questions',
+    '- name: system-prompt', '- name: tools', '- name: agents', '- name: session-projections', '- name: jobs', '- name: tool-jobs', '- name: fs', '- name: user-questions',
     '- name: webserver', '  config:', "    host: '127.0.0.1'", '    port: 0',
     '- name: credits', '  config:', `    stateDir: '${stateDir}'`, `    newApiBaseUrl: '${base}'`,
     '    timeoutMs: 1000', '    accountReadMinIntervalMs: 0', '',
@@ -126,7 +129,7 @@ async function fixture(savedPreferences = true, squareOnly = false,
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   const modules = new Map<string, unknown>([['system-prompt', SystemPrompt], ['tools', Tools], ['agents', AgentRegistry],
-    ['session-projections', SessionProjections], ['jobs', LocalJobs], ['fs', LocalFS], ['user-questions', UserQuestions], ['webserver', WebServer], ['credits', Credits]])
+    ['session-projections', SessionProjections], ['jobs', LocalJobs], ['tool-jobs', ToolJobs], ['fs', LocalFS], ['user-questions', UserQuestions], ['webserver', WebServer], ['credits', Credits]])
   ctx.loader.internal = { version: 'v2', async import(...[specifier]: Parameters<ModuleLoaderV2['import']>) {
     if (!modules.has(specifier)) throw new Error(`Unexpected fixture module ${specifier}`)
     return modules.get(specifier)
@@ -164,9 +167,161 @@ async function fixture(savedPreferences = true, squareOnly = false,
     if (result.value === null || typeof result.value !== 'object' || Array.isArray(result.value)) throw new Error('Expected tool object')
     return result.value as Record<string, unknown>
   }
-  return { ctx, agent, human, call, posts, submissions, quotes, hideSavedModel: () => { visible = visible.filter(id => id !== video) },
-    setDirectoryReply: (reply: (path: string) => Response | undefined): void => { directoryReply = reply } }
+  return { ctx, agent, human, call, posts, submissions, quotes, stateDir,
+    hideSavedModel: () => { visible = visible.filter(id => id !== video) },
+    setDirectoryReply: (reply: (path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>): void => {
+      directoryReply = reply
+    } }
 }
+
+it.each([
+  { references: false, lost: 'none' }, { references: true, lost: 'none' },
+  { references: false, lost: 'quote' }, { references: false, lost: 'submit' },
+  { references: false, lost: 'mcp-quote' },
+])('automatically prepares one original native video: $references references, lost $lost response', async ({ references, lost }) => {
+  const f = await fixture(true, false, {})
+  const model: MediaV2Model = { id: video, display_name: 'Native video', kind: 'video', enabled: true, model_version: 'n'.repeat(64),
+    asset_fields: [], intents: [{ id: 'text', label: 'Text', requires_assets: false }],
+    pricing: { display: 'Exact quote', credits_per_yuan: 1000, quote_required: true },
+    parameters_schema: { type: 'object', additionalProperties: false, required: ['prompt', 'duration', 'resolution', 'aspect_ratio', 'count'],
+      properties: { prompt: { type: 'string' }, duration: { type: 'string', enum: ['15', '30'], default: '30' },
+        resolution: { type: 'string', const: '720p' }, aspect_ratio: { type: 'string', enum: ['16:9'] },
+        count: { type: 'integer', const: 1 } } } }
+  const paths = ['ma_originalFirst', 'ma_originalSecond']
+  const bytes = [Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=', 'base64'),
+    Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')]
+  if (references) {
+    model.asset_fields = [{ name: 'images', media_kind: 'image', native_shape: 'multiple', min_items: 1, max_items: 4,
+      mime_types: ['image/png'], constraints: {} }]
+    model.intents = [{ id: 'reference', label: 'Reference', requires_assets: true }]
+    await mkdir(join(f.stateDir, 'refs'), { recursive: true })
+    // The normal account-owned ma_ reader supplies these original local references.
+    for (const [index, path] of paths.entries()) {
+      await writeFile(join(f.stateDir, 'refs', `${path}.png`), bytes[index]!)
+      await writeFile(join(f.stateDir, 'refs', `${path}.png.json`), JSON.stringify({ mediaType: 'image/png', accountId: '7' }))
+    }
+  }
+  const requests: Record<string, unknown>[] = []
+  const expiry = Math.floor(Date.now() / 1000) + 600
+  let catalogReads = 0, uploads = 0
+  f.setDirectoryReply(async (path, init) => {
+    if (path === '/harness/api/pricing') return Response.json({ success: true, data: pricing.map(row => row.model_name === video
+      ? { ...row, media_runtime: { schema_version: 1, preferred: 'media-v2' } } : row) })
+    if (path === '/harness/v1/media-v2/models') {
+      catalogReads += 1
+      return Response.json({ success: true, data: { models: [model], credits_per_yuan: 1000,
+        capabilities: { media_generation_v2: true, quote_required: true, durable_operation_receipt: true, all_artifacts: true } } })
+    }
+    if (path === '/harness/v1/media-v2/assets') {
+      const body = Buffer.from(await new Response(init?.body).arrayBuffer())
+      const id = /name="client_asset_id"\r\n\r\n([^\r]+)/u.exec(body.toString())?.[1]
+      const original = bytes[uploads++]!
+      expect(body.includes(original)).toBe(true)
+      return Response.json({ success: true, data: { asset_id: `original-asset-${String(uploads)}`, client_asset_id: id,
+        model: video, state: 'ready', media_kind: 'image', mime_type: 'image/png', bytes: original.length,
+        sha256: createHash('sha256').update(original).digest('hex'), expires_at: Math.floor(Date.now() / 1000) + 600 } })
+    }
+    if (path === '/harness/v1/media-v2/quotes') {
+      if (typeof init?.body !== 'string') throw new Error('Expected original native quote JSON')
+      const request = JSON.parse(init.body) as Record<string, unknown>; requests.push(request)
+      if (lost === 'quote' || lost === 'mcp-quote' && requests.length === 1) throw new TypeError('Synthetic quote acknowledgement lost')
+      return Response.json({ success: true, data: { ...request, quote_id: 'automatic-quote', request_sha256: 'a'.repeat(64),
+        retail_cny: '0.3', expires_at: expiry, operation_state: 'quoted' } })
+    }
+    if (path === '/harness/v1/media-v2/tasks') {
+      if (lost === 'submit') throw new TypeError('Synthetic accepted acknowledgement lost')
+      return Response.json({ success: true, data: {
+        id: 'original-native-task', model: video, kind: 'video', status: 'running', is_final: false,
+        created_at: 1, updated_at: 2, artifacts: [] } })
+    }
+    if (path.startsWith('/harness/v1/media-v2/operations/')) {
+      const request = requests.find(item => item.client_operation_id === path.split('/').at(-1))
+      const onlyQuote = lost === 'quote' || lost === 'mcp-quote' && request === requests[0]
+      const task = {
+        id: 'original-native-task', model: video, kind: 'video', status: 'running', is_final: false,
+        created_at: 1, updated_at: 2, artifacts: [] }
+      return Response.json({ success: true, data: {
+        client_operation_id: request?.client_operation_id, state: onlyQuote ? 'quoted' : 'accepted', quote_id: 'automatic-quote',
+        quote: { ...request, quote_id: 'automatic-quote', request_sha256: 'a'.repeat(64), retail_cny: '0.3',
+          expires_at: expiry, operation_state: onlyQuote ? 'quoted' : 'accepted', ...onlyQuote ? {} : { task } },
+        ...onlyQuote ? {} : { task } } })
+    }
+    if (path === '/harness/v1/media-v2/tasks/original-native-task') return Response.json({ success: true, data: { task: {
+      id: 'original-native-task', model: video, kind: 'video', status: 'running', is_final: false,
+      created_at: 1, updated_at: 2, artifacts: [] } } })
+  })
+  await f.human('按偏好生成30秒视频')
+  let originalMcpId: string | undefined
+  if (lost === 'mcp-quote') {
+    const first = await f.call('quote_media_operation', { model: video, model_version: model.model_version, intent: 'text',
+      parameters: { prompt: 'Original MCP brief', duration: '30', resolution: '720p', aspect_ratio: '16:9', count: 1 }, assets: {} })
+    expect(first.status).toBe('unconfirmed')
+    originalMcpId = String(first.client_operation_id)
+  }
+  const started = await f.call('generate_video_project', { prompt: 'A synthetic lake', ...references ? { reference_images: paths } : {} })
+  expect(started, JSON.stringify({ started, requests, posts: f.posts })).toMatchObject(lost === 'quote'
+    ? { status: 'unconfirmed', code: 'request_unavailable' } : { status: 'background', model: video })
+  expect(started.work_id).toEqual(expect.any(String))
+  expect(started.work_id).not.toBe('')
+  const quoted = requests.at(-1)
+  expect(requests).toHaveLength(lost === 'mcp-quote' ? 2 : 1)
+  expect(quoted?.parameters).toEqual({ prompt: 'A synthetic lake', duration: '30', resolution: '720p', aspect_ratio: '16:9', count: 1 })
+  expect(quoted?.assets).toEqual(references ? { images: ['original-asset-1', 'original-asset-2'] } : {})
+  expect(quoted?.intent).toBe(references ? 'reference' : 'text')
+  if (lost !== 'quote') await vi.waitFor(() => { expect(f.posts.filter(path => path === '/harness/v1/media-v2/tasks')).toHaveLength(1) })
+  if (lost === 'submit') expect((await f.ctx.jobs.wait(JobId(String(started.job_id)), 2000, f.agent.id)).status).toBe('failed')
+  const beforeRecoveryReads = catalogReads
+  const again = await f.call('generate_video', { model: 'MiniMax-H3', prompt: 'Do not replace the original' })
+  expect(again.client_operation_id).toBe(started.client_operation_id)
+  expect(again.work_id).toBe(started.work_id)
+  expect(catalogReads).toBe(beforeRecoveryReads)
+  if (lost === 'quote') expect((await f.ctx.jobs.wait(JobId(String(again.job_id)), 2000, f.agent.id)).detail)
+    .toBe('MEDIA_QUOTE_REQUIRES_CONFIRMATION')
+  expect(requests).toHaveLength(lost === 'mcp-quote' ? 2 : 1)
+  if (originalMcpId !== undefined) {
+    const original = await f.call('generate_media_operation', { client_operation_id: originalMcpId })
+    expect(original.status).toBe('background')
+    const observed = await f.ctx.jobs.wait(JobId(String(original.job_id)), 2000, f.agent.id)
+    expect(observed).toMatchObject({ status: 'failed', detail: 'MEDIA_QUOTE_REQUIRES_CONFIRMATION' })
+    const retryOriginal = await f.call('generate_media_operation', { client_operation_id: originalMcpId })
+    expect(retryOriginal).toMatchObject({ status: 'existing', client_operation_id: started.client_operation_id })
+    const retained = await f.call('query_media_operation', { client_operation_id: originalMcpId })
+    expect(retained).toMatchObject({ status: 'quoted', client_operation_id: originalMcpId })
+  }
+  expect(f.posts.filter(path => path === '/harness/v1/media-v2/tasks')).toHaveLength(lost === 'quote' ? 0 : 1)
+  expect(f.submissions).toEqual([])
+  expect(catalogReads).toBe(beforeRecoveryReads + (lost === 'mcp-quote' ? 1 : 0))
+  expect(uploads).toBe(references ? 2 : 0)
+  const recorded = (value: Record<string, unknown>) => ({ ...value,
+    ...value.client_operation_id === undefined ? {} : { client_operation_id: '<ORIGINAL_UUID>' },
+    ...value.work_id === undefined ? {} : { work_id: '<ORIGINAL_WORK>' },
+    ...value.job_id === undefined ? {} : { job_id: '<ORIGINAL_JOB>' } })
+  expect({ initial: recorded(started), repeated: recorded(again), ordered_assets: requests[0]?.assets,
+    quote_posts: requests.length, generation_posts: f.posts.filter(path => path === '/harness/v1/media-v2/tasks').length })
+    .toMatchSnapshot()
+})
+
+it('rejects a local native specification conflict before quotation with no phantom operation', async () => {
+  const f = await fixture(true, false, { seconds: 10 })
+  const model: MediaV2Model = { id: video, display_name: 'Native video', kind: 'video', enabled: true, model_version: 'n'.repeat(64),
+    asset_fields: [], intents: [{ id: 'text', label: 'Text', requires_assets: false }],
+    pricing: { display: 'Exact quote', credits_per_yuan: 1000, quote_required: true },
+    parameters_schema: { type: 'object', additionalProperties: false, required: ['prompt', 'duration', 'count'],
+      properties: { prompt: { type: 'string' }, duration: { type: 'string', enum: ['10', '30'], default: '30' },
+        count: { type: 'integer', const: 1 } } } }
+  f.setDirectoryReply((path) => {
+    if (path === '/harness/api/pricing') return Response.json({ success: true, data: pricing.map(row => row.model_name === video
+      ? { ...row, media_runtime: { schema_version: 1, preferred: 'media-v2' } } : row) })
+    if (path === '/harness/v1/media-v2/models') return Response.json({ success: true, data: { models: [model], credits_per_yuan: 1000,
+      capabilities: { media_generation_v2: true, quote_required: true, durable_operation_receipt: true, all_artifacts: true } } })
+  })
+  await f.human('按偏好生成一段视频')
+  const rejected = await f.call('generate_video_project', { prompt: 'A synthetic lake', total_duration_seconds: 30 })
+  expect(rejected).toMatchObject({ status: 'failed', code: 'invalid_parameters' })
+  expect(rejected.message).toContain('规格冲突')
+  expect(rejected.client_operation_id).toBeUndefined()
+  expect(f.posts).toEqual([])
+})
 
 it('uses the authenticated native controls for a promoted model without submitting legacy five-second work', async () => {
   const f = await fixture(true, false, { seconds: 10, resolution: '1080p', ratio: '16:9', quality: 'standard' })

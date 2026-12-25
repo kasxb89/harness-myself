@@ -45,7 +45,7 @@ import { sessionTransportFailure, type SessionFailure } from './session-failure.
 import { PhoneAuthState, type PhoneDeliveryStatus } from './phone-auth-state.ts'
 import { MediaDefaultsCache, mediaDefaultSelection, requireMediaDefault, type MediaDefaultSelection } from './media-defaults.ts'
 import { MediaPreferencesStore, mediaPreferencesScope, validateMediaPreference } from './media-preferences.ts'
-import { registerMediaRequestSelection, canonicalMediaModelId, canonicalMediaRequestParameters, mediaRequestModelChoiceOf, resolveMediaRequestSelection, needsMediaRequestSelectionCatalog, type MediaRequestSelectionContext } from './media-request-selection.ts'
+import { registerMediaRequestSelection, canonicalMediaModelId, canonicalMediaRequestParameters, mediaRequestModelChoiceOf, mediaHumanRequestParametersOf, mediaRequestSelectionOf, resolveMediaRequestSelection, needsMediaRequestSelectionCatalog, type MediaRequestSelectionContext } from './media-request-selection.ts'
 import { mediaPreferencePrices } from './media-preference-pricing.ts'
 import type { MediaPreferenceModel, MediaPreferencePricing } from './media-preference-pricing-types.ts'
 import { readAnnouncementBanner } from './announcement-banner.ts'
@@ -368,7 +368,7 @@ type ResolvedConfig = Omit<Required<Config>, 'videoProjectConcurrency' | 'imageC
 
 /** The single prefix this plugin owns. */
 const ROUTE_PREFIX = '/credits'
-const NATIVE_MEDIA_GUIDANCE = ' Native media-generation-v2 models and processors use list_media_models_v2 with explicit intent, typed parameters and ordered assets, then quote_media_operation, generate_media_operation and query_media_operation. A listed execution=media-v2 or read_details selects that native tool path, including when the exact same ID previously used a legacy generator. Native summary rows expose native_intents and read_details; omitted legacy menus and reference limits do not describe native capabilities. Read its native schema before mapping saved scalar preferences; never reuse old clip lengths, silently shorten duration or drop reference material. Models absent from this legacy catalog cannot fall back to this tool or text generation; preserve their original V2 operation rather than using a legacy route.'
+const NATIVE_MEDIA_GUIDANCE = ' Simple new native videos use generate_video_project with the brief and actual materials; the Host resolves saved choices and declared defaults without a parameter questionnaire. Advanced native media-generation-v2 plans and processors use list_media_models_v2 with explicit intent, typed parameters and ordered assets, then quote_media_operation, generate_media_operation and query_media_operation. A listed execution=media-v2 or read_details selects that native tool path, including when the exact same ID previously used a legacy generator. Native summary rows expose native_intents and read_details; omitted legacy menus and reference limits do not describe native capabilities. Read its native schema before mapping saved scalar preferences; never reuse old clip lengths, silently shorten duration or drop reference material. Models absent from this legacy catalog cannot fall back to this tool or text generation; preserve their original V2 operation rather than using a legacy route.'
 
 /**
  * Credential address holding the session token. The store only accepts
@@ -2766,8 +2766,40 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }
   const mediaV2Proxy = createMediaV2Proxy({ client: mediaV2Client,
     requestRejection: demandProxyOptions.requestRejection, capture: captureMediaV2Account })
-  registerMediaV2Tools(ctx, { client: mediaV2Client, capture: captureMediaV2Account,
+  const nativeMediaRuntime = registerMediaV2Tools(ctx, { client: mediaV2Client, capture: captureMediaV2Account,
     ...nativeVideoWorkTools(() => ({ client: mediaV2Client, store: videoWorks, creative, current: creativeIdentity })),
+    automaticVideoChoice: async (exec, args) => {
+      const session = await liveSession()
+      if (session?.token === undefined) throw new MediaV2Error('auth_required', '请先登录后生成视频。', 401)
+      const snapshot = mediaRequestSelectionOf(exec), human = videoGenerationIntentOf(exec)
+      if (snapshot?.state === 'unavailable') throw new CreativeError(snapshot.code, 409,
+        '当前请求的创作偏好无法核对，请保留规格和素材后重新读取偏好；尚未提交生成。')
+      const saved = snapshot?.state === 'selected' ? snapshot.video : null
+      const catalog = await readMediaCatalog(exec.signal)
+      if (!catalog.ok) throw new MediaV2Error('request_unavailable', catalog.message ?? '当前视频目录暂时不可读取。')
+      let selected = canonicalMediaModelId('video', human?.requestedModel ?? saved?.model ?? args.model
+        ?? (await readMediaDefault('video', exec.signal, catalog.models)).model ?? DEFAULT_CHAT_VIDEO_MODEL)
+      if (args.model !== undefined && saved !== null && human?.requestedModel === undefined
+        && canonicalMediaModelId('video', args.model) !== saved.model) throw new CreativeError('MEDIA_MODEL_MISMATCH', 409,
+        '工具指定型号与本次已保存选择不一致，请沿原型号继续；尚未提交生成。')
+      const legacy = catalog.models.find(model => model.kind === 'video' && model.id === selected)
+      if (saved?.native === undefined && legacy !== undefined && legacy.execution !== 'media-v2') return undefined
+      const native = await readNativeCatalog(session, exec.signal)
+      const projected = native.models.flatMap((model) => {
+        const value = projectNativeMediaDirectory(model)
+        return value === undefined ? [] : [value]
+      })
+      const models = [...catalog.models.filter(model => !projected.some(value => value.id === model.id)), ...projected]
+      const choice = mediaRequestModelChoiceOf(exec, 'video', models, mediaPreferencesScope(apiBaseUrl, session.account.id))
+      selected = choice?.model ?? selected
+      const model = native.models.find(model => model.enabled && model.kind === 'video' && model.id === selected)
+      if (model === undefined) throw new MediaV2Error('model_not_available', '所选原生视频型号不在当前账号目录中，原选择和素材已保留。', 404)
+      return { catalog: native, model, ...choice?.native === undefined ? {} : { saved: choice.native },
+        ...choice === undefined ? {} : { parameters: choice.parameters },
+        humanParameters: mediaHumanRequestParametersOf(exec, 'video', models),
+        ...human?.requestedDurationSeconds === undefined ? {} : { requestedDuration: human.requestedDurationSeconds },
+        ...human?.requestedResolution === undefined ? {} : { requestedResolution: human.requestedResolution } }
+    },
     resolvePlan: async (exec, planId, target, accountOwner) => {
       const identity = await creativeIdentity()
       if (identity === undefined || `${identity.accountId}:${identity.sessionFingerprint}` !== accountOwner) {
@@ -2792,7 +2824,14 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     },
     pollIntervalMs: resolved.videoPollIntervalMs, imagePollIntervalMs: resolved.imagePollIntervalMs,
     taskTimeoutMs: Math.max(resolved.videoTaskTimeoutMs, resolved.imageTaskTimeoutMs),
-    readAsset: (value, exec, maximum) => readMediaV2File(value, exec.agent?.session, ctx.get('attachments'), ctx.get('fs'), maximum, exec.signal) })
+    readAsset: async (value, exec, maximum) => {
+      if (!value.startsWith('ma_')) return await readMediaV2File(value, exec.agent?.session, ctx.get('attachments'), ctx.get('fs'), maximum, exec.signal)
+      const session = await liveSession(), reference = await readReference(value)
+      if (session?.token === undefined || reference?.accountId !== session.account.id) throw new MediaV2Error('asset_binding_mismatch',
+        '参考素材不属于当前账号，不能转换为当前生成素材。', 403)
+      if (reference.bytes.length > maximum) throw new MediaV2Error('invalid_parameters', '参考素材超过当前型号上传上限，尚未上传。', 413)
+      return { bytes: reference.bytes, mime: reference.mediaType, filename: reference.filename }
+    } })
   const showcaseProxy = createShowcaseProxy({ ...demandProxyOptions,
     limits: () => ({ ...demandProxyOptions.limits(), maxJsonResponseBytes: resolved.communityMaxJsonResponseBytes }),
   })
@@ -5560,6 +5599,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const videoContext = ctx
     const projectState = join(stateDir, 'video-projects')
     projectOptions = {
+      automaticVideo: (exec, args) => nativeMediaRuntime.automaticVideo(exec, args),
       creative,
       videoWorks,
       accountScope: videoBalanceScope,
@@ -6265,6 +6305,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
             plan_id: { type: 'string' }, operation_id: { type: 'string' }, project_id: { type: 'string' },
           }, additionalProperties: false } },
           pending_work_ids: { type: 'array', items: { type: 'string' } }, remaining_works: { type: 'number' },
+          client_operation_id: { type: 'string' },
+          native_parameters: { type: 'object', properties: {}, additionalProperties: true },
+          estimated_credits: { type: 'number' }, estimated_total_cny: { type: 'string' },
           actionRequired: { type: 'object', properties: {
             code: { type: 'string', required: true }, scope: { type: 'string' },
           }, additionalProperties: false },
@@ -6285,6 +6328,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       let balanceStop: ReturnType<typeof captureChatVideoBalanceStop> | undefined
       let retry: { planId: string; operationId: string; model?: string; proof: VideoBalanceRejection } | undefined
       try {
+        const native = await nativeMediaRuntime.automaticVideo(exec, args, true)
+        if (native !== undefined) return native
         const binding = await bindCurrentVideoAccount()
         balanceStop = captureChatVideoBalanceStop(exec, videoBalanceScope(binding.identity))
         const stopped = balanceStop.stopped()

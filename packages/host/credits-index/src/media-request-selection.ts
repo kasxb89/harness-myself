@@ -327,6 +327,24 @@ export function mediaRequestModelChoiceOf(
 }
 
 /**
+ * Read only the attributed current human's explicit controls, separately from saved defaults.
+ * @param exec - Exact logged native or PTC human execution.
+ * @param kind - Requested media modality.
+ * @param models - Same-account models used for exact human model-name recognition.
+ * @returns Original controls with that human's later explicit revisions applied.
+ */
+export function mediaHumanRequestParametersOf(exec: ToolExecution, kind: 'image' | 'video', models: readonly ModelCapability[]):
+Readonly<Record<string, string | number | boolean>> {
+  const intent = videoGenerationIntentOf(exec)
+  const state = exec.agent === undefined ? undefined : mediaSelectionState(exec.agent.ctx, exec.agent.session)
+  const human = state?.humans.find(value => value.seq === intent?.grant.sourceSeq)
+  if (human === undefined) return {}
+  const revision = state?.humans.find(value => value.seq === intent?.humanRevision?.seq)
+  return { ...humanFields(human.text, kind, models).parameters,
+    ...revision === undefined ? {} : humanFields(revision.text, kind, models).parameters }
+}
+
+/**
  * Normalize unique catalog enum spellings and direct H3's declared 768k shorthand.
  * @param capability - The actual selected model; an absent declaration cannot normalize parameters.
  * @param values - Caller fields; unrelated controls and unsupported values remain unchanged.

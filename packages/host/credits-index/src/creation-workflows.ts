@@ -114,6 +114,7 @@ const MEDIA_AGENT_WORKFLOW = [
   '只在复杂多步骤原生媒体请求、素材协调、计划执行或恢复时加载本技能；简单legacy单段请求沿已有工具快速执行，不增加规划轮次。这里使用云枢本地Agent编排公开原生媒体工具，不代表复用YC网站私有Agent或canvas接口。不要猜测私有planner/run端点、安装额外CLI或启动另一收费规划Agent。',
   NATIVE_MEDIA_REQUEST_GUIDANCE,
   '',
+  '普通单条原生视频直接调用generate_video_project，传完整创作要求、已明确的规格与真实素材；未指定的技术参数交给Host按当前声明补齐，不让用户逐项填写模型表单。只有确实缺失的必要选项、素材职责歧义或原选择冲突需要简短确认。高级处理和已有多镜头原生计划继续沿以下精确工具及原编号执行。',
   '## 核实当前账号的型号与素材',
   '先用list_media_models_v2读取当前账号可执行目录及实际返回的chat_preferences，再带精确model读取详情。用户本轮明确要求优先，未指定时才用冻结偏好作候选，并按当前V2精确schema核实后采用；偏好缺失或unavailable不代表可以编造默认型号，类似名称也不能互换。保留精确model与model_version，按当前parameters_schema、conditions、parameter_conditions、quantity、intents及asset_fields核对完整组合，只询问仍缺少的必要选择，不把全部型号schema塞入聊天。当前目录未开放某能力时报告缺口，不用收费试调用探测，也不退回不支持它的legacy接口。',
   '规范请求只使用该型号声明的字段和类型，保留嵌套对象、数组顺序、原文及独立的mode、质量、尺寸、时长、数量；不得压平参数、把对象变成字符串或静默替换选择。素材先按真实文件和用户用途区分，再用upload_media_asset为每项授权原文件指定精确field；parameters与assets分开，单素材字段也保留其有序asset_id数组。不丢参考图、原视频、音频或首尾帧来换取一次纯文本生成。',

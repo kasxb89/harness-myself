@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MediaV2Composer } from '../src/client/MediaV2Composer.tsx'
-import { mediaV2FormIssues } from '../src/client/media-v2-form.ts'
+import { mediaV2Defaults, mediaV2FormIssues } from '../src/client/media-v2-form.ts'
 import { mediaV2Data, mediaV2Object, parseMediaV2Catalog } from '../src/client/media-v2-types.ts'
 import type { MediaV2Asset, MediaV2Intent, MediaV2Model, MediaV2Record, MediaV2Request, MediaV2Transport, MediaV2Value } from '../src/client/media-v2-types.ts'
 
@@ -92,6 +92,86 @@ async function upload(transport: ReturnType<typeof backend>['transport'], names 
 }
 beforeEach(() => { sessionStorage.clear(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined); vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined) })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers() })
+
+describe('native draft unique defaults', () => {
+  const declared = (properties: Record<string, MediaV2Value>): MediaV2Model => ({ ...source,
+    parameters_schema: { type: 'object', properties }, asset_fields: [] })
+
+  it('fills declared scalar constants and the sole typed enum without inventing structured values', () => {
+    expect(mediaV2Defaults(declared({
+      duration: { type: 'string', const: '30' }, count: { type: 'integer', const: 1 },
+      sound: { type: 'boolean', const: false }, resolution: { type: 'string', enum: ['720p'] },
+      frames: { type: 'array', items: { type: 'string', enum: ['first'] } },
+      settings: { type: 'object', const: { strength: 1 } },
+    }))).toEqual({ duration: '30', count: 1, sound: false, resolution: '720p' })
+  })
+
+  it('uses only the sole available scalar choice after declared dependency defaults', () => {
+    expect(mediaV2Defaults(declared({
+      resolution: { type: 'string', enum: ['480p', '720p'], 'x-ycapi-contract': {
+        available_when: { quality: ['standard'] }, options: [{ value: '480p', available: false },
+          { value: '720p', available_when: { quality: ['standard'] } }],
+      } }, quality: { type: 'string', enum: ['standard', 'high'], default: 'standard' },
+    }))).toEqual({ resolution: '720p', quality: 'standard' })
+  })
+
+  it('leaves multiple choices, unavailable fields and invalid scalar schemas unresolved', () => {
+    expect(mediaV2Defaults(declared({
+      duration: { type: 'string', enum: ['15', '30'] },
+      unavailable: { type: 'string', const: 'hidden', 'x-ycapi-contract': { available_when: { quality: ['high'] } } },
+      disabled: { type: 'string', enum: ['hidden'], 'x-ycapi-contract': { options: [{ value: 'hidden', available: false }] } },
+      disabled_constant: { type: 'string', const: 'hidden', 'x-ycapi-contract': { options: [{ value: 'hidden', available: false }] } },
+      wrong_type: { type: 'integer', enum: ['1'] }, too_large: { type: 'integer', const: 4, maximum: 2 },
+      future: { type: 'string', const: 'future', oneOf: [{ const: 'future' }] },
+    }))).toEqual({})
+  })
+
+  it('keeps declared defaults ahead of inferred values and does not replace an unavailable default', () => {
+    expect(mediaV2Defaults(declared({
+      duration: { type: 'string', enum: ['15', '30'], default: '30' },
+      unavailable_default: { type: 'string', enum: ['old', 'new'], default: 'old',
+        'x-ycapi-contract': { options: [{ value: 'old', available: false }] } },
+    }))).toEqual({ duration: '30' })
+  })
+
+  it('populates a fresh required thirty-second reference draft without quoting or changing restored materials', async () => {
+    const model: MediaV2Model = { ...source, kind: 'video', parameters_schema: { type: 'object',
+      required: ['duration', 'resolution'], properties: {
+        prompt: { type: 'string' }, duration: { type: 'string', const: '30' },
+        resolution: { type: 'string', enum: ['720p'] },
+        images: { type: 'array', 'x-ycapi-contract': { label: { zh: '参考图' } } },
+      } }, intents: [{ id: 'reference', label: '参考素材', requires_assets: true }] }
+    const api = backend([model])
+    const first = await opened(api.transport, 'video')
+    expect(screen.getByLabelText('duration')).toHaveProperty('value', '30')
+    expect(screen.getByLabelText('resolution')).toHaveProperty('value', '720p')
+    expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', 'reference')
+    await upload(api.transport, ['first.png', 'second.png'])
+    fireEvent.change(screen.getByLabelText('描述'), { target: { value: 'Keep this selected thirty-second scene' } })
+    const saved = sessionStorage.getItem('dsh:media-v2:draft-v1:video:account-a')
+    if (saved === null) throw new Error('Expected saved reference draft')
+    const retained = JSON.parse(saved) as { parameters: Record<string, MediaV2Value>; assets: readonly unknown[] }
+    expect(retained.parameters).toMatchObject({ duration: '30', resolution: '720p' })
+    first.unmount()
+    const changed: MediaV2Model = { ...model, parameters_schema: { ...model.parameters_schema, properties: {
+      prompt: { type: 'string' }, duration: { type: 'string', const: '15' },
+      resolution: { type: 'string', enum: ['1080p'] },
+      images: { type: 'array', 'x-ycapi-contract': { label: { zh: '参考图' } } },
+    } } }
+    const current = backend([changed])
+    await opened(current.transport, 'video')
+    expect(screen.getByLabelText('duration')).toHaveProperty('value', '30')
+    expect(screen.getByLabelText('resolution')).toHaveProperty('value', '720p')
+    expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', 'reference')
+    expect(screen.getByText('first.png')).toBeTruthy(); expect(screen.getByText('second.png')).toBeTruthy()
+    const restored = JSON.parse(sessionStorage.getItem('dsh:media-v2:draft-v1:video:account-a') ?? 'null') as typeof retained
+    expect(restored.assets).toEqual(retained.assets)
+    expect(restored.parameters).toEqual(retained.parameters)
+    expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', true)
+    expect(calls(api.transport, `${prefix}/quotes`) + calls(current.transport, `${prefix}/quotes`)).toBe(0)
+    expect(calls(api.transport, `${prefix}/tasks`) + calls(current.transport, `${prefix}/tasks`)).toBe(0)
+  })
+})
 
 describe('model-specific prompt units', () => {
   const limited = (limits: unknown): MediaV2Model => ({ ...source, parameters_schema: { ...source.parameters_schema,

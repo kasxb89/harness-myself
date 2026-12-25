@@ -6,9 +6,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { JobId, JobOutcome } from '@deepseek-ai/dsh-jobs'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { MediaV2Client, MediaV2Error, mediaV2Failure, type MediaV2FailureStage, type MediaV2Account, type MediaV2Record, type MediaV2UploadSource, type MediaV2PlanOrigin, type MediaV2PlanTarget } from './media-v2-client.ts'
-import { mediaV2TaskComplete } from './media-v2-protocol.ts'
+import { mediaV2TaskComplete, type MediaV2Model } from './media-v2-protocol.ts'
 import { mediaRequestSelectionOf } from './media-request-selection.ts'
 import { hasCurrentHumanRequest, videoGenerationIntentOf, type VideoGenerationIntent } from './video-generation-intent.ts'
+import { prepareAutomaticVideo, type AutomaticVideoChoice, type AutomaticVideoInput, type AutomaticVideoResult } from './native-video-auto.ts'
+import { CreativeError } from './creative-store.ts'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { MediaV2Value } from './media-v2-protocol.ts'
 
 /** Existing account, file authorization and configured polling used by native tools. */
 export interface MediaV2ToolOptions {
@@ -18,11 +22,16 @@ export interface MediaV2ToolOptions {
   imagePollIntervalMs?: number
   taskTimeoutMs: number
   capture(signal: AbortSignal): Promise<MediaV2Account>
+  /** Check the same finished work before any new catalog, default or upload work. */
+  automaticVideoWork?(exec: ToolRunContext, account: MediaV2Account, workId?: string):
+  Promise<{ workId: string; originalOperationId?: string; existing?: Record<string, unknown> }>
+  /** Resolve an authorized native model once; absence leaves the existing H3/legacy path intact. */
+  automaticVideoChoice?(exec: ToolRunContext, input: AutomaticVideoInput): Promise<AutomaticVideoChoice | undefined>
   /** Validate the exact local plan/target against this captured account, actual chat and workspace. */
   resolvePlan?(exec: ToolRunContext, planId: string, target: MediaV2PlanTarget, accountOwner: string): Promise<MediaV2PlanOrigin>
   /** Bind native finished-video coverage; an occupied work returns its original recovery coordinates. */
   prepareVideoWork?(exec: ToolRunContext, account: MediaV2Account, record: MediaV2Record,
-    workId?: string): Promise<{ record: MediaV2Record } | { existing: Record<string, unknown> }>
+    workId?: string, currentModel?: MediaV2Model): Promise<{ record: MediaV2Record } | { existing: Record<string, unknown> }>
   /** Runs inside the client's never-submitted quotation fence, before any task POST. */
   admitVideoWork?(exec: ToolRunContext, account: MediaV2Account, record: MediaV2Record,
     intent: VideoGenerationIntent | undefined): Promise<Record<string, unknown> | undefined>
@@ -63,12 +72,24 @@ function result(record: MediaV2Record): Record<string, unknown> {
     message: completed ? '原任务已完成，全部产物保留；查询不会重新生成。'
       : '已保留原操作编号；已受理或未知时只查询原任务，不要重新报价另建操作或改用其他模型。' }
 }
+/** Detach the already validated native selection into the model-tool JSON output. */
+function toolParameters(values: Readonly<Record<string, MediaV2Value>>): Record<string, JsonValue> {
+  const copy = (value: MediaV2Value): JsonValue => {
+    if (Array.isArray(value)) return value.map((item: MediaV2Value) => copy(item))
+    if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, copy(item)]))
+    return value
+  }
+  return Object.fromEntries(Object.entries(values).map(([name, value]) => [name, copy(value)]))
+}
 /**
  * Register reversible native tools and account-owned original-task background jobs.
  * @param ctx - Owning injected plugin context.
  * @param options - The existing account controller and native runtime dependencies.
+ * @returns The same lifecycle-owned native execution entry for high-level chat video dispatch and recovery.
  */
-export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions): void {
+export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions): {
+  automaticVideo(exec: ToolRunContext, input: AutomaticVideoInput, existingOnly?: boolean): Promise<AutomaticVideoResult | undefined>
+} {
   const lifetime = new AbortController(), producers = new Set<Promise<JobOutcome>>(), active = new Map<string, JobId>()
   ctx.effect(() => async () => { lifetime.abort(); await Promise.allSettled([...producers]) }, 'credits-index: native media background producers')
   const resolvePlan = async (
@@ -130,6 +151,8 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
               const existing = await options.admitVideoWork?.(context, account, candidate, workIntent)
               if (existing !== undefined) throw new ExistingVideoWork(existing)
             }) : await options.client.query(account, id, signal)
+            if (record.task === undefined) return { status: 'failed', detail: 'MEDIA_QUOTE_REQUIRES_CONFIRMATION',
+              result: JSON.stringify({ ...result(record), message: '原报价已恢复，尚无生成任务。请核对这份原报价；明确提交时只使用原 client_operation_id，不另建报价或轮询未生成任务。' }) }
             while (record.task?.is_final !== true) {
               job.updateProgress(record.task?.status === 'running' ? '生成或处理中' : '等待原任务结果')
               await delay(record.task?.kind === 'image' ? options.imagePollIntervalMs ?? options.pollIntervalMs
@@ -277,4 +300,74 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
       } catch (error) { return { ...failure(error, 'query'), client_operation_id: id } }
     },
   })), 'credits-index: V2 original result query tool')
+  return {
+    async automaticVideo(exec, input, existingOnly = false) {
+      if (options.automaticVideoChoice === undefined || options.automaticVideoWork === undefined) return undefined
+      let operationId: string | undefined
+      let workId: string | undefined
+      let uploading = false
+      try {
+        if (!hasCurrentHumanRequest(exec)) throw new MediaV2Error('human_request_required', '请查询原视频编号；本轮没有新的创作请求。', 400)
+        const account = await options.capture(exec.signal)
+        const work = await options.automaticVideoWork(exec, account, input.work_id)
+        workId = work.workId
+        const present = (value: Record<string, unknown>, record?: MediaV2Record): AutomaticVideoResult => ({
+          ...value, status: String(value.status), message: String(value.message),
+          ...value.work_id === undefined ? { work_id: work.workId } : {},
+          ...record === undefined ? {} : { model: record.request.model, native_parameters: toolParameters(record.request.parameters),
+            ...record.quote === undefined ? {} : { estimated_credits: record.quote.credits,
+              estimated_total_cny: record.quote.retail_cny } },
+        })
+        // This check precedes all current defaults, catalogs and material uploads.
+        if (work.originalOperationId !== undefined) {
+          operationId = work.originalOperationId
+          return present(await start(exec, operationId), await options.client.record(account, operationId))
+        }
+        // A high-level work keeps one identity even when its quote response was lost before work admission.
+        const id = operationUUID(exec, ['automatic-video-work', work.workId])
+        let original: MediaV2Record | undefined
+        try { original = await options.client.record(account, id) }
+        catch (error) {
+          // Only absence from the private local journal is a new work. Remote 404 is never this permission.
+          if (!(error instanceof MediaV2Error) || error.code !== 'operation_unknown' || error.status !== 404) throw error
+        }
+        if (original !== undefined) {
+          operationId = id
+          return present(await start(exec, id), original)
+        }
+        if (existingOnly) return undefined
+        if (work.existing !== undefined) return present(work.existing)
+        const choice = await options.automaticVideoChoice(exec, input)
+        if (choice === undefined) return undefined
+        const prepared = prepareAutomaticVideo(choice, input), assets: Record<string, string[]> = {}
+        for (const material of prepared.materials) for (const path of material.paths) {
+          const field = prepared.model.asset_fields.find(item => item.name === material.field)
+          const maximum = Math.min(choice.catalog.capabilities.max_upload_bytes ?? 50 * 1024 * 1024,
+            typeof field?.constraints.max_bytes === 'number' ? field.constraints.max_bytes : Number.MAX_SAFE_INTEGER)
+          const uploadId = operationUUID(exec, ['asset', choice.model.id, path])
+          uploading = true
+          const asset = await options.client.upload(account, { model: choice.model.id, clientAssetId: uploadId, field: material.field,
+            ...await options.readAsset(path, exec, maximum) }, exec.signal)
+          const bound = assets[material.field] ?? []
+          bound.push(asset.asset_id)
+          assets[material.field] = bound
+        }
+        operationId = id
+        let record = await options.client.quote(account, { client_operation_id: id, model: choice.model.id,
+          model_version: choice.model.model_version, intent: prepared.intent, parameters: prepared.parameters, assets }, exec.signal)
+        if (options.prepareVideoWork !== undefined) {
+          const binding = await options.prepareVideoWork(exec, account, record, work.workId, choice.model)
+          if ('existing' in binding) return present(binding.existing)
+          record = binding.record
+        }
+        return present(await start(exec, id), record)
+      } catch (error) {
+        if (error instanceof CreativeError) return { status: 'failed', code: error.code, message: error.message }
+        const observed = mediaV2Failure(error, 'operation')
+        return { code: observed.code, message: observed.message, status: operationId === undefined && !uploading ? 'failed' : 'unconfirmed',
+          ...operationId === undefined ? {} : { client_operation_id: operationId },
+          ...workId === undefined ? {} : { work_id: workId } }
+      }
+    },
+  }
 }

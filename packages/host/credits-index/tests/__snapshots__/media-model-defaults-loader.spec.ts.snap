@@ -1,0 +1,204 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`automatically prepares one original native video: false references, lost 'mcp-quote' response 1`] = `
+{
+  "generation_posts": 1,
+  "initial": {
+    "client_operation_id": "<ORIGINAL_UUID>",
+    "estimated_credits": 300,
+    "estimated_total_cny": "0.3",
+    "job_id": "<ORIGINAL_JOB>",
+    "message": "媒体任务已在后台处理，使用原 job_output 查看结果并展示全部返回路径；停止本地等待不会取消上游，不能重复生成。",
+    "model": "ycapi-seedance-2-0-official",
+    "native_parameters": {
+      "aspect_ratio": "16:9",
+      "count": 1,
+      "duration": "30",
+      "prompt": "A synthetic lake",
+      "resolution": "720p",
+    },
+    "status": "background",
+    "work_id": "<ORIGINAL_WORK>",
+  },
+  "ordered_assets": {},
+  "quote_posts": 2,
+  "repeated": {
+    "client_operation_id": "<ORIGINAL_UUID>",
+    "estimated_credits": 300,
+    "estimated_total_cny": "0.3",
+    "job_id": "<ORIGINAL_JOB>",
+    "message": "媒体任务已在后台处理，使用原 job_output 查看结果并展示全部返回路径；停止本地等待不会取消上游，不能重复生成。",
+    "model": "ycapi-seedance-2-0-official",
+    "native_parameters": {
+      "aspect_ratio": "16:9",
+      "count": 1,
+      "duration": "30",
+      "prompt": "A synthetic lake",
+      "resolution": "720p",
+    },
+    "status": "background",
+    "work_id": "<ORIGINAL_WORK>",
+  },
+}
+`;
+
+exports[`automatically prepares one original native video: false references, lost 'none' response 1`] = `
+{
+  "generation_posts": 1,
+  "initial": {
+    "client_operation_id": "<ORIGINAL_UUID>",
+    "estimated_credits": 300,
+    "estimated_total_cny": "0.3",
+    "job_id": "<ORIGINAL_JOB>",
+    "message": "媒体任务已在后台处理，使用原 job_output 查看结果并展示全部返回路径；停止本地等待不会取消上游，不能重复生成。",
+    "model": "ycapi-seedance-2-0-official",
+    "native_parameters": {
+      "aspect_ratio": "16:9",
+      "count": 1,
+      "duration": "30",
+      "prompt": "A synthetic lake",
+      "resolution": "720p",
+    },
+    "status": "background",
+    "work_id": "<ORIGINAL_WORK>",
+  },
+  "ordered_assets": {},
+  "quote_posts": 1,
+  "repeated": {
+    "client_operation_id": "<ORIGINAL_UUID>",
+    "estimated_credits": 300,
+    "estimated_total_cny": "0.3",
+    "job_id": "<ORIGINAL_JOB>",
+    "message": "媒体任务已在后台处理，使用原 job_output 查看结果并展示全部返回路径；停止本地等待不会取消上游，不能重复生成。",
+    "model": "ycapi-seedance-2-0-official",
+    "native_parameters": {
+      "aspect_ratio": "16:9",
+      "count": 1,
+      "duration": "30",
+      "prompt": "A synthetic lake",
+      "resolution": "720p",
+    },
+    "status": "background",
+    "work_id": "<ORIGINAL_WORK>",
+  },
+}
+`;
+
+exports[`automatically prepares one original native video: false references, lost 'quote' response 1`] = `
+{
+  "generation_posts": 0,
+  "initial": {
+    "client_operation_id": "<ORIGINAL_UUID>",
+    "code": "request_unavailable",
+    "message": "媒体请求暂时无法完成，请保留原编号并查询原操作，不要重复生成。",
+    "status": "unconfirmed",
+    "work_id": "<ORIGINAL_WORK>",
+  },
+  "ordered_assets": {},
+  "quote_posts": 1,
+  "repeated": {
+    "client_operation_id": "<ORIGINAL_UUID>",
+    "job_id": "<ORIGINAL_JOB>",
+    "message": "媒体任务已在后台处理，使用原 job_output 查看结果并展示全部返回路径；停止本地等待不会取消上游，不能重复生成。",
+    "model": "ycapi-seedance-2-0-official",
+    "native_parameters": {
+      "aspect_ratio": "16:9",
+      "count": 1,
+      "duration": "30",
+      "prompt": "A synthetic lake",
+      "resolution": "720p",
+    },
+    "status": "background",
+    "work_id": "<ORIGINAL_WORK>",
+  },
+}
+`;
+
+exports[`automatically prepares one original native video: false references, lost 'submit' response 1`] = `
+{
+  "generation_posts": 1,
+  "initial": {
+    "client_operation_id": "<ORIGINAL_UUID>",
+    "estimated_credits": 300,
+    "estimated_total_cny": "0.3",
+    "job_id": "<ORIGINAL_JOB>",
+    "message": "媒体任务已在后台处理，使用原 job_output 查看结果并展示全部返回路径；停止本地等待不会取消上游，不能重复生成。",
+    "model": "ycapi-seedance-2-0-official",
+    "native_parameters": {
+      "aspect_ratio": "16:9",
+      "count": 1,
+      "duration": "30",
+      "prompt": "A synthetic lake",
+      "resolution": "720p",
+    },
+    "status": "background",
+    "work_id": "<ORIGINAL_WORK>",
+  },
+  "ordered_assets": {},
+  "quote_posts": 1,
+  "repeated": {
+    "client_operation_id": "<ORIGINAL_UUID>",
+    "estimated_credits": 300,
+    "estimated_total_cny": "0.3",
+    "job_id": "<ORIGINAL_JOB>",
+    "message": "媒体任务已在后台处理，使用原 job_output 查看结果并展示全部返回路径；停止本地等待不会取消上游，不能重复生成。",
+    "model": "ycapi-seedance-2-0-official",
+    "native_parameters": {
+      "aspect_ratio": "16:9",
+      "count": 1,
+      "duration": "30",
+      "prompt": "A synthetic lake",
+      "resolution": "720p",
+    },
+    "status": "background",
+    "work_id": "<ORIGINAL_WORK>",
+  },
+}
+`;
+
+exports[`automatically prepares one original native video: true references, lost 'none' response 1`] = `
+{
+  "generation_posts": 1,
+  "initial": {
+    "client_operation_id": "<ORIGINAL_UUID>",
+    "estimated_credits": 300,
+    "estimated_total_cny": "0.3",
+    "job_id": "<ORIGINAL_JOB>",
+    "message": "媒体任务已在后台处理，使用原 job_output 查看结果并展示全部返回路径；停止本地等待不会取消上游，不能重复生成。",
+    "model": "ycapi-seedance-2-0-official",
+    "native_parameters": {
+      "aspect_ratio": "16:9",
+      "count": 1,
+      "duration": "30",
+      "prompt": "A synthetic lake",
+      "resolution": "720p",
+    },
+    "status": "background",
+    "work_id": "<ORIGINAL_WORK>",
+  },
+  "ordered_assets": {
+    "images": [
+      "original-asset-1",
+      "original-asset-2",
+    ],
+  },
+  "quote_posts": 1,
+  "repeated": {
+    "client_operation_id": "<ORIGINAL_UUID>",
+    "estimated_credits": 300,
+    "estimated_total_cny": "0.3",
+    "job_id": "<ORIGINAL_JOB>",
+    "message": "媒体任务已在后台处理，使用原 job_output 查看结果并展示全部返回路径；停止本地等待不会取消上游，不能重复生成。",
+    "model": "ycapi-seedance-2-0-official",
+    "native_parameters": {
+      "aspect_ratio": "16:9",
+      "count": 1,
+      "duration": "30",
+      "prompt": "A synthetic lake",
+      "resolution": "720p",
+    },
+    "status": "background",
+    "work_id": "<ORIGINAL_WORK>",
+  },
+}
+`;

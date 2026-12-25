@@ -46,9 +46,9 @@ export function mediaV2Available(when: unknown, values: Readonly<Record<string, 
     || Object.entries(conditions).every(([key, allowed]) => Array.isArray(allowed) && allowed.includes(values[key]))
 }
 /**
- * Collect available primitive defaults without including material inputs or replacing user selections.
+ * Collect declared defaults and unambiguous primitive values without material inputs or caller selections.
  * @param model - Validated model selected for the new draft.
- * @returns A fresh parameter map whose defaults satisfy the remaining default dependencies and choices.
+ * @returns Available defaults, plus a valid constant or sole available scalar choice only where no default is declared.
  */
 export function mediaV2Defaults(model: MediaV2Model): Record<string, MediaV2Value> {
   let result: Record<string, MediaV2Value> = {}
@@ -57,6 +57,20 @@ export function mediaV2Defaults(model: MediaV2Model): Record<string, MediaV2Valu
     if (model.asset_fields.some(asset => asset.name === field.name)) continue
     const value = field.schema.default
     if (isMediaV2Value(value)) result[field.name] = value
+  }
+  for (const field of fields) {
+    const type = field.schema.type
+    if (Object.hasOwn(field.schema, 'default') || model.asset_fields.some(asset => asset.name === field.name)
+      || typeof type !== 'string' || !['string', 'boolean', 'number', 'integer'].includes(type)
+      || field.native.available === false || !mediaV2Available(field.native.available_when, result)) continue
+    const choices = mediaV2Choices(Object.hasOwn(field.schema, 'const')
+      ? { ...field, schema: { ...field.schema, enum: [field.schema.const] } } : field, result)
+    const available = choices.filter(choice => choice.available && mediaV2SchemaIssue(field.schema, choice.value) === undefined)
+    const value = Object.hasOwn(field.schema, 'const') ? field.schema.const
+      : available.length === 1 ? available[0]?.value : undefined
+    if (isMediaV2Value(value) && (value === null || typeof value !== 'object')
+      && mediaV2SchemaIssue(field.schema, value) === undefined
+      && (choices.length === 0 || available.some(choice => choice.value === value))) result[field.name] = value
   }
   let removed = true
   while (removed) {

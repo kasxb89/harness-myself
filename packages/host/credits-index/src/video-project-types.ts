@@ -9,6 +9,7 @@ import type { VideoProjectActivity } from './creation-activity.ts'
 import type { VideoProjectAttemptId } from './video-project.ts'
 import type { VideoWorkStore } from './video-work-store.ts'
 import type { ModelConfigVersion } from './model-config-version.ts'
+import type { AutomaticVideoInput, AutomaticVideoResult } from './native-video-auto.ts'
 
 /** Captured model-row identity; an existing object without a version pins legacy absence. */
 export interface VideoModelConfigSnapshot {
@@ -201,6 +202,8 @@ export interface VideoProjectProvider {
 
 /** Deployment choices supplied by the owning credits plugin configuration. */
 export interface VideoProjectOptions {
+  /** Dispatch a new native video through the existing receipt-first runtime; absence retains legacy behavior. */
+  automaticVideo?(exec: ToolRunContext, input: AutomaticVideoInput): Promise<AutomaticVideoResult | undefined>
   /** Resolve the captured product login's non-secret UI scope without accepting another account's identity. */
   accountScope?(identity: VideoProjectIdentity): string | undefined
   /** Observe only process-live project and clip phases; observer failure never changes execution. */

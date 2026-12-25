@@ -9,6 +9,7 @@ import { creativeOwner } from './creative-tools.ts'
 import { beginNativeVideoWork, prepareNativeVideoWork } from './native-video-work.ts'
 import { existingVideoWorkResult } from './video-work-execution.ts'
 import { videoGenerationIntentOf } from './video-generation-intent.ts'
+import { prepareChatVideoWorks } from './video-work-execution.ts'
 
 /** Existing Host state; resolution is deferred until a model tool actually runs. */
 export interface NativeVideoWorkServices {
@@ -56,18 +57,30 @@ async function workAdmission<T>(operation: () => Promise<T>): Promise<T> {
  * @returns Model-tool hooks; image/audio operations and accepted original receipts remain unchanged.
  */
 export function nativeVideoWorkTools(resolve: () => NativeVideoWorkServices):
-Pick<MediaV2ToolOptions, 'prepareVideoWork' | 'admitVideoWork'> {
+Pick<MediaV2ToolOptions, 'prepareVideoWork' | 'admitVideoWork' | 'automaticVideoWork'> {
   return {
-    async prepareVideoWork(exec, account, record, suppliedWorkId) {
+    async automaticVideoWork(exec, account, suppliedWorkId) {
+      const services = resolve(), owner = creativeOwner(exec, await identity(services, account))
+      return await workAdmission(async () => {
+        const batch = suppliedWorkId === undefined
+          ? await prepareChatVideoWorks(services.store, services.creative, owner, videoGenerationIntentOf(exec))
+          : await services.store.batchForWork(owner, suppliedWorkId)
+        const work = suppliedWorkId === undefined ? batch.works[0] : batch.works.find(item => item.workId === suppliedWorkId)
+        if (work === undefined) throw new CreativeError('VIDEO_WORK_INVALID', 409, '找不到本次视频作品，请保留原作品编号。')
+        return { workId: work.workId, ...work.nativeOperationId === undefined ? {} : { originalOperationId: work.nativeOperationId },
+          ...work.state === 'prepared' ? {} : { existing: { ...existingVideoWorkResult({ kind: 'existing', work, batch }) } } }
+      })
+    },
+    async prepareVideoWork(exec, account, record, suppliedWorkId, currentModel) {
       return await workAdmission(async () => {
         if (record.state !== 'quoted' || record.task !== undefined) return { record }
         const services = resolve()
         // Plan assets are intermediate materials, not additional finished-video works.
         if (record.origin?.assetId !== undefined && record.video_work === undefined) return { record }
         if (record.video_work === undefined) {
-          const catalog = await services.client.catalog(account, exec.signal)
-          const model = catalog.models.find(model => model.id === record.request.model)
-          if (model === undefined || model.model_version !== record.quote?.model_version) {
+          const model = currentModel
+            ?? (await services.client.catalog(account, exec.signal)).models.find(model => model.id === record.request.model)
+          if (model === undefined || model.id !== record.request.model || model.model_version !== record.quote?.model_version) {
             throw new MediaV2Error('model_version_changed', '原报价的模型声明已变化，请保留原编号并核对报价。')
           }
           if (model.kind !== 'video') return { record }
