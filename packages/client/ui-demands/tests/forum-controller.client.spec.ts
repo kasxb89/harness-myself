@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-credits/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createForumController, type ForumController } from '../src/client/forum-controller.ts'
+import { createForumController, type ForumController, type ForumControllerConfig } from '../src/client/forum-controller.ts'
 import type { ForumOwner, ForumRequest, ForumResult } from '../src/client/forum-api.ts'
 import { createForumJournal, type ForumJournal } from '../src/client/forum-pending.ts'
 import { createForumUploadJournal } from '../src/client/forum-upload-journal.ts'
@@ -30,6 +30,7 @@ function harness(options: {
   enabled?: boolean
   rows?: ForumPost[]
   journal?: ForumJournal
+  timings?: Partial<ForumControllerConfig>
   intercept?: (owner: ForumOwner, input: ForumRequest) => ForumResult | undefined | Promise<ForumResult | undefined>
 } = {}) {
   const source = createSnapshotStore(account()), rows = options.rows ?? [post(), post({ id: otherId, title: 'Second independent post' })]
@@ -67,7 +68,8 @@ function harness(options: {
     }
     return { ok: false, code: 'FORUM_NOT_FOUND', httpStatus: 404, unknown: false }
   })
-  const control = createForumController(source, { enabled: true, foregroundPollMs: 60_000, backgroundPollMs: 60_000 }, {
+  const control = createForumController(source, { enabled: true, foregroundPollMs: 60_000, backgroundPollMs: 60_000,
+    ...options.timings }, {
     request, journal, uploadJournal: createForumUploadJournal(storage),
     uuid: () => `00000000-0000-4000-8000-${String(++nonce).padStart(12, '0')}`, isForeground: () => true,
   })
@@ -89,6 +91,91 @@ function harness(options: {
   }
   return { control, source, rows, request, history, journal, snapshot, ready, open, draft }
 }
+
+describe('forum foreground list cadence', () => {
+  const polling = () => harness({ timings: { foregroundPollMs: 3000, listPollMs: 15_000, backgroundPollMs: 60_000 },
+    intercept: (_owner, input) => {
+      if (input.path === '/config') return ok({ ...configuration(), capabilities: { ...configuration().capabilities, notifications: true } })
+      if (input.path === '/notifications/unread') return ok({ unread_count: 0 })
+      if (input.path.startsWith('/notifications?')) return ok({ items: [], next_cursor: '', has_more: false, unread_count: 0 })
+      return undefined
+    } })
+  const count = (h: ReturnType<typeof polling>, path: string): number =>
+    h.request.mock.calls.filter(([, input]) => input.path === path).length
+  const metrics = async (h: ReturnType<typeof polling>, start: number) => {
+    const result = new Map<string, { path: string; count: number; responseDtoBytes: number }>()
+    for (let index = start; index < h.request.mock.calls.length; index += 1) {
+      const input = h.request.mock.calls[index]?.[1], reply: unknown = await h.request.mock.results[index]?.value
+      if (input === undefined) throw new Error('Missing synthetic request')
+      const row = result.get(input.path) ?? { path: input.path, count: 0, responseDtoBytes: 0 }
+      row.count += 1; row.responseDtoBytes += new TextEncoder().encode(JSON.stringify(reply)).byteLength
+      result.set(input.path, row)
+    }
+    return [...result.values()].sort((left, right) => left.path.localeCompare(right.path))
+  }
+  it('keeps selected comments and unread counts fresh without reading the whole feed every three seconds', async () => {
+    vi.useFakeTimers()
+    const h = polling(); await h.ready(); h.control.setVisible(true)
+    await vi.waitFor(() => { expect(count(h, '/config')).toBe(2) }); await h.open()
+    await vi.advanceTimersByTimeAsync(0)
+    const start = h.request.mock.calls.length, initialComments = count(h, `/posts/${id}/comments?limit=30`)
+    await vi.advanceTimersByTimeAsync(12_000)
+    const observed = await metrics(h, start)
+    // These are serialized synthetic response DTO bytes, not measured network transfer or production bandwidth.
+    console.info('SYNTHETIC_FORUM_12S_ROUTE_METRICS', JSON.stringify(observed))
+    expect(observed.map(({ path, count: reads }) => ({ path, count: reads }))).toEqual([
+      { path: '/notifications/unread', count: 4 }, { path: `/posts/${id}/comments?limit=30`, count: 4 },
+    ])
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(count(h, '/config')).toBe(3)
+    expect(count(h, '/posts?limit=30')).toBe(3)
+    expect(count(h, '/notifications?limit=30')).toBe(3)
+    expect(count(h, `/posts/${id}/comments?limit=30`)).toBe(initialComments + 5)
+  })
+  it('does not refresh the whole feed when effective visibility is reasserted', async () => {
+    vi.useFakeTimers()
+    const h = polling(); await h.ready(); h.control.setVisible(true)
+    await vi.waitFor(() => { expect(count(h, '/config')).toBe(2) }); await vi.advanceTimersByTimeAsync(0)
+    const before = h.request.mock.calls.length
+    h.control.setVisible(true); await vi.advanceTimersByTimeAsync(0)
+    expect(h.request).toHaveBeenCalledTimes(before)
+  })
+  it('refreshes immediately on an explicit action or a new reveal without replaying writes', async () => {
+    vi.useFakeTimers()
+    const h = polling(); await h.ready(); h.control.setVisible(true)
+    await vi.waitFor(() => { expect(count(h, '/config')).toBe(2) }); await vi.advanceTimersByTimeAsync(3000)
+    h.control.refresh(); await vi.advanceTimersByTimeAsync(0)
+    expect(count(h, '/config')).toBe(3)
+    h.control.setVisible(false); h.control.setVisible(true); await vi.advanceTimersByTimeAsync(0)
+    expect(count(h, '/config')).toBe(4)
+    expect(h.request.mock.calls.every(([, input]) => input.method === 'GET')).toBe(true)
+  })
+  it.each([403, 404, 503, 0])('handles a selected comment refresh failure %s without treating transport errors as revoked access', async (status) => {
+    vi.useFakeTimers()
+    let fail = false
+    const h = harness({ timings: { foregroundPollMs: 3000, listPollMs: 15_000 }, intercept: (_owner, input) =>
+      fail && input.path === `/posts/${id}/comments?limit=30`
+        ? { ok: false, code: status === 0 ? 'FORUM_TIMEOUT' : status === 503 ? 'FORUM_UNAVAILABLE' : 'FORUM_NOT_FOUND', httpStatus: status, unknown: false }
+        : undefined })
+    await h.ready(); h.control.setVisible(true)
+    h.history.set(id, [comment()]); await h.open(); await vi.advanceTimersByTimeAsync(0)
+    fail = true; await vi.advanceTimersByTimeAsync(3000)
+    if (status === 403 || status === 404) {
+      expect(h.snapshot().selectedPost).toBeNull()
+      expect(h.snapshot().selectedPostStatus).toBe('error')
+      expect(h.snapshot().comments.items).toEqual([])
+      expect(h.snapshot().posts.items.some(row => row.id === id)).toBe(false)
+    } else {
+      expect(h.snapshot().selectedPost?.id).toBe(id)
+      expect(h.snapshot().comments.items).toEqual([comment()])
+      expect(h.snapshot().comments.status).toBe('error')
+    }
+    expect(h.request.mock.calls.every(([, input]) => input.method === 'GET')).toBe(true)
+  })
+  it('rejects an invalid list cadence before starting any timer', () => {
+    expect(() => harness({ timings: { listPollMs: 0 } })).toThrow('FORUM_CONFIG_INVALID')
+  })
+})
 
 describe('forum model', () => {
   it('retains published history when closed and blocks all new writes without creating sessions', async () => {

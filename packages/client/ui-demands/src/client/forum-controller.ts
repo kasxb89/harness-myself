@@ -20,6 +20,7 @@ export interface ForumControllerConfig {
   readonly uploadTimeoutMs?: number
   readonly foregroundPollMs?: number
   readonly backgroundPollMs?: number
+  readonly listPollMs?: number
 }
 /** Isolated transport, persistence and clock seams; no credentials are exposed. */
 export interface ForumControllerDependencies {
@@ -64,7 +65,8 @@ const newest = <T extends { readonly id: string; readonly created_at: number }>(
  */
 export function createForumController(accountSource: Context['creditsSession'], config: ForumControllerConfig,
   deps: ForumControllerDependencies = {}): ForumController {
-  for (const value of [config.requestTimeoutMs, config.uploadTimeoutMs, config.foregroundPollMs, config.backgroundPollMs]) {
+  for (const value of [config.requestTimeoutMs, config.uploadTimeoutMs, config.foregroundPollMs,
+    config.backgroundPollMs, config.listPollMs]) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value < 1 || value > 3_600_000)) throw new Error('FORUM_CONFIG_INVALID')
   }
   const source = createSnapshotStore<ForumState>(blank(config.enabled ? 'loading' : 'unavailable'))
@@ -74,7 +76,7 @@ export function createForumController(accountSource: Context['creditsSession'], 
   let disposed: Promise<void> | undefined, accountAbort = new AbortController(), timer: ReturnType<typeof setTimeout> | undefined
   let availability: ForumState['availability'] = config.enabled ? 'loading' : 'unavailable', error: ForumIssue | null = null
   let server: ForumConfig | null = null, unsupported = false, storageFailed = false, refreshTask: Promise<void> | undefined
-  let mediaRestored = false
+  let mediaRestored = false, lastRefresh = 0
   let posts = page<ForumPost>(), selectedPostId: string | null = null, detailEpoch = 0
   let detailStatus: 'loading' | 'ready' | 'error' = 'ready', detailError: ForumIssue | null = null, activeDraft: string | null = null
   let changeVersion = 0
@@ -170,6 +172,10 @@ export function createForumController(accountSource: Context['creditsSession'], 
       if (sameOwner(captured) && posts === state) { state.flight = null; state.loadingMore = false; publish() }
     }
   }
+  const forgetPost = (id: string): void => {
+    postRecords.delete(id); comments.delete(id); replyTargets.delete(id)
+    posts.items = posts.items.filter(item => item.id !== id)
+  }
   const readComments = async (captured: ForumOwner, id: string, more = false): Promise<void> => {
     const state = commentPage(id), version = changeVersion
     if (!sameOwner(captured) || state.flight !== null || more && !state.hasMore) return
@@ -180,7 +186,15 @@ export function createForumController(accountSource: Context['creditsSession'], 
       const query = new URLSearchParams({ limit: '30' }); if (more) query.set('cursor', state.cursor)
       const answer = await perform(captured, { method: 'GET', path: `/posts/${id}/comments?${query}` }, flight.signal)
       if (!sameOwner(captured) || comments.get(id) !== state || flight.signal.aborted) return
-      if (!answer.ok) { state.status = 'error'; state.error = issue(answer.code); return }
+      if (!answer.ok) {
+        state.status = 'error'; state.error = issue(answer.code)
+        if (answer.httpStatus === 403 || answer.httpStatus === 404) {
+          forgetPost(id)
+          if (selectedPostId === id) { detailStatus = 'error'; detailError = issue(answer.code) }
+          publish()
+        }
+        return
+      }
       const result = wire.forumPage(answer.payload, wire.forumComment)
       const values = new Map((more ? state.items : []).map(row => [row.id, row]))
       for (const item of result.items) { if (item.post_id !== id) throw new wire.ForumWireError(); values.set(item.id, item) }
@@ -200,8 +214,7 @@ export function createForumController(accountSource: Context['creditsSession'], 
       if (!sameOwner(captured) || epoch !== detailEpoch || selectedPostId !== id) return
       if (!answer.ok) {
         if (answer.httpStatus === 403 || answer.httpStatus === 404) {
-          postRecords.delete(id); comments.delete(id); replyTargets.delete(id)
-          posts.items = posts.items.filter(item => item.id !== id)
+          forgetPost(id)
         }
         detailStatus = 'error'; detailError = issue(answer.code); return
       }
@@ -253,6 +266,7 @@ export function createForumController(accountSource: Context['creditsSession'], 
         if (!storageFailed) error = null
         publish(); await Promise.all([readPosts(captured), activity.refresh(captured)])
         if (sameOwner(captured) && selectedPostId !== null) await readPost(captured, selectedPostId)
+        if (sameOwner(captured)) lastRefresh = now()
       } catch (_protocol: unknown) {
         if (sameOwner(captured)) { availability = 'error'; error = issue('FORUM_PROTOCOL_INVALID') }
       } finally { if (sameOwner(captured)) publish() }
@@ -268,7 +282,12 @@ export function createForumController(accountSource: Context['creditsSession'], 
       || document.visibilityState !== 'hidden' && document.hasFocus())
     timer = setTimeout(() => { timer = undefined; track(async () => {
       const captured = owner
-      if (visible) await refreshAll()
+      if (visible) {
+        if (server === null || now() - lastRefresh >= (config.listPollMs ?? 15_000)) await refreshAll()
+        else if (captured !== null) await Promise.all([
+          selectedPostId === null ? undefined : readComments(captured, selectedPostId), activity.background(captured),
+        ])
+      }
       else if (captured !== null) await activity.background(captured)
       schedule()
     }) }, visible && foreground ? config.foregroundPollMs ?? 15_000 : config.backgroundPollMs ?? 60_000)
@@ -381,7 +400,7 @@ export function createForumController(accountSource: Context['creditsSession'], 
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
     detailEpoch += 1; server = null; unsupported = false; storageFailed = false; error = null; refreshTask = undefined
-    mediaRestored = false
+    mediaRestored = false; lastRefresh = 0
     posts = page(); selectedPostId = null; detailStatus = 'ready'; detailError = null; activeDraft = null; changeVersion = 0
     postRecords.clear(); versions.clear(); comments.clear(); confirmedCommentVersions.clear(); drafts.clear(); commentDrafts.clear()
     replyTargets.clear(); replyVersions.clear(); activity.reset(); media.reset()
@@ -435,7 +454,12 @@ export function createForumController(accountSource: Context['creditsSession'], 
       if (!active) { active = true; unsubscribe = accountSource.subscribe(observe); observe() }
       return () => { void dispose() }
     }, dispose,
-    setVisible: (next) => { visible = next; if (active && next) track(async () => { await refreshAll(); schedule() }); else schedule() },
+    setVisible: (next) => {
+      if (visible === next) { if (!next) schedule(); return }
+      visible = next
+      if (active && next) track(async () => { await refreshAll(); schedule() })
+      else schedule()
+    },
     refresh: () => { if (active) { unsupported = false; track(async () => { await refreshAll(); schedule() }) } },
     loadMorePosts: () => { const captured = owner; if (captured !== null) track(() => readPosts(captured, true)) },
     openPost: (id) => {

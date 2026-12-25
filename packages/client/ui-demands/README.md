@@ -29,6 +29,8 @@ The Host publishes the declared public carrier settings and case catalogue in a 
 
 Account initialization retains one bootstrap read. Private-demand and community list polling runs only while their workspace is visible and focused; hiding it stops periodic reads without discarding drafts, pending operations or in-flight submissions. Explicit refresh and original-operation recovery remain available. Request square keeps legacy requests active because My requests combines both sources; Official services also keeps its directory active. Forum unread notifications retain their separate background refresh.
 
+While Forum is open, its feed, configuration and full notification lists refresh at `listPollMs`; selected-post comments and unread counts retain `foregroundPollMs`. Explicit refresh and a newly visible workspace read immediately, while repeated visibility notifications do not reload the same view.
+
 ## Understand the implementation
 
 The account-owned controller publishes a stable JSON view to framework-bound injection hooks. Components own viewing controls and narrow-screen navigation. Changing the account or login epoch immediately clears the prior view and cancels its requests and uploads. Responses must match the captured account. Disposal cancels and joins all owned asynchronous operations.
