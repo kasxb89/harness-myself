@@ -24,9 +24,9 @@ const video: PreferenceModel = { id: 'video-one', kind: 'video', displayName: 'V
       { parameters: { resolution: '768P', seconds: 15, ratio: '16:9', count: 1 }, points: '125', input: 'unspecified' },
       { parameters: { resolution: '2K', seconds: 5, ratio: '9:16', count: 1 }, points: '250', input: 'unspecified' },
     ] } }
-function nativeVideo(resolutions: readonly string[]): PreferenceModel {
+function nativeVideo(resolutions: readonly string[], required = false): PreferenceModel {
   const native = { id: 'native-clip', kind: 'video', display_name: 'Native Clip', enabled: true, model_version: 'current',
-    parameters_schema: { type: 'object', additionalProperties: false, properties: {
+    parameters_schema: { type: 'object', additionalProperties: false, ...required ? { required: ['resolution'] } : {}, properties: {
       prompt: { type: 'string' }, resolution: { type: 'string', enum: resolutions, 'x-ycapi-contract': { label: { zh: '视频分辨率' } } },
     } },
     asset_fields: [], intents: [{ id: 'text', label: '文生视频', requires_assets: false }],
@@ -92,6 +92,18 @@ async function open(kind: 'image' | 'video' = 'image') {
   return dialog
 }
 const saves = (transport: ReturnType<typeof fixture>['transport']) => transport.mock.calls.filter(([operation]) => operation === 'save')
+function advancedSettings(dialog: HTMLElement): HTMLDetailsElement {
+  const details = within(dialog).getByText(zh['media.advanced'], { exact: true }).closest('details')
+  if (details === null) throw new Error('Advanced settings disclosure is missing')
+  return details
+}
+function expandAdvanced(dialog: HTMLElement): HTMLDetailsElement {
+  const details = advancedSettings(dialog)
+  const summary = details.querySelector('summary')
+  if (summary === null) throw new Error('Advanced settings summary is missing')
+  if (!details.open) fireEvent.click(summary)
+  return details
+}
 
 describe('compact chat media preferences', () => {
   it('adds one settings button and does not read the remote catalog or show model prices before opening it', async () => {
@@ -106,16 +118,71 @@ describe('compact chat media preferences', () => {
     expect({ entry: entry.textContent, aria: entry.getAttribute('aria-label'), buttons: screen.getAllByRole('button').length }).toMatchSnapshot()
   })
 
+  it('saves a native model-only choice while advanced controls remain collapsed and mounted', async () => {
+    const f = fixture({}, true, false, true, [], 'points/second', [nativeVideo(['480p', '720p'], true)])
+    const dialog = await open('video')
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Native Clip native-clip' })) })
+    const details = advancedSettings(dialog)
+    expect(details.open).toBe(false)
+    expect(details.querySelector('select')).not.toBeNull()
+    const save = within(dialog).getByRole('button', { name: zh['media.save'] })
+    expect(save.hasAttribute('disabled')).toBe(false)
+    expect({ model: 'Native Clip', advanced: within(details).getByText(zh['media.advanced']).textContent,
+      expanded: details.open, hint: within(dialog).getByText(zh['media.modelOnlyHint']).textContent,
+      saveEnabled: !save.hasAttribute('disabled') }).toMatchSnapshot()
+    await act(async () => { fireEvent.click(save) })
+    expect(saves(f.transport)).toHaveLength(1)
+    expect(saves(f.transport)[0]?.[2]).toMatchObject({ schema_version: 2,
+      video: { model: 'native-clip', parameters: {}, native: { schema_version: 1, model_version: 'current', parameters: {} } } })
+  })
+
+  it('preserves saved parameters when advanced settings are collapsed and the tabs change', async () => {
+    const savedImage = { model: image.id, parameters: { size: '1536x1024', quality: 'high' } }
+    const f = fixture({ image: savedImage })
+    const dialog = await open()
+    expect(advancedSettings(dialog).open).toBe(false)
+    const details = expandAdvanced(dialog)
+    expect(within(dialog).getByRole<HTMLSelectElement>('combobox', { name: zh['media.param.size'] }).value).toBe(JSON.stringify('1536x1024'))
+    expect(within(details).getByText(zh['media.customParameters'])).toBeDefined()
+    const summary = details.querySelector('summary')
+    if (summary === null) throw new Error('Advanced settings summary is missing')
+    fireEvent.click(summary)
+    expect(details.open).toBe(false)
+    fireEvent.click(within(dialog).getByRole('tab', { name: zh['media.video'] }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Video One video-one' }))
+    expect(advancedSettings(dialog).open).toBe(false)
+    fireEvent.click(within(dialog).getByRole('tab', { name: zh['media.image'] }))
+    expect(advancedSettings(dialog).open).toBe(false)
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: zh['media.save'] })) })
+    expect(saves(f.transport)[0]?.[2]).toMatchObject({ image: savedImage, video: { model: video.id, parameters: {} } })
+  })
+
+  it('opens invalid saved parameters for correction instead of hiding or clearing them', async () => {
+    const f = fixture({ image: { model: image.id, parameters: { size: 'retired-size' } } })
+    const dialog = await open()
+    expect(advancedSettings(dialog).open).toBe(true)
+    expect(within(dialog).getByText(zh['media.advancedInvalid'])).toBeDefined()
+    const size = within(dialog).getByRole<HTMLSelectElement>('combobox', { name: zh['media.param.size'] })
+    expect(size.value).toBe(JSON.stringify('retired-size'))
+    expect(within(dialog).getByRole('button', { name: zh['media.save'] }).hasAttribute('disabled')).toBe(true)
+    fireEvent.change(size, { target: { value: JSON.stringify('1024x1024') } })
+    expect(within(dialog).queryByText(zh['media.advancedInvalid'])).toBeNull()
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: zh['media.save'] })) })
+    expect(saves(f.transport)[0]?.[2]).toMatchObject({ image: { model: image.id, parameters: { size: '1024x1024' } } })
+  })
+
   it('preserves both tab drafts and saves the image and video selections in one acknowledged write', async () => {
     const f = fixture()
     const dialog = await open()
     fireEvent.change(within(dialog).getByRole('textbox', { name: zh['media.search'] }), { target: { value: 'picture' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Picture One picture-one' }))
+    expandAdvanced(dialog)
     fireEvent.change(within(dialog).getByRole('combobox', { name: zh['media.param.size'] }), { target: { value: JSON.stringify('1536x1024') } })
     fireEvent.change(within(dialog).getByRole('combobox', { name: zh['media.param.quality'] }), { target: { value: JSON.stringify('high') } })
     expect(within(dialog).getAllByText('约 375 积分/张').length).toBeGreaterThan(0)
     fireEvent.click(within(dialog).getByRole('tab', { name: zh['media.video'] }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Video One video-one' }))
+    expandAdvanced(dialog)
     fireEvent.change(within(dialog).getByRole('combobox', { name: zh['media.param.resolution'] }), { target: { value: JSON.stringify('2K') } })
     expect(within(dialog).getAllByText('约 250 积分/秒').length).toBeGreaterThan(0)
     expect(within(dialog).getByRole('combobox', { name: zh['media.param.seconds'] }).textContent).not.toContain('15')
@@ -158,6 +225,7 @@ describe('compact chat media preferences', () => {
     const tab = within(dialog).getByRole('tab', { name: zh['media.video'] })
     expect(tab.textContent).toBe(zh['media.video'])
     fireEvent.click(tab)
+    expandAdvanced(dialog)
     expect(within(dialog).getByRole<HTMLSelectElement>('combobox', { name: '视频分辨率' }).value).toBe('720p')
     expect(tab.textContent).toBe(zh['media.video'])
     fireEvent.click(within(dialog).getByRole('tab', { name: zh['media.image'] }))
@@ -192,6 +260,7 @@ describe('compact chat media preferences', () => {
     const dialog = await open('video')
     const save = within(dialog).getByRole('button', { name: zh['media.save'] })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Native Clip native-clip' }))
+    expandAdvanced(dialog)
     fireEvent.change(within(dialog).getByRole('combobox', { name: '视频分辨率' }), { target: { value: '720p' } })
     fireEvent.click(within(dialog).getByRole('tab', { name: zh['media.image'] }))
     expect(save.hasAttribute('disabled')).toBe(false)
@@ -229,6 +298,7 @@ describe('compact chat media preferences', () => {
     const f = fixture()
     const dialog = await open()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Picture One picture-one' }))
+    expandAdvanced(dialog)
     fireEvent.change(within(dialog).getByRole('spinbutton', { name: zh['media.param.seed'] }), { target: { value: '1.5' } })
     fireEvent.click(within(dialog).getByRole('tab', { name: zh['media.video'] }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Video One video-one' }))
@@ -262,6 +332,7 @@ describe('compact chat media preferences', () => {
   it('compares scalar parameters by meaning rather than insertion order', async () => {
     const f = fixture({ image: { model: image.id, parameters: { size: '1024x1024', quality: 'standard' } } })
     const dialog = await open()
+    expandAdvanced(dialog)
     fireEvent.click(within(dialog).getByRole('button', { name: zh['media.clearParameters'] }))
     fireEvent.change(within(dialog).getByRole('combobox', { name: zh['media.param.quality'] }), { target: { value: JSON.stringify('standard') } })
     fireEvent.change(within(dialog).getByRole('combobox', { name: zh['media.param.size'] }), { target: { value: JSON.stringify('1024x1024') } })
@@ -272,6 +343,7 @@ describe('compact chat media preferences', () => {
   it('preserves saved and edited parameters when the selected model is clicked again', async () => {
     const f = fixture({ image: { model: image.id, parameters: { size: '1536x1024', quality: 'high' } } })
     const dialog = await open()
+    expandAdvanced(dialog)
     const current = within(dialog).getByRole('button', { name: 'Picture One picture-one' })
     fireEvent.click(current)
     expect(within(dialog).getByRole<HTMLSelectElement>('combobox', { name: zh['media.param.size'] }).value).toBe(JSON.stringify('1536x1024'))
@@ -283,6 +355,7 @@ describe('compact chat media preferences', () => {
     expect(within(dialog).getByRole('button', { name: zh['media.save'] }).hasAttribute('disabled')).toBe(false)
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: zh['media.save'] })) })
     const reopened = await open()
+    expandAdvanced(reopened)
     expect(within(reopened).getByRole<HTMLSelectElement>('combobox', { name: zh['media.param.size'] }).value).toBe(JSON.stringify('1536x1024'))
     expect(within(reopened).getByRole<HTMLSelectElement>('combobox', { name: zh['media.param.quality'] }).value).toBe(JSON.stringify('standard'))
     expect(saves(f.transport)[0]?.[2]).toMatchObject({ image: { model: image.id, parameters: { size: '1536x1024', quality: 'standard' } } })
@@ -297,6 +370,7 @@ describe('compact chat media preferences', () => {
     const f = fixture({ image: { model: image.id, parameters: { size: '1536x1024', quality: 'high', seed: 4 } } }, true, false, true, [onlyDefault])
     const dialog = await open()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Default Image ys-image-default' }))
+    expandAdvanced(dialog)
     expect(within(dialog).queryByRole('combobox')).toBeNull()
     expect(within(dialog).queryByRole('spinbutton', { name: zh['media.param.seed'] })).toBeNull()
     expect(within(dialog).getByRole('spinbutton', { name: zh['media.param.count'] }).hasAttribute('disabled')).toBe(true)
@@ -305,6 +379,7 @@ describe('compact chat media preferences', () => {
     expect(saves(f.transport)[0]?.[2]).toMatchObject({ image: { model: onlyDefault.id, parameters: {} } })
     const reopened = await open()
     expect(within(reopened).getByRole('button', { name: 'Default Image ys-image-default' }).getAttribute('aria-pressed')).toBe('true')
+    expandAdvanced(reopened)
     expect(within(reopened).queryByRole('combobox')).toBeNull()
     expect(within(reopened).getByRole('spinbutton', { name: zh['media.param.count'] }).hasAttribute('disabled')).toBe(true)
     expect(within(reopened).getByRole('button', { name: zh['media.save'] }).hasAttribute('disabled')).toBe(true)
@@ -314,6 +389,7 @@ describe('compact chat media preferences', () => {
     const f = fixture()
     const dialog = await open()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Picture One picture-one' }))
+    expandAdvanced(dialog)
     fireEvent.change(within(dialog).getByRole('combobox', { name: zh['media.param.quality'] }), { target: { value: JSON.stringify('high') } })
     await act(async () => { f.switchAccount() })
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -369,6 +445,7 @@ it('edits reference-only native settings through the shared controls and saves o
   const f = fixture({}, true, false, true, [{ ...image, id: native.id, displayName: native.display_name, params: {}, native }])
   const dialog = await open()
   await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: `${native.display_name} ${native.id}` })) })
+  expandAdvanced(dialog)
   const editor = within(dialog).getByRole('region')
   await act(async () => {
     fireEvent.change(within(editor).getByRole('combobox', { name: '原生尺寸' }), { target: { value: '2K' } })

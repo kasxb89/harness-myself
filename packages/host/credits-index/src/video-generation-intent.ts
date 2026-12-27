@@ -16,7 +16,8 @@ const POLITE_REQUEST = '(?:(?:能不能|可不可以|能否|可以|能)\\s*(?:�
 const REQUEST_PREFIX = '(?:请|帮我|给我|麻烦|替我|直接|立即|现在|只|再|重新|另外|额外|分别'
   + `|${POLITE_REQUEST}|在(?:当前|这个)?(?:聊天|对话)(?:框)?(?:里|中))`
 const CREATION_SOURCE = '(?:(?:用|使用|采用)\\s*[a-z][a-z0-9._/-]*'
-  + '|(?:把|将|用|使用|根据|基于)\\s*(?:(?:这|那)(?:张|个)?|(?:我)?(?:上传|提供)的|已上传的)?(?:图(?:片)?|照片|参考图))'
+  + '|(?:把|将|用|使用|根据|基于)\\s*(?:(?:这|那)(?:张|个)?|(?:我)?(?:上传|提供)的|已上传的)?(?:图(?:片)?|照片|参考图)'
+  + '|参考\\s*(?:图片?|照片|视频|素材)(?:的(?:风格|构图|镜头|色调|光线|动作|节奏))?)'
 const VERB = '(?:生成|制作|创作|做|输出|来|整)(?:出|成|给我)?\\s*'
 const VIDEO_CONTENT = '(?:(?:视频|成片|短片)的)?(?:字幕|台词|对白|配乐|背景音乐|文字|水印|标题|音频|声音)'
 function countOf(value: string | undefined): number | undefined {
@@ -123,9 +124,11 @@ export function humanVideoDurationSeconds(text: string): number | undefined {
   const units = '(?:秒钟?|seconds?|secs?|s|分钟|min(?:ute)?s?)'
   const duration = `(?<![0-9a-z.+一二两三四五六七八九十百千万亿零-])(${amount})\\s*(${units})`
   const prefix = new RegExp(`${duration}\\s*的?\\s*(${VIDEO_MODIFIER})${VIDEO}`, 'giu')
-  const specified = new RegExp('(?:每(?:条|个|支)(?:视频)?|(?:视频|成片|全片)(?:的)?(?:总)?时长|总时长|片长)'
+  const specified = new RegExp('(?:每(?:条|个|支)(?:视频)?|(?:视频|成片|全片)(?:的)?(?:总)?时长|总时长|片长|视频长度)'
     + `\\s*(?:为|是|[:：])?\\s*${duration}`, 'giu')
-  const seconds = clauses.flatMap(item => [...item[0].matchAll(prefix), ...item[0].matchAll(specified)].flatMap((match) => {
+  const standalone = new RegExp('^\\s*(?:输出)?(?:时长|长度)\\s*(?:为|是|[:：])?\\s*' + duration, 'giu')
+  const seconds = clauses.flatMap(item => [...item[0].matchAll(prefix), ...item[0].matchAll(specified),
+    ...item[0].matchAll(standalone)].flatMap((match) => {
     if (isNonOutputVideoDescription(unquoted.slice(0, item.index + match.index), match[3] ?? '')) return []
     const negation = /不要|不需|无需|不用|(?<!分)别|勿|而非|不是/u.exec(withoutContentConstraints(item[0]))
     if (negation !== null && negation.index <= match.index) return []
@@ -432,7 +435,7 @@ function isExternalNotice(kind: string): boolean { return kind === 'agent-messag
 
 /** Existing-event fold; it adds no Session vocabulary or model-supplied authorization. */
 export const videoGenerationIntentProjection = {
-  key: 'videoGenerationIntent', stateVersion: 16, stateSchema,
+  key: 'videoGenerationIntent', stateVersion: 17, stateSchema,
   init: (header, inherited) => ({ inherited, delegated: header.origin === 'subagent', turn: 0,
     nativeHeads: [], requests: [], calls: [], evidence: [], continuedQuestions: [] }),
   apply(state, event) {

@@ -48,6 +48,7 @@ interface NativePreferenceScenario {
   catalog: MediaV2Catalog
   initial: { image: MediaPreferenceSelection | null; video: MediaPreferenceSelection | null }
   later: { image: MediaPreferenceSelection | null; video: MediaPreferenceSelection | null }
+  humanText?: string
 }
 
 async function boot(script: StreamChunk[][], scenario?: NativePreferenceScenario) {
@@ -131,7 +132,7 @@ async function boot(script: StreamChunk[][], scenario?: NativePreferenceScenario
   }
   const message = scenario === undefined
     ? createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: humanText }] })
-    : await admit('native-first-rpc', '按我的原生创作偏好处理参考图片和视频；先读取参数并核对免费报价，不要生成。')
+    : await admit('native-first-rpc', scenario.humanText ?? '按我的原生创作偏好处理参考图片和视频；先读取参数并核对免费报价，不要生成。')
   if (scenario !== undefined) await save(scenario.later)
   agent.followup(message)
   await agent.whenIdle()
@@ -280,4 +281,65 @@ it('keeps native preferences frozen to each human RPC through the normal Loader 
   expect(f.calls.filter(call => call.method === 'POST')).toEqual([{ path: '/v1/media-v2/quotes', method: 'POST' }])
   expect(f.calls.some(call => /generations|\/tasks|\/assets/u.test(call.path))).toBe(false)
   expect(f.adapter.requests[0]?.tools?.some(tool => tool.name === 'generate_image' || tool.name === 'generate_video')).toBe(false)
+})
+
+it('lists current human output requirements separately from unchanged saved native choices without a quote or generation', async () => {
+  const catalog: MediaV2Catalog = { capabilities: { media_generation_v2: true, quote_required: true,
+    durable_operation_receipt: true, all_artifacts: true }, credits_per_yuan: 1000, models: [{
+    id: 'native-current-image', display_name: 'Current image', kind: 'image', enabled: true, model_version: 'image-v1',
+    parameters_schema: { type: 'object', properties: { aspect_ratio: { type: 'string', enum: ['16:9', '9:16'] },
+      resolution: { type: 'string', enum: ['2K', '4K'] } } }, asset_fields: [],
+    intents: [{ id: 'text', label: 'Text', requires_assets: false }],
+    pricing: { display: 'Exact quote', quote_required: true, credits_per_yuan: 1000 },
+  }, {
+    id: 'native-current-video', display_name: 'Current video', kind: 'video', enabled: true, model_version: 'video-v1',
+    parameters_schema: { type: 'object', properties: { aspect_ratio: { type: 'string', enum: ['16:9', '9:16'] },
+      duration: { type: 'string', enum: ['15', '30'] } } }, asset_fields: [],
+    intents: [{ id: 'text', label: 'Text', requires_assets: false }],
+    pricing: { display: 'Exact quote', quote_required: true, credits_per_yuan: 1000 },
+  }] }
+  const initial: NativePreferenceScenario['initial'] = {
+    image: { model: 'native-current-image', parameters: {}, native: { schema_version: 1,
+      model_version: 'image-v1', parameters: { aspect_ratio: '16:9', resolution: '2K' } } },
+    video: { model: 'native-current-video', parameters: {}, native: { schema_version: 1,
+      model_version: 'video-v1', parameters: { aspect_ratio: '16:9', duration: '30' } } },
+  }
+  const f = await boot([toolCallResponse('human-requirements', 'list_media_models_v2', {}),
+    textResponse('已区分本轮输出要求和保留偏好，没有报价或生成。'),
+    toolCallResponse('two-modalities', 'list_media_models_v2', {}),
+    textResponse('图片和视频分别保留本次比例，没有报价或生成。'),
+    toolCallResponse('conflicting-requirements', 'list_media_models_v2', {}),
+    textResponse('本次比例不明确，等待澄清，没有报价或生成。')], {
+    catalog, initial, later: initial,
+    humanText: '生成一张竖版图片，九比十六，4K；生成一条15秒竖屏视频。',
+  })
+  const tool = f.agent.session.snapshotEvents().find(event => event.type === 'tool/result')
+  const content = tool?.type === 'tool/result' ? tool.data.message.content[0] : undefined
+  if (content?.type !== 'text') throw new Error('Missing native catalog result')
+  const result = mediaV2Object(JSON.parse(content.text))
+  expect(result.chat_preferences).toEqual({ state: 'selected', ...initial })
+  expect(result.human_parameters).toEqual({ image: { size: '9:16', resolution: '4K', count: 1 },
+    video: { ratio: '9:16', seconds: 15 } })
+  expect(result.models).toHaveLength(catalog.models.length)
+  for (const model of catalog.models) expect(result.models).toContainEqual(expect.objectContaining({ id: model.id }))
+  expect(f.calls).toEqual([{ path: '/v1/media-v2/models', method: 'GET' }])
+  expect(f.quotations).toEqual([])
+  expect((await f.store.read(f.scope)).image).toEqual(initial.image)
+  expect((await f.store.read(f.scope)).video).toEqual(initial.video)
+  f.agent.followup(await f.admit('native-two-modalities-rpc', '生成9:16图片和16:9视频'))
+  await f.agent.whenIdle()
+  const mixedTool = f.agent.session.snapshotEvents().filter(event => event.type === 'tool/result').at(-1)
+  const mixedContent = mixedTool?.data.message.content[0]
+  if (mixedContent?.type !== 'text') throw new Error('Missing mixed-modality native catalog result')
+  expect(JSON.parse(mixedContent.text)).toMatchObject({ status: 'listed', human_parameters: {
+    image: { size: '9:16' }, video: { ratio: '16:9' },
+  } })
+  f.agent.followup(await f.admit('native-conflicting-rpc', '生成视频，9:16还是16:9'))
+  await f.agent.whenIdle()
+  const lastTool = f.agent.session.snapshotEvents().filter(event => event.type === 'tool/result').at(-1)
+  const lastContent = lastTool?.data.message.content[0]
+  if (lastContent?.type !== 'text') throw new Error('Missing native clarification result')
+  expect(JSON.parse(lastContent.text)).toMatchObject({ status: 'needs_clarification', code: 'SPECIFICATION_REQUIRED', stage: 'catalog' })
+  expect(f.calls).toEqual(Array.from({ length: 3 }, () => ({ path: '/v1/media-v2/models', method: 'GET' })))
+  expect(f.quotations).toEqual([])
 })

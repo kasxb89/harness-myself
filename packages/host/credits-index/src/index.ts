@@ -1595,11 +1595,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     exec: ToolRunContext, kind: 'image' | 'video', args: T, context?: MediaRequestSelectionContext,
   ): Promise<T & { readonly model?: string }> => {
     const requested = typeof args.model === 'string' ? { ...args, model: canonicalMediaModelId(kind, args.model) } : args
+    let currentScope: string | undefined
     const needed = await needsMediaRequestSelectionCatalog(exec, kind, async () => {
       const local = await store.read()
-      return local?.token === undefined ? undefined : mediaPreferencesScope(apiBaseUrl, local.account.id)
+      currentScope = local?.token === undefined ? undefined : mediaPreferencesScope(apiBaseUrl, local.account.id)
+      return currentScope
     })
-    if (!needed) return requested
+    if (!needed) return resolveMediaRequestSelection(exec, kind, requested, [], currentScope ?? '', context)
     const session = await liveSession()
     if (session?.token === undefined) throw new CreativeError('UNAUTHORIZED', 409, '请先登录后生成。')
     const models = await readPreferenceCatalog(session, exec.signal)

@@ -113,7 +113,9 @@ it('saves personal image and video defaults, restores them after reload and mark
   const browser = await chromium.launch(); cleanup.browser = () => browser.close()
   const page = await browser.newPage({ locale: ZH_BROWSER_LOCALE, viewport: { width: 1440, height: 1000 }, colorScheme: 'light' })
   const tripwire = watchConsole(page)
-  const evidenceBase = fileURLToPath(new URL('../../../.artifacts/', import.meta.url)); await mkdir(evidenceBase, { recursive: true })
+  const evidenceBase = process.env.DSH_MEDIA_PREFERENCES_EVIDENCE_DIRECTORY
+    ?? fileURLToPath(new URL('../../../.artifacts/', import.meta.url))
+  await mkdir(evidenceBase, { recursive: true })
   const evidence = await mkdtemp(join(evidenceBase, 'chat-media-preferences-'))
   await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
   await connectFreshWorkspaceZh(page, scaffold.workspaceCwd)
@@ -136,9 +138,14 @@ it('saves personal image and video defaults, restores them after reload and mark
     const model = editor.getByRole('button', { name: `${candidate.displayName} ${candidate.id}`, exact: true })
     await model.click()
     expect(await model.innerText()).toContain(unit)
+    const advanced = editor.locator('details')
+    expect(await advanced.getAttribute('open')).toBe(null)
+    await page.screenshot({ path: join(evidence, `${kind}-model-only.png`), animations: 'disabled' })
+    await advanced.locator('summary').click()
+    expect(await advanced.getAttribute('open')).not.toBe(null)
     const spec = candidate.params.specifications?.[0]
     for (const [field, label] of [['size', '尺寸'], ['resolution', '分辨率'], ['ratio', '画幅'],
-      ['seconds', '单段时长'], ['quality', '质量'], ['mode', '模式']] as const) {
+      ['seconds', '默认视频时长'], ['quality', '质量'], ['mode', '模式']] as const) {
       if (spec?.[field] === undefined) continue
       const select = editor.getByRole('combobox', { name: label, exact: true })
       if (await select.count() > 0 && await select.isEnabled()) await select.selectOption(JSON.stringify(spec[field]))
@@ -148,6 +155,9 @@ it('saves personal image and video defaults, restores them after reload and mark
     expect(draftPrice).not.toContain('待核价')
     draftPrices[kind] = draftPrice
     await page.screenshot({ path: join(evidence, `${kind}-light.png`), animations: 'disabled' })
+    await advanced.locator('summary').click()
+    expect(await advanced.getAttribute('open')).toBe(null)
+    await expect.poll(() => editor.getByRole('button', { name: '保存', exact: true }).isEnabled()).toBe(true)
   }
   await editor.getByRole('tab', { name: '图片', exact: true }).click()
   expect(await editor.getByRole('button', { name: `${chosen.image.displayName} ${chosen.image.id}`, exact: true })
@@ -201,6 +211,8 @@ it('saves personal image and video defaults, restores them after reload and mark
   await restored.getByRole('tab', { name: '视频', exact: true }).click()
   await expect.poll(() => restored.getByRole('button', { name: `${chosen.video.displayName} ${chosen.video.id}`, exact: true })
     .getAttribute('aria-pressed'), { timeout: 10_000 }).toBe('true')
+  expect(await restored.locator('details').getAttribute('open')).toBe(null)
+  expect(await restored.getByText('已保留自定义参数', { exact: true }).count()).toBe(1)
   await restored.getByRole('button', { name: '取消', exact: true }).click()
   await restored.waitFor({ state: 'detached' })
   const collapsePreview = page.getByRole('button', { name: '收起右侧边栏', exact: true })
@@ -219,6 +231,12 @@ it('saves personal image and video defaults, restores them after reload and mark
     expect(rect!.y).toBeGreaterThanOrEqual(0); expect(rect!.y + rect!.height).toBeLessThanOrEqual(900)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     geometry.push({ theme, width, rect }); await page.screenshot({ path: join(evidence, `${theme}-${String(width)}.png`), animations: 'disabled' })
+    const summary = dialog.locator('details summary')
+    await summary.focus(); await summary.press('Enter')
+    expect(await dialog.locator('details').getAttribute('open')).not.toBe(null)
+    await page.screenshot({ path: join(evidence, `${theme}-${String(width)}-advanced.png`), animations: 'disabled' })
+    await summary.press('Space')
+    expect(await dialog.locator('details').getAttribute('open')).toBe(null)
     await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached' })
     if (width === 580) await page.screenshot({ path: join(evidence, 'composer-580-closed.png'), animations: 'disabled' })
   }

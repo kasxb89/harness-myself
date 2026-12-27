@@ -114,8 +114,51 @@ export async function registerMediaRequestSelection(
 
 function unquoted(text: string): string {
   return text.normalize('NFKC').replaceAll(/"[^"\n]*"|'[^'\n]*'|“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》|`[^`\n]*`/gu, '')
-    .split(/[，,。；;\n]/u).filter(clause => !/不要|不需|无需|不用|而非|不是/u.test(clause)
-      && !/^\s*(?:这(?:张|幅|段|份|个)?|该)?参考(?:图片?|视频|素材)(?:的)?\s*[:：]?\s*(?:来自|来源|由|是|为|使用|采用|用|尺寸|分辨率|比例|质量|品质|模式)/u.test(clause)).join('，')
+    .split(/[，,。；;\n]/u).filter(clause => !/不要|不需|无需|不用|而非|不是/u.test(clause)).map((clause) => {
+      const reference = /^\s*(?:这(?:张|幅|段|份|个)?|该)?参考(?:图片?|视频|素材)/u.exec(clause)
+      if (reference === null) return clause
+      const rest = clause.slice(reference[0].length), command = /生成|制作|创作|输出|绘制/u.exec(rest)
+      if (command === null || !/^\s*[:：]?\s*(?:的(?:风格|构图|镜头|色调|光线|动作|节奏))?\s*(?:(?:请|帮我|据此|再|然后|接着|来|并)\s*)?$/u
+        .test(rest.slice(0, command.index))) return ''
+      const output = rest.slice(command.index)
+      return /视频|成片|短片|图片|图像|照片|海报/u.test(output) ? output : ''
+    }).filter(clause => !/^\s*(?:请|帮我)?\s*(?:比较|对比|分析|解释|查看|查询|列出|示例|例如|假如|如果|compare\b|list\b|show\b)/iu.test(clause)).join('，')
+}
+
+const spokenRatios: Readonly<Record<string, string>> = {
+  一比一: '1:1', 十六比九: '16:9', 九比十六: '9:16', 四比三: '4:3', 三比四: '3:4', 二十一比九: '21:9',
+}
+const orientationRatios: Readonly<Record<string, string>> = {
+  横屏: '16:9', 横版: '16:9', 竖屏: '9:16', 竖版: '9:16', 方形: '1:1', 正方形: '1:1',
+}
+
+function outputAspectRatios(value: string, kind: 'image' | 'video'): string[] {
+  const ratios: string[] = []
+  const output = kind === 'image' ? /^(?:的)?(?:图片|图像|照片|海报|画)/u : /^(?:的)?(?:视频|成片|短片)/u
+  for (const clause of value.split('，')) {
+    const contentBefore = (start: number): boolean => {
+      const before = clause.slice(0, start)
+      if (/台词|字幕|对白|标题|片名|名为|名叫|画面(?:里|中)|内容(?:为|是|描述)/u.test(before)) return true
+      const request = before.split(/生成|制作|创作|输出|绘制/gu).at(-1) ?? before
+      return /参考|素材/u.test(request)
+    }
+    for (const match of clause.matchAll(/(?<!\d)(\d+)\s*(?:[:：]|比)\s*(\d+)(?!\d)/gu)) {
+      if (!contentBefore(match.index)) ratios.push(String(match[1]) + ':' + String(match[2]))
+    }
+    for (const match of clause.matchAll(/(?<![一二两三四五六七八九十百])(?:二十一比九|十六比九|九比十六|一比一|四比三|三比四)(?![一二两三四五六七八九十百])/gu)) {
+      const ratio = spokenRatios[match[0]]
+      if (ratio !== undefined && !contentBefore(match.index)) ratios.push(ratio)
+    }
+    for (const match of clause.matchAll(/正方形|方形|横屏|横版|竖屏|竖版/gu)) {
+      if (contentBefore(match.index)) continue
+      const before = clause.slice(0, match.index), after = clause.slice(match.index + match[0].length).trim()
+      const explicit = output.test(after) || /(?:画幅|比例|宽高比|长宽比|改成|改为|换成|调整为|输出)\s*(?:为|是|[:：])?\s*$/u.test(before)
+        || before.trim() === '' && /^(?:吧)?[。.!！]?$/u.test(after)
+      const ratio = orientationRatios[match[0]]
+      if (explicit && ratio !== undefined) ratios.push(ratio)
+    }
+  }
+  return [...new Set(ratios)]
 }
 
 function imageQuantityReply(text: string): RegExpExecArray | null {
@@ -134,11 +177,16 @@ function humanFields(
   text: string, kind: 'image' | 'video', models: readonly ModelCapability[],
 ): { model?: string; parameters: Record<string, string | number | boolean> } {
   let modality: 'image' | 'video' | undefined
-  const clauses = unquoted(text).split(/[，,。；;\n]/u).filter((clause) => {
-    if (/(?:生成|制作|创作|输出|做).*?(?:视频|成片|短片)/u.test(clause)) modality = 'video'
-    else if (/(?:生成|制作|创作|输出|绘制|画).*?(?:图片|照片|图像)/u.test(clause)) modality = 'image'
-    return modality === undefined || modality === kind
-  })
+  const clauses = unquoted(text).split(/[，,。；;\n]/u)
+    .flatMap(clause => clause.split(/(?<=图片|照片|图像|海报|视频|成片|短片)\s*(?:和|以及|并且|同时)\s*/u)).filter((clause) => {
+      if (/(?:生成|制作|创作|输出|做).*?(?:视频|成片|短片)/u.test(clause)) modality = 'video'
+      else if (/(?:生成|制作|创作|输出|绘制|画).*?(?:图片|照片|图像)/u.test(clause)) modality = 'image'
+      else if (/^\s*(?:[0-9一二两三四五六七八九十]|横屏|横版|竖屏|竖版|正方形|方形)/u.test(clause)) {
+        if (/(?:视频|成片|短片)\s*(?:吧)?$/u.test(clause)) modality = 'video'
+        else if (/(?:图片|照片|图像|海报)\s*(?:吧)?$/u.test(clause)) modality = 'image'
+      }
+      return modality === undefined || modality === kind
+    })
   const value = clauses.join('，')
   const selected = models.filter(model => model.kind === kind && [model.id, model.displayName,
     ...model.id === 'MiniMax-H3' ? ['H3', 'mt-MiniMax-H3'] : []].some((name) => {
@@ -153,8 +201,10 @@ function humanFields(
     return false
   }))
   const parameters: Record<string, string | number | boolean> = {}
-  const ratios = [...value.matchAll(/(?<!\d)(\d+\s*[:：]\s*\d+)(?!\d)/gu)].map(match => match[1]?.replaceAll(/\s|：/gu, character => character === '：' ? ':' : '')).filter(item => item !== undefined)
-  if (new Set(ratios).size === 1) parameters[kind === 'image' ? 'size' : 'ratio'] = ratios[0] ?? ''
+  const ratios = outputAspectRatios(value, kind)
+  if (ratios.length > 1) throw new CreativeError('SPECIFICATION_REQUIRED', 409,
+    '本次画幅要求不一致，请明确选择一种输出比例；原偏好和素材已保留，尚未提交生成。')
+  if (ratios[0] !== undefined) parameters[kind === 'image' ? 'size' : 'ratio'] = ratios[0]
   const resolutions = [...value.matchAll(/(?<![a-z0-9._/-])(?:\d+[pk]|\d+\s*[x×]\s*\d+)(?![a-z0-9._/-])/giu)].map(match => match[0].replaceAll(/\s/gu, '').replace('×', 'x'))
   if (new Set(resolutions).size === 1 && resolutions[0] !== undefined) {
     const resolution = resolutions[0]
@@ -267,17 +317,15 @@ function requestChoiceInputsOf(
   const snapshot = human?.requestId === undefined ? undefined : state.selections[human.requestId]
   if (human === undefined) return undefined
   const revision = intent.humanRevision === undefined ? undefined : state.humans.find(value => value.seq === intent.humanRevision?.seq)
-  if (snapshot === undefined) {
-    // Empty preferences produce no snapshot. Only an explicit, attributed quantity correction
-    // enters this path. Do not select a model or reconstruct unrelated old parameters.
-    if (kind !== 'image' || revision === undefined || imageQuantityReply(revision.text) === null) return undefined
-    return { snapshot, human, revision, parameters: humanFields(revision.text, kind, models).parameters }
-  }
   const original = humanFields(human.text, kind, models)
   const latest = revision === undefined ? original : humanFields(revision.text, kind, models)
   const requestedModel = kind === 'video' ? intent.requestedModel ?? latest.model ?? original.model : latest.model ?? original.model
   const explicitModel = requestedModel === undefined ? undefined : canonicalMediaModelId(kind, requestedModel)
   const parameters = { ...original.parameters, ...latest.parameters }
+  const personal = snapshot?.state === 'selected' && snapshot[kind] !== null
+  if (!personal && (kind !== 'image' || revision === undefined || imageQuantityReply(revision.text) === null)) delete parameters.count
+  if (snapshot === undefined && explicitModel === undefined && Object.keys(parameters).length === 0
+    && (kind !== 'video' || intent.requestedDurationSeconds === undefined)) return undefined
   if (kind === 'video') {
     // A multiplication in a timed revision such as 2×15 describes works and seconds, never pixel dimensions.
     const factors = videoTimingFactors((revision ?? human).text)
@@ -297,7 +345,7 @@ export interface MediaRequestModelChoice {
 
 function modelChoiceOf(inputs: RequestChoiceInputs, kind: 'image' | 'video', scope: string): MediaRequestModelChoice | undefined {
   const { snapshot, explicitModel, parameters } = inputs
-  if (snapshot === undefined) return undefined
+  if (snapshot === undefined) return explicitModel === undefined ? undefined : { model: explicitModel, parameters, source: 'human' }
   if (snapshot.state === 'unavailable') {
     if (explicitModel !== undefined && snapshot.code !== 'ACCOUNT_CHANGED') return { model: explicitModel, parameters, source: 'human' }
     throw new CreativeError(snapshot.code, 409, '本次提交的图片或视频偏好暂时无法确认，请刷新偏好后重新提出生成要求；本次未提交生成。')
@@ -340,8 +388,10 @@ Readonly<Record<string, string | number | boolean>> {
   const human = state?.humans.find(value => value.seq === intent?.grant.sourceSeq)
   if (human === undefined) return {}
   const revision = state?.humans.find(value => value.seq === intent?.humanRevision?.seq)
-  return { ...humanFields(human.text, kind, models).parameters,
+  const parameters = { ...humanFields(human.text, kind, models).parameters,
     ...revision === undefined ? {} : humanFields(revision.text, kind, models).parameters }
+  if (kind === 'video' && intent?.requestedDurationSeconds !== undefined) parameters.seconds = intent.requestedDurationSeconds
+  return parameters
 }
 
 /**
@@ -427,8 +477,7 @@ export function resolveMediaRequestSelection<T extends Readonly<Record<string, u
   }
   if (kind === 'video' && context?.videoProject !== true) {
     const duration = videoGenerationIntentOf(exec)?.requestedDurationSeconds ?? humanVideoDurationSeconds(revision?.text ?? human.text)
-    if (duration !== undefined && selectedCapability !== undefined && 'durations' in selectedCapability.params
-      && selectedCapability.params.durations.includes(duration)) explicit.seconds = duration
+    if (duration !== undefined) explicit.seconds = duration
   }
   if (typeof explicit.resolution === 'string' && selectedCapability !== undefined && 'resolutions' in selectedCapability.params) {
     const requested = explicit.resolution
@@ -450,7 +499,9 @@ export function resolveMediaRequestSelection<T extends Readonly<Record<string, u
 
   const preference = snapshot?.state === 'selected' ? snapshot[kind] : null
   if (preference === null || explicitModel !== undefined && explicitModel !== preference.model) {
-    if (explicitModel !== undefined) validateMediaPreference(kind, { model: explicitModel, parameters: explicit }, models)
+    if (explicitModel !== undefined && models.length > 0) {
+      validateMediaPreference(kind, { model: explicitModel, parameters: explicit }, models)
+    }
     const selected: Record<string, unknown> = {
       ...requestArgs, ...explicitModel === undefined ? {} : { model: explicitModel }, ...explicit,
     }

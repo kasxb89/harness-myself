@@ -78,6 +78,7 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
     image: null, video: null,
   })
   const [search, setSearch] = useState({ image: '', video: '' })
+  const [advanced, setAdvanced] = useState({ image: false, video: false })
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -106,6 +107,8 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
   const blocked = kinds.find(target => changed[target] && statuses[target] !== 'valid')
   const dirty = changed.image || changed.video
   const selection = choices[kind]
+  const hasCustomParameters = selection !== null && (Object.keys(selection.native?.parameters ?? selection.parameters).length > 0
+    || selection.native?.intent !== undefined)
   const models = state.catalog?.[kind] ?? []
   const currentModel = models.find(model => model.id === selection?.model)
   const defaultModel = state.catalog?.defaults[kind]
@@ -181,6 +184,7 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
         setNativeValidity({ image: null, video: null })
         setEditor(state.saved === null ? null : { revision: state.saved.revision, baseline: saved, choices: saved })
         setSearch({ image: '', video: '' }); setOpen(true); void loadCatalog()
+        setAdvanced({ image: false, video: false })
       }}><IconSettingsOutlineRegular size={14} /><span>{t('media.entry')}</span></button>
     {open && createPortal(<MenuSurface ref={panelRef} className={css.panel} role="dialog" aria-modal="false" aria-labelledby={titleId}
       style={position ?? { visibility: 'hidden' }}>
@@ -213,42 +217,52 @@ function MediaPreferenceEditor({ useMediaPreferences, loadCatalog, savePreferenc
           {models.length > 0 && !models.some(model => `${model.displayName} ${model.id}`.toLowerCase().includes(search[kind].toLowerCase().trim())) && <p className={css.note}>{t('media.noResults')}</p>}
           {directory !== null && models.length === 0 && <p className={css.note}>{t('media.noModels')}</p>}
         </div>
+        <p className={css.note}>{t('media.modelOnlyHint')}</p>
         <p className={css.currentPrice} role="status">{currentPrice}</p>
         {selection !== null && statuses[kind] === 'unavailable' && <p className={css.warning} role="status">{t('media.unavailable', { model: selection.model })}</p>}
-        {currentModel !== undefined && selection !== null && <div className={css.parameters}>
-          {currentModel.native !== undefined ? <MediaV2Composer kind={kind} accountKey={state.identity}
-            language={t('media.price.locale').startsWith('zh') ? 'zh' : 'en'} onExit={close}
-            preferences={{ model: currentModel.native, parameters: selection.native?.parameters ?? selection.parameters,
-              ...selection.native?.intent === undefined ? {} : { intent: selection.native.intent },
-              disabled: state.saving, onChange: nativeChange,
-              onValidity: (valid) => {
-                setNativeValidity((previous) => {
-                  const result = previous[kind]
-                  return result?.model === currentModel && result.selection === selection && result.valid === valid
-                    ? previous : { ...previous, [kind]: { model: currentModel, selection, valid } }
-                })
-              },
-            }} /> : preferenceFields(currentModel, selection.parameters).map(field => <label key={field.key} className={css.field}>
-            <span>{t(labels[field.key])}</span>
-            {field.key === 'seed' || field.key === 'count' ? <PreferenceNumber fieldKey={field.key} type="number"
-              min={field.key === 'count' ? 1 : Number.MIN_SAFE_INTEGER} max={field.maximum ?? Number.MAX_SAFE_INTEGER} step={1}
-              value={typeof selection.parameters[field.key] === 'number' ? Number(selection.parameters[field.key]) : ''}
-              aria-label={t(labels[field.key])} placeholder={field.maximum === 1 ? t('media.fixed', { value: 1 }) : t('media.unspecified')}
-              disabled={state.saving || field.maximum === 1 && selection.parameters[field.key] === undefined}
-              change={change} />
-              : <select aria-label={t(labels[field.key])} value={selection.parameters[field.key] === undefined ? '' : JSON.stringify(selection.parameters[field.key])}
-                disabled={state.saving || field.values.length === 1 && selection.parameters[field.key] === undefined}
-                onChange={(event) => {
-                  const option = field.values.find(value => JSON.stringify(value) === event.target.value)
-                  change(field.key, option)
-                }}>
-                <option value="">{field.values.length === 1 ? t('media.fixed', { value: String(field.values[0]) }) : t('media.unspecified')}</option>
-                {field.values.map(value => <option key={JSON.stringify(value)} value={JSON.stringify(value)}>{typeof value === 'boolean' ? t(value ? 'media.enabled' : 'media.disabled') : field.key === 'seconds' ? t('media.seconds', { value }) : String(value)}</option>)}
-                {selection.parameters[field.key] !== undefined && !field.values.some(value => value === selection.parameters[field.key]) && <option value={JSON.stringify(selection.parameters[field.key])}>{t('media.invalidValue', { value: String(selection.parameters[field.key]) })}</option>}
-              </select>}
-          </label>)}
-          <Button size="sm" disabled={state.saving} onClick={clearParameters}>{t('media.clearParameters')}</Button>
-        </div>}
+        {statuses[kind] === 'invalid' && <p className={css.warning} role="status">{t('media.advancedInvalid')}</p>}
+        {currentModel !== undefined && selection !== null && <details key={`${kind}:${currentModel.id}`} className={css.advanced}
+          open={advanced[kind] || statuses[kind] === 'invalid'}>
+          <summary className={css.advancedSummary} onClick={(event) => {
+            event.preventDefault()
+            if (statuses[kind] !== 'invalid') setAdvanced(previous => ({ ...previous, [kind]: !previous[kind] }))
+          }}><span>{t('media.advanced')}</span>
+            {hasCustomParameters && <small>{t('media.customParameters')}</small>}</summary>
+          <div className={css.parameters}>
+            {currentModel.native !== undefined ? <MediaV2Composer kind={kind} accountKey={state.identity}
+              language={t('media.price.locale').startsWith('zh') ? 'zh' : 'en'} onExit={close}
+              preferences={{ model: currentModel.native, parameters: selection.native?.parameters ?? selection.parameters,
+                ...selection.native?.intent === undefined ? {} : { intent: selection.native.intent },
+                disabled: state.saving, onChange: nativeChange,
+                onValidity: (valid) => {
+                  setNativeValidity((previous) => {
+                    const result = previous[kind]
+                    return result?.model === currentModel && result.selection === selection && result.valid === valid
+                      ? previous : { ...previous, [kind]: { model: currentModel, selection, valid } }
+                  })
+                },
+              }} /> : preferenceFields(currentModel, selection.parameters).map(field => <label key={field.key} className={css.field}>
+              <span>{t(labels[field.key])}</span>
+              {field.key === 'seed' || field.key === 'count' ? <PreferenceNumber fieldKey={field.key} type="number"
+                min={field.key === 'count' ? 1 : Number.MIN_SAFE_INTEGER} max={field.maximum ?? Number.MAX_SAFE_INTEGER} step={1}
+                value={typeof selection.parameters[field.key] === 'number' ? Number(selection.parameters[field.key]) : ''}
+                aria-label={t(labels[field.key])} placeholder={field.maximum === 1 ? t('media.fixed', { value: 1 }) : t('media.unspecified')}
+                disabled={state.saving || field.maximum === 1 && selection.parameters[field.key] === undefined}
+                change={change} />
+                : <select aria-label={t(labels[field.key])} value={selection.parameters[field.key] === undefined ? '' : JSON.stringify(selection.parameters[field.key])}
+                  disabled={state.saving || field.values.length === 1 && selection.parameters[field.key] === undefined}
+                  onChange={(event) => {
+                    const option = field.values.find(value => JSON.stringify(value) === event.target.value)
+                    change(field.key, option)
+                  }}>
+                  <option value="">{field.values.length === 1 ? t('media.fixed', { value: String(field.values[0]) }) : t('media.unspecified')}</option>
+                  {field.values.map(value => <option key={JSON.stringify(value)} value={JSON.stringify(value)}>{typeof value === 'boolean' ? t(value ? 'media.enabled' : 'media.disabled') : field.key === 'seconds' ? t('media.seconds', { value }) : String(value)}</option>)}
+                  {selection.parameters[field.key] !== undefined && !field.values.some(value => value === selection.parameters[field.key]) && <option value={JSON.stringify(selection.parameters[field.key])}>{t('media.invalidValue', { value: String(selection.parameters[field.key]) })}</option>}
+                </select>}
+            </label>)}
+            <Button size="sm" disabled={state.saving} onClick={clearParameters}>{t('media.clearParameters')}</Button>
+          </div>
+        </details>}
       </div>
       <div className={css.footer}>
         {blocked !== undefined && directory !== null && (statuses[blocked] !== 'pending' || blocked !== kind)

@@ -351,14 +351,13 @@ it('records new published models and same-version capacities across settings, pr
   })
   try {
     await page.goto(host.webUrl, { waitUntil: 'load' })
-    await page.getByRole('button', { name: '继续', exact: true }).click()
     await page.locator('[data-composer-input]').last().waitFor()
     const refresh = async (): Promise<void> => {
       const result = await host.remote('llm/discoverModels', { settingsNs: 'llm-pi-ai', request: { provider: 'yunshu-local', baseURL: `${origin}/v1` } })
       discoveryResults.push({ phase, result })
     }
     const catalog = async (): Promise<Row> => {
-      lastCatalog = object(await host.remote('session/modelCatalog', {}))
+      lastCatalog = object(await host.remote('models/catalog', {}))
       if (evidence !== undefined) await writeFile(join(evidence, 'host-output.log'), readHostOutput())
       return lastCatalog
     }
@@ -401,6 +400,10 @@ it('records new published models and same-version capacities across settings, pr
       await editor.getByRole('tab', { name: tab, exact: true }).click()
       await editor.getByRole('textbox', { name: '搜索型号', exact: true }).fill(text(id))
       await editor.getByRole('button', { name: `${text(candidate.displayName)} ${text(id)}`, exact: true }).click()
+      const advanced = editor.locator('details')
+      expect(await advanced.getAttribute('open')).toBe(null)
+      await advanced.locator('summary').click()
+      expect(await advanced.getAttribute('open')).not.toBe(null)
       const specs = object(candidate.params).specifications as unknown[]
       const spec = object(specs[0])
       chosenSpecifications.set(kind, spec)

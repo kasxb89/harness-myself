@@ -7,7 +7,7 @@ import type { JobId, JobOutcome } from '@deepseek-ai/dsh-jobs'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { MediaV2Client, MediaV2Error, mediaV2Failure, type MediaV2FailureStage, type MediaV2Account, type MediaV2Record, type MediaV2UploadSource, type MediaV2PlanOrigin, type MediaV2PlanTarget } from './media-v2-client.ts'
 import { mediaV2TaskComplete, type MediaV2Model } from './media-v2-protocol.ts'
-import { mediaRequestSelectionOf } from './media-request-selection.ts'
+import { mediaHumanRequestParametersOf, mediaRequestSelectionOf } from './media-request-selection.ts'
 import { hasCurrentHumanRequest, videoGenerationIntentOf, type VideoGenerationIntent } from './video-generation-intent.ts'
 import { prepareAutomaticVideo, type AutomaticVideoChoice, type AutomaticVideoInput, type AutomaticVideoResult } from './native-video-auto.ts'
 import { CreativeError } from './creative-store.ts'
@@ -41,6 +41,9 @@ declare module '@deepseek-ai/dsh-jobs/view' { interface JobKindMap { 'media-runt
 const output = { schema: { type: 'object' as const, properties: {}, additionalProperties: true },
   render: (_args: unknown, value: Record<string, unknown>) => [{ type: 'text' as const, text: JSON.stringify(value) }] }
 function failure(error: unknown, stage: MediaV2FailureStage = 'operation'): Record<string, unknown> {
+  if (error instanceof CreativeError && error.code === 'SPECIFICATION_REQUIRED') return {
+    status: 'needs_clarification', code: error.code, stage, message: error.message,
+  }
   const observed = mediaV2Failure(error, stage)
   return { status: 'unconfirmed', code: observed.code, stage: observed.stage, message: observed.message }
 }
@@ -184,7 +187,7 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
   }
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'list_media_models_v2',
-    description: 'Read executable native image/video/audio generation and processing models, exact operation intents, complete recursive JSON schemas, finite selection_constraints, conditions, asset roles/limits and indicative pricing. This is free. For a complex native-media request, load yunshu-media-agent to coordinate the existing tools and retained plan; a simple request needs no extra planning round. Use this path for motion replication, reference video, lip-sync/avatar, super-resolution, layer decomposition and other native controls not declared by legacy image/video tools. Ordinary mode/quality values remain distinct from text/reference/frames/transform intent. Never discover support through a paid trial. Without model, return a compact overview. Then call again with the exact model ID for its full typed schema and conditions before selecting parameters; preserve nested objects, arrays, ordered frames and declared values exactly, and follow all required/conditional fields; do not put every model schema into chat context. Optional chat_preferences contains only this human request’s saved image/video choices. A choice.native carries its original typed parameters, model_version and optional intent; preserve its native field names and array order, while supplied materials and prompts belong only to this work. Never merge those fields with legacy scalar aliases or re-read later preferences for an already captured request. For new work, obtain the current model_version from exact details and check the retained choices against it; an older saved version does not authorize a quote or justify dropping selected values. Explicit new user requirements take precedence; saved preferences are candidates, not native-schema validation. Read the exact current model schema and map only its supported fields without forcing unsupported preference parameters. Follow with upload_media_asset for real materials and quote_media_operation for exact product credits.',
+    description: 'Read executable native image/video/audio generation and processing models, exact operation intents, complete recursive JSON schemas, finite selection_constraints, conditions, asset roles/limits and indicative pricing. This is free. For a complex native-media request, load yunshu-media-agent to coordinate the existing tools and retained plan; a simple request needs no extra planning round. Use this path for motion replication, reference video, lip-sync/avatar, super-resolution, layer decomposition and other native controls not declared by legacy image/video tools. Ordinary mode/quality values remain distinct from text/reference/frames/transform intent. Never discover support through a paid trial. Without model, return a compact overview. Then call again with the exact model ID for its full typed schema and conditions before selecting parameters; preserve nested objects, arrays, ordered frames and declared values exactly, and follow all required/conditional fields; do not put every model schema into chat context. Optional chat_preferences contains only this human request’s saved image/video choices. A choice.native carries its original typed parameters, model_version and optional intent; preserve its native field names and array order, while supplied materials and prompts belong only to this work. Never merge those fields with legacy scalar aliases or re-read later preferences for an already captured request. For new work, obtain the current model_version from exact details and check the retained choices against it; an older saved version does not authorize a quote or justify dropping selected values. Optional human_parameters separates this human request’s explicit image/video output requirements from saved choices. Its normalized size/ratio/seconds hints take precedence over saved defaults, but are not native field names: map them only through the exact current schema, retain unsupported or conflicting requirements as a clarification, and never copy aliases blindly into parameters. Explicit new user requirements take precedence; saved preferences are candidates, not native-schema validation. Read the exact current model schema and map only its supported fields without forcing unsupported preference parameters. Follow with upload_media_asset for real materials and quote_media_operation for exact product credits.',
     parameters: { kind: { type: 'string', enum: ['image', 'video', 'audio'] }, model: { type: 'string' } }, output,
     async execute(args, exec): Promise<Record<string, unknown>> {
       try { const catalog = await options.client.catalog(await options.capture(exec.signal), exec.signal)
@@ -192,9 +195,13 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
           && (args.model === undefined || model.id === args.model))
         if (args.model !== undefined && models.length === 0) throw new MediaV2Error('model_not_available', '当前账号没有这个型号，请保留所选型号并核对目录。', 404)
         const snapshot = mediaRequestSelectionOf(exec)
+        const humanParameters = { image: mediaHumanRequestParametersOf(exec, 'image', []),
+          video: mediaHumanRequestParametersOf(exec, 'video', []) }
+        const hasHumanParameters = Object.keys(humanParameters.image).length > 0 || Object.keys(humanParameters.video).length > 0
         return { status: 'listed', ...catalog, details_included: args.model !== undefined,
           ...snapshot === undefined ? {} : { chat_preferences: snapshot.state === 'selected'
             ? { state: 'selected', image: snapshot.image, video: snapshot.video } : { state: 'unavailable', code: snapshot.code } },
+          ...hasHumanParameters ? { human_parameters: humanParameters } : {},
           models: args.model !== undefined ? models : models.map(model => ({ id: model.id, display_name: model.display_name,
             kind: model.kind, model_version: model.model_version, enabled: model.enabled,
             ...model.description === undefined ? {} : { description: model.description },

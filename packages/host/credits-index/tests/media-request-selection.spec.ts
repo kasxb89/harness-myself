@@ -82,12 +82,12 @@ async function fixture() {
   const inspect = async (exec: ToolRunContext) => {
     const kind = exec.name === 'image' ? 'image' : 'video'
     const args = { ...callerFields }
-    const needed = await needsMediaRequestSelectionCatalog(exec, kind, async () => executionScope)
-    if (needed) catalogReads += 1
-    if (needed) choices.push(mediaRequestModelChoiceOf(exec, kind, liveModels, executionScope))
     try {
-      selections.push(needed || inspectLegacySelection ? resolveMediaRequestSelection(exec, kind, args, liveModels, executionScope,
-        { ...videoProject, ...auxiliaryImage === undefined ? {} : { auxiliaryImage } }) : args)
+      const needed = await needsMediaRequestSelectionCatalog(exec, kind, async () => executionScope)
+      if (needed) catalogReads += 1
+      if (needed) choices.push(mediaRequestModelChoiceOf(exec, kind, liveModels, executionScope))
+      selections.push(resolveMediaRequestSelection(exec, kind, args, needed || inspectLegacySelection ? liveModels : [], executionScope,
+        { ...videoProject, ...auxiliaryImage === undefined ? {} : { auxiliaryImage } }))
     } catch (error) {
       if (error instanceof CreativeError) failures.push(error)
       throw error
@@ -134,6 +134,20 @@ function sameTierVideoDurations(durations: readonly number[]) {
   })
 }
 
+function orientedModels() {
+  return preferenceModels.map((model) => {
+    if (model.id === 'image-a' && 'sizes' in model.params) return { ...model, params: { ...model.params,
+      sizes: [...model.params.sizes, '9:16'],
+      specifications: [...model.params.specifications ?? [], { size: '9:16', resolution: '2k' }],
+    } }
+    if (model.id === 'video-b' && 'durations' in model.params) return { ...model, params: { ...model.params,
+      durations: [5, 10, 15], ratios: ['16:9', '9:16'], durationByResolution: { '720P': [5, 15], '1080P': [10] },
+      specifications: [...model.params.specifications ?? [], { seconds: 15, resolution: '720P', ratio: '9:16' }],
+    } }
+    return model
+  })
+}
+
 describe('per-RPC personal media snapshots through native and nested execution', () => {
   it('uses A for RPC1 and its PTC child even after B is saved, while RPC2 uses B', async () => {
     const f = await fixture()
@@ -172,6 +186,108 @@ describe('per-RPC personal media snapshots through native and nested execution',
     expect(f.selections[0]).toEqual({ model: 'image-a', size: '16:9', resolution: '2k' })
     expect(f.choices[0]).toEqual({ model: 'image-a', parameters: { size: '16:9', resolution: '2k' }, source: 'human' })
     expect(f.selections[1]).toMatchObject({ model: 'MiniMax-H3', resolution: '768P' })
+  })
+
+  it.each(['生成15秒竖屏视频', '生成视频，时长15秒，九比十六', '生成15秒视频，比例9比16',
+    '参考图片生成15秒竖屏视频', '参考视频的风格生成15秒竖屏视频']) (
+    'applies the current human output dimensions without changing saved defaults: %s', async (human) => {
+      const f = await fixture()
+      await f.save(null, { model: 'video-b', parameters: { resolution: '1080P', seconds: 10, ratio: '16:9' } })
+      const before = await f.store.read(f.scope)
+      f.setModels(orientedModels())
+      f.setCallerFields({ model: 'video-b', seconds: 10, resolution: '1080P', ratio: '16:9' })
+      f.session.append('user/message', await f.admit('human-portrait', human), { surfaceOp: 'append' })
+      expect((await f.execute('video')).isError).not.toBe(true)
+      expect(f.selections).toEqual([{ model: 'video-b', seconds: 15, resolution: '720P', ratio: '9:16' }])
+      expect(await f.store.read(f.scope)).toEqual(before)
+    },
+  )
+
+  it.each(['生成两张竖版图片，九比十六，2k', '参考图片比例16:9，生成两张竖屏图片，2k',
+    '参考图片生成两张竖屏图片，九比十六，2k']) (
+    'reads image output orientation separately from the saved landscape and reference: %s', async (human) => {
+      const f = await fixture()
+      await f.save({ model: 'image-a', parameters: { size: '16:9', resolution: '2k' } }, null)
+      f.setModels(orientedModels())
+      f.session.append('user/message', await f.admit('human-image-portrait', human), { surfaceOp: 'append' })
+      expect((await f.execute('image')).isError).not.toBe(true)
+      expect(f.selections).toEqual([{ model: 'image-a', size: '9:16', resolution: '2k', count: 2 }])
+    },
+  )
+
+  it('uses a requested square output instead of a saved landscape image', async () => {
+    const f = await fixture()
+    await f.save({ model: 'image-a', parameters: { size: '16:9', resolution: '2k' } }, null)
+    f.session.append('user/message', await f.admit('human-square', '生成正方形图片'), { surfaceOp: 'append' })
+    expect((await f.execute('image')).isError).not.toBe(true)
+    expect(f.selections).toEqual([{ model: 'image-a', size: '1:1', resolution: '1k' }])
+  })
+
+  it('attributes distinct ratios to separately requested image and video outputs in one clause', async () => {
+    const f = await fixture()
+    await f.save({ model: 'image-a', parameters: { size: '16:9', resolution: '2k' } },
+      { model: 'video-b', parameters: { resolution: '1080P', seconds: 10, ratio: '16:9' } })
+    f.setModels(orientedModels())
+    f.session.append('user/message', await f.admit('two-output-modalities', '生成9:16图片和16:9视频'), { surfaceOp: 'append' })
+    f.setCallerFields({ model: 'image-a' })
+    expect((await f.execute('image')).isError).not.toBe(true)
+    f.setCallerFields({ model: 'video-b' })
+    expect((await f.execute('video')).isError).not.toBe(true)
+    expect(f.selections).toEqual([{ model: 'image-a', size: '9:16', resolution: '2k' },
+      { model: 'video-b', resolution: '1080P', seconds: 10, ratio: '16:9' }])
+  })
+
+  it.each(['生成视频，9:16还是16:9', '生成横屏视频，比例九比十六']) (
+    'requires clarification for conflicting output ratios instead of using a saved default: %s', async (human) => {
+      const f = await fixture()
+      await f.save(null, { model: 'video-b', parameters: { resolution: '1080P', seconds: 10, ratio: '16:9' } })
+      f.session.append('user/message', await f.admit('ambiguous-output', human), { surfaceOp: 'append' })
+      expect((await f.execute('video')).isError).toBe(true)
+      expect(f.failures[0]?.code).toBe('SPECIFICATION_REQUIRED')
+      expect(f.selections).toEqual([])
+    },
+  )
+
+  it.each(['生成竖屏视频', '生成视频，比例九比十六']) (
+    'rejects an unsupported explicit portrait rather than a landscape fallback: %s', async (human) => {
+      const f = await fixture()
+      await f.save(null, { model: 'video-b', parameters: { resolution: '1080P', seconds: 10, ratio: '16:9' } })
+      f.session.append('user/message', await f.admit('unsupported-orientation', human), { surfaceOp: 'append' })
+      expect((await f.execute('video')).isError).toBe(true)
+      expect(f.failures[0]?.code).toBe('SPECIFICATION_NOT_SUPPORTED')
+      expect(f.selections).toEqual([])
+    },
+  )
+
+  it.each(['生成风景视频，参考视频比例9:16，台词是九比十六', '参考视频比例9:16',
+    '参考图片不要生成竖屏视频', '生成风景视频，不要9:16，画面里手机是竖屏', '比较9:16和16:9的效果']) (
+    'does not infer output dimensions from reference, content, negation or a comparison: %s', async (human) => {
+      const f = await fixture()
+      await f.save(null, { model: 'video-b', parameters: { resolution: '1080P', seconds: 10, ratio: '16:9' } })
+      f.session.append('user/message', await f.admit('not-output-ratio', human), { surfaceOp: 'append' })
+      expect((await f.execute('video')).isError).not.toBe(true)
+      expect(f.selections).toEqual([{ model: 'video-b', resolution: '1080P', seconds: 10, ratio: '16:9' }])
+    },
+  )
+
+  it.each(['none', 'other-modality'] as const)('applies explicit output fields with %s preferences', async (mode) => {
+    const f = await fixture()
+    if (mode === 'other-modality') await f.save({ model: 'image-b', parameters: {} }, null)
+    f.setModels(orientedModels())
+    f.setCallerFields({ model: 'video-b', seconds: 5, resolution: '720P', ratio: '16:9' })
+    f.session.append('user/message', await f.admit('without-video-preference', '生成视频，时长15秒，竖屏'), { surfaceOp: 'append' })
+    expect((await f.execute('video')).isError).not.toBe(true)
+    expect(f.selections).toEqual([{ model: 'video-b', seconds: 15, resolution: '720P', ratio: '9:16' }])
+    expect(f.catalogReads()).toBe(0)
+  })
+
+  it.each([0, 1.5, 2])('keeps an initial tool count %s subject to the normal generation validator', async (count) => {
+    const f = await fixture()
+    f.setCallerFields({ model: 'image-b', count })
+    f.session.append('user/message', await f.admit('initial-image-count', '生成一张图片'), { surfaceOp: 'append' })
+    await f.execute('image')
+    expect(f.selections).toEqual([{ model: 'image-b', count }])
+    expect(f.catalogReads()).toBe(0)
   })
 
   it.each(['List the video models with my saved30-second preference.',

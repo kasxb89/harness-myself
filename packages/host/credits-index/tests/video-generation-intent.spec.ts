@@ -1,8 +1,9 @@
-import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { MemorySessionDataService, restoreCheckpoint, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { liveTree } from './fixtures/live-tree.ts'
 import { mediaSession } from './fixtures/session.ts'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
@@ -28,6 +29,12 @@ describe('optional human video parameter hints', () => {
     ['生成一条30秒视频，台词是为什么世界这么大', 30],
     ['生成30秒视频，不要生成字幕', 30], ['生成4秒视频，参考两条10秒视频', 4],
     ['参考视频时长10秒，生成一条30秒视频', 30],
+    ['生成视频，时长15秒', 15], ['生成视频，输出时长为三十秒', 30],
+    ['生成视频，长度：两分钟', 120], ['生成视频，视频长度15秒', 15],
+    ['生成视频，会议时长30秒', undefined], ['生成视频，字幕时长15秒', undefined],
+    ['生成视频，参考素材时长30秒', undefined],
+    ['参考图片生成15秒竖屏视频', 15], ['参考视频的风格生成一条30秒视频', 30],
+    ['参考图片是生成15秒视频的素材', undefined],
     ['生成视频，30秒以前的视频作为参考', undefined],
     ['生成视频，参考一条30秒视频、两条15秒视频', undefined],
     ['生成视频，分镜一条30秒视频、两条15秒视频', undefined],
@@ -78,6 +85,29 @@ function fold(session: Session, inherited = SessionLogOffset(0)) {
   for (const event of session.snapshotEvents()) state = videoGenerationIntentProjection.apply(state, event)
   return state
 }
+
+it('refolds a prior checkpoint to recover labeled output duration without changing retained events', async () => {
+  const session = sessionFixture()
+  session.append('turn/start', { turn: 1 })
+  const human = session.append('user/message', createUserMessage({ source: { kind: 'user' },
+    content: [{ type: 'text', text: '生成视频，时长15秒' }] }), { surfaceOp: 'append' })
+  const before = session.snapshotEvents()
+  const current = fold(session)
+  const previous = { ...current, requests: current.requests.map(({ requestedDurationSeconds: _omitted, ...value }) => value) }
+  const ctx = new Context()
+  try {
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionProjections)
+    await ctx.sessionProjections.register(videoGenerationIntentProjection)
+    const restored = restoreCheckpoint(ctx, { videoGenerationIntent: { ver: 16, seq: human.seq, val: previous } }, {
+      header: session.header, events: before, inheritedEventCount: SessionLogOffset(0), eventState: 'detached',
+    })
+    expect(restored.checkpoint.videoGenerationIntent?.val).toEqual(current)
+    expect(current.requests.at(-1)?.requestedDurationSeconds).toBe(15)
+    expect(session.snapshotEvents()).toEqual(before)
+  } finally { await ctx.fiber.dispose() }
+})
 
 it('clears active source at a new turn without new human input', () => {
   const session = sessionFixture()

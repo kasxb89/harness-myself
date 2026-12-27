@@ -27,3 +27,13 @@ exports[`compact chat media preferences > preserves both tab drafts and saves th
   ],
 }
 `;
+
+exports[`compact chat media preferences > saves a native model-only choice while advanced controls remain collapsed and mounted 1`] = `
+{
+  "advanced": "高级设置",
+  "expanded": false,
+  "hint": "只需选择模型，时长、比例等要求可在聊天中说明",
+  "model": "Native Clip",
+  "saveEnabled": true,
+}
+`;

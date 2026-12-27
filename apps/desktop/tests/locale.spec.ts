@@ -3,6 +3,14 @@ import { describe, expect, it } from 'vitest'
 import { en, formatDesktopMessage, resolveDesktopLocale, resolveDesktopStartupLocale, ja, zh, es, fr, de, ru, pt } from '../src/locale.ts'
 
 describe('desktop locale dictionaries', () => {
+  it.each([
+    ['ja', ja], ['es', es], ['fr', fr], ['de', de], ['ru', ru], ['pt', pt],
+  ] as const)('names Yunshu without renaming the DeepSeek model provider in %s', (_id, messages) => {
+    expect(messages.welcomeKeyDescription).toContain('Yunshu')
+    expect(messages.welcomeKeyDescription).toContain('DeepSeek')
+    expect(messages.welcomeKeyDescription).not.toContain('Harness')
+  })
+
   it('uses the same concise Chinese configuration error in the toast and details', () => {
     for (const message of [zh.updateConfigurationRead, zh.updateConfigurationFormat, zh.updateConfigurationChannel]) {
       expect(message).toBe('配置文件异常，更新已暂停')
