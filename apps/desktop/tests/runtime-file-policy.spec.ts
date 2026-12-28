@@ -178,6 +178,51 @@ it.each(['arm64', 'x64'])('retains only %s macOS ONNX binaries and keeps the loa
   expect(desktopRuntimeFileExclusion('other/bin/napi-v6/linux/x64/runtime.node', target, `darwin-${arch}`)).toBeUndefined()
 })
 
+it.each(['arm64', 'x64'])('copies the %s Office frame-forwarding target and retains its loader and SDK sources', (arch) => {
+  const root = mkdtempSync(join(tmpdir(), 'desktop-office-frame-target-'))
+  const source = join(root, 'source')
+  const output = join(root, 'output')
+  const target = { platform: 'darwin' as const, arch }
+  const kit = '@deepseek-ai/libreoffice-kit'
+  const files = ['frame-forwarding.node', 'libdsh_frame_forwarding_sdk.a', 'manifest.json', 'webgpu/libwebgpu_dawn.a']
+  const targets = ['darwin-arm64', 'darwin-x64', 'win32-arm64', 'win32-x64']
+  const common = ['index.mjs', 'verify.mjs', 'sdk.json', 'receipt.json', 'LICENSE', 'src/transport.cc', 'include/dsh_frame_forwarding.h']
+  const originals = new Map<string, Buffer>()
+  try {
+    for (const prefix of ['', 'outer/node_modules/']) {
+      const directory = `${prefix}${kit}/frame-forwarding`
+      const paths = [
+        ...common.map(file => `${directory}/${file}`),
+        ...targets.flatMap(cpu => files.map(file => `${directory}/prebuilds/${cpu}/${file}`)),
+      ]
+      for (const path of paths) {
+        const bytes = Buffer.from(`immutable:${path}`)
+        mkdirSync(join(source, path, '..'), { recursive: true })
+        writeFileSync(join(source, path), bytes)
+        originals.set(path, bytes)
+      }
+    }
+    cpSync(source, output, {
+      recursive: true, dereference: true,
+      filter: path => desktopRuntimeFileExclusion(relative(source, path).replaceAll('/', '\\'), target, `darwin-${arch}`) === undefined,
+    })
+    for (const [path, bytes] of originals) {
+      const prebuild = /\/frame-forwarding\/prebuilds\/([^/]+)\//u.exec(path)?.[1]
+      expect(existsSync(join(output, path)), path).toBe(prebuild === undefined || prebuild === `darwin-${arch}`)
+      expect(readFileSync(join(source, path)), path).toEqual(bytes)
+      if (prebuild === undefined || prebuild === `darwin-${arch}`) expect(readFileSync(join(output, path)), path).toEqual(bytes)
+    }
+    for (const path of [
+      `${kit}/frame-forwarding/prebuilds/README.md`,
+      `${kit}/other/prebuilds/darwin-x64/example.node`,
+      'other/frame-forwarding/prebuilds/darwin-x64/example.node',
+    ]) expect(desktopRuntimeFileExclusion(path, target, `darwin-${arch}`), path).toBeUndefined()
+    expect(desktopRuntimeFileExclusion(`${kit}/frame-forwarding/prebuilds/darwin-arm64/frame-forwarding.node`, windows, 'win32-x64')).toBeUndefined()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it('retains Linux glibc binaries and removes unused musl and other ONNX architectures', () => {
   const linux = { platform: 'linux' as const, arch: 'x64' }
   expect(desktopRuntimeFileExclusion('onnxruntime-node/bin/napi-v6/linux/arm64/onnxruntime_binding.node', linux, 'wasm')).toBeDefined()

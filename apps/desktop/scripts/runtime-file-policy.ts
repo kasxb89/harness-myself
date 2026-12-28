@@ -43,6 +43,12 @@ export function desktopRuntimeFileExclusion(
       return 'Computer Use other architecture'
     }
   }
+  if (target.platform === 'darwin' && name === '@deepseek-ai/libreoffice-kit' && entry.startsWith('frame-forwarding/prebuilds/')) {
+    const platform = packageParts[nameParts + 2]
+    if (platform !== undefined && /^(?:darwin|win32)-(?:arm64|x64)$/u.test(platform) && platform !== `darwin-${target.arch}`) {
+      return 'LibreOffice frame forwarding other platform'
+    }
+  }
   if (target.platform === 'linux' && name === '@koromix/koffi-linux-x64' && entry.startsWith('musl_x64/')) {
     return 'Koffi other libc'
   }
