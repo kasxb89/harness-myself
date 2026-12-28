@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { expect, it } from 'vitest'
@@ -104,6 +104,78 @@ it('retains native prebuilds for the selected macOS architecture', () => {
   expect(desktopRuntimeFileExclusion('node-pty/prebuilds/darwin-arm64/pty.node', mac, 'darwin-arm64')).toBeUndefined()
   expect(desktopRuntimeFileExclusion('node-pty/prebuilds/darwin-x64/pty.node', mac, 'darwin-arm64')).toBeDefined()
   expect(desktopRuntimeFileExclusion('node-pty/prebuilds/win32-x64/conpty.node', mac, 'darwin-arm64')).toBeDefined()
+})
+
+it.each(['arm64', 'x64'])('copies the whole %s Computer Use application without the other architecture', (arch) => {
+  const root = mkdtempSync(join(tmpdir(), 'desktop-cua-target-'))
+  const source = join(root, 'source')
+  const output = join(root, 'output')
+  const target = { platform: 'darwin' as const, arch }
+  const provider = '@deepseek-ai/dsh-cua-macos'
+  const bundleFiles = [
+    'current.json',
+    'generation/DSH Computer Use.app/Contents/Info.plist',
+    'generation/DSH Computer Use.app/Contents/_CodeSignature/CodeResources',
+    'generation/DSH Computer Use.app/Contents/Resources/DSHComputerUse.icns',
+    'generation/DSH Computer Use.app/Contents/MacOS/dsh-cua-native',
+    'generation/DSH Computer Use.app/Contents/Helpers/dsh-app-cast-helper',
+    'generation/DSH Computer Use.app/Contents/ticket',
+  ]
+  const originals = new Map<string, Buffer>()
+  try {
+    for (const prefix of ['', 'outer/node_modules/']) {
+      for (const cpu of ['arm64', 'x64']) {
+        for (const file of bundleFiles) {
+          const path = `${prefix}${provider}/native/bin/darwin-${cpu}/${file}`
+          const bytes = Buffer.from(`immutable:${path}`)
+          mkdirSync(join(source, path, '..'), { recursive: true })
+          writeFileSync(join(source, path), bytes)
+          if (file.includes('/MacOS/') || file.includes('/Helpers/')) chmodSync(join(source, path), 0o755)
+          originals.set(path, bytes)
+        }
+      }
+      const manifest = `${prefix}${provider}/cua-helper.json`
+      const bytes = Buffer.from('{"applications":["arm64","x64"]}')
+      writeFileSync(join(source, manifest), bytes)
+      originals.set(manifest, bytes)
+    }
+    cpSync(source, output, {
+      recursive: true, dereference: true,
+      filter: path => desktopRuntimeFileExclusion(relative(source, path), target, `darwin-${arch}`) === undefined,
+    })
+    for (const [path, bytes] of originals) {
+      const omitted = /\/native\/bin\/darwin-(arm64|x64)\//u.exec(path)?.[1]
+      expect(existsSync(join(output, path)), path).toBe(omitted === undefined || omitted === arch)
+      expect(readFileSync(join(source, path)), path).toEqual(bytes)
+      if (omitted === undefined || omitted === arch) {
+        expect(readFileSync(join(output, path)), path).toEqual(bytes)
+        expect(statSync(join(output, path)).mode & 0o777, path).toBe(statSync(join(source, path)).mode & 0o777)
+      }
+    }
+    expect(desktopRuntimeFileExclusion(`${provider}/native/bin/darwin-notes/README.md`, target, `darwin-${arch}`)).toBeUndefined()
+    expect(desktopRuntimeFileExclusion('other/native/bin/darwin-x64/example', target, `darwin-${arch}`)).toBeUndefined()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.each(['arm64', 'x64'])('retains only %s macOS ONNX binaries and keeps the loader and data', (arch) => {
+  const target = { platform: 'darwin' as const, arch }
+  for (const prefix of ['', 'outer/node_modules/']) {
+    for (const platform of ['darwin', 'linux', 'win32']) {
+      for (const cpu of ['arm64', 'x64']) {
+        for (const file of ['onnxruntime_binding.node', 'libonnxruntime.1.23.2.dylib', 'onnxruntime.dll']) {
+          const path = `${prefix}onnxruntime-node/bin/napi-v6/${platform}/${cpu}/${file}`
+          expect(desktopRuntimeFileExclusion(path.replaceAll('/', '\\'), target, `darwin-${arch}`) === undefined, path)
+            .toBe(platform === 'darwin' && cpu === arch)
+        }
+      }
+    }
+    for (const file of ['bin', 'bin/napi-v6', 'bin/napi-v6/darwin', 'dist/binding.js', 'dist/index.js', 'package.json', 'LICENSE', 'data/model.onnx']) {
+      expect(desktopRuntimeFileExclusion(`${prefix}onnxruntime-node/${file}`, target, `darwin-${arch}`), file).toBeUndefined()
+    }
+  }
+  expect(desktopRuntimeFileExclusion('other/bin/napi-v6/linux/x64/runtime.node', target, `darwin-${arch}`)).toBeUndefined()
 })
 
 it('retains Linux glibc binaries and removes unused musl and other ONNX architectures', () => {

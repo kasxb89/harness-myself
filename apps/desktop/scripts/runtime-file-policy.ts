@@ -31,6 +31,18 @@ export function desktopRuntimeFileExclusion(
   if (target.platform === 'linux' && name === 'onnxruntime-node' && entry.startsWith('bin/napi-v6/linux/')) {
     if (packageParts[nameParts + 3] !== target.arch) return 'ONNX other architecture'
   }
+  if (target.platform === 'darwin' && name === 'onnxruntime-node' && entry.startsWith('bin/napi-v6/')) {
+    const platform = packageParts[nameParts + 2]
+    const architecture = packageParts[nameParts + 3]
+    if (platform !== target.platform) return 'ONNX other platform'
+    if (architecture !== undefined && architecture !== target.arch) return 'ONNX other architecture'
+  }
+  if (target.platform === 'darwin' && name === '@deepseek-ai/dsh-cua-macos' && entry.startsWith('native/bin/')) {
+    const platform = packageParts[nameParts + 2]
+    if (platform !== undefined && /^darwin-(?:arm64|x64)$/u.test(platform) && platform !== `darwin-${target.arch}`) {
+      return 'Computer Use other architecture'
+    }
+  }
   if (target.platform === 'linux' && name === '@koromix/koffi-linux-x64' && entry.startsWith('musl_x64/')) {
     return 'Koffi other libc'
   }
