@@ -65,6 +65,8 @@ Without retained project/operation coordinates, the composer restores invocation
 
 </details>
 
+A Host-confirmed original-source return is shown separately from generation uncertainty. The page preserves original coordinates, prompt and references, ends automatic waiting and retains its explicit original recovery action; it does not submit a replacement. If the original task later delivers, its saved outputs remain available alongside the returned-credit notice.
+
 <a id="further-exploration"></a>
 ## Further Exploration
 

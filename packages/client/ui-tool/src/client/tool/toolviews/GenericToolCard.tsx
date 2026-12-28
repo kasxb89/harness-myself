@@ -34,6 +34,9 @@ export type GenericToolCardProps = ToolCallOwnerProps & {
 }
 
 const MEDIA_FAILURE_KEYS = {
+  'media-refunded': 'error.mediaRefunded',
+  'media-refunded-delivered': 'error.mediaRefundedDelivered',
+  'media-refunded-recovery': 'error.mediaRefundedRecovery',
   'media-id-required': 'error.mediaOperationIdRequired',
   'media-human-required': 'error.mediaHumanRequestRequired',
   'accepted-queued': 'error.mediaTaskQueued',
@@ -93,10 +96,13 @@ export function GenericToolCard({
   const model = toolRowModel(toolName, block, cwd, home, image => formatResultImage(image, t))
   const mediaError = mediaFailure(toolName, block)
   const pending = mediaError === 'accepted-pending' || mediaError === 'accepted-queued'
+  const deliveredRefund = mediaError === 'media-refunded-delivered'
+  const retainedRefundOutput = deliveredRefund || mediaError === 'media-refunded-recovery'
   const mediaFailureText = mediaError === null ? null : t(MEDIA_FAILURE_KEYS[mediaError])
   const diagnostics = mediaError === null || !toolName.endsWith('_media_operation') ? undefined : mediaDiagnostics(block)
-  const mediaOutput = mediaFailureText === null ? null : diagnostics === undefined
-    ? mediaFailureText : `${mediaFailureText}\n\n${diagnostics}`
+  let mediaOutput = mediaFailureText
+  if (mediaFailureText !== null && diagnostics !== undefined) mediaOutput = `${mediaFailureText}\n\n${diagnostics}`
+  if (retainedRefundOutput) mediaOutput = `${mediaFailureText ?? ''}\n\n${model.output ?? ''}`
   const mediaFailureSummary = mediaError === 'plan-parameters' ? `${toolName} · ${mediaFailureText}` : mediaFailureText
   const autoReview = model.autoReviewDenial === null
     ? null
@@ -121,22 +127,22 @@ export function GenericToolCard({
       toolName={toolName}
       icon={VARIANT_ICONS[model.variant]}
       title={t(model.titleKey)}
-      summary={pending ? mediaFailureText ?? model.summary : model.summary}
+      summary={pending || deliveredRefund ? mediaFailureText ?? model.summary : model.summary}
       // Single-file tools never expose an args body — the path link is the only
       // args interaction. A card is not an args body: a read/write/edit row is
       // single-file AND carries a card, so the card expands under the path link.
-      bodyRaw={singleFile || autoReview !== null || mediaError !== null ? null : model.bodyRaw}
+      bodyRaw={singleFile || autoReview !== null || mediaError !== null && !retainedRefundOutput ? null : model.bodyRaw}
       output={mediaOutput ?? autoReview?.output ?? model.output}
-      errorSummary={mediaFailureSummary ?? autoReview?.summary ?? model.errorSummary}
+      errorSummary={deliveredRefund ? model.errorSummary : mediaFailureSummary ?? autoReview?.summary ?? model.errorSummary}
       terminal={terminal}
       diff={diff}
       read={read}
       search={search}
       web={web}
-      state={mediaError === null ? state : pending ? 'running' : mediaError === 'cancelled' ? 'stopped' : 'error'}
+      state={mediaError === null || deliveredRefund ? state : pending ? 'running' : mediaError === 'cancelled' ? 'stopped' : 'error'}
       filePath={model.filePath}
       onOpenFile={singleFile ? openFile : undefined}
-      inspect={mediaError === null ? inspect : undefined}
+      inspect={mediaError === null || retainedRefundOutput ? inspect : undefined}
     />
   )
 }

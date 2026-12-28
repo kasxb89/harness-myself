@@ -4487,6 +4487,48 @@ describe('deployed Harness API through the real product Loader', () => {
     expect(calls.filter(call => call.path === '/harness/v1/videos' || call.path === '/harness/v1/video/generations')).toHaveLength(285)
   })
 
+  it.each(['image', 'video'] as const)('persists a confirmed panel %s financial return through the private store and Host restart', async (kind) => {
+    const started = await boot(undefined, false, true)
+    let base = started.base
+    let cookie = await hostCookie(base)
+    await signIn(base)
+    const sessionId = `confirmed-panel-${kind}-return`
+    await createLiveSession(context!, { id: SessionId(sessionId), meta: { cwd: started.stateDir } })
+    const model = kind === 'image' ? 'gpt-image-2' : 'MiniMax-H3'
+    const taskId = `task_${(kind === 'image' ? 'I' : 'V').repeat(32)}`
+    const route = kind === 'image' ? '/v1/images/generations' : '/v1/video/generations'
+    const endpoint = kind === 'image' ? 'image-generation' : 'openai-video'
+    pricingRows = [{ model_name: model, supported_endpoint_types: [endpoint] }]
+    const financial = { schema_version: 1, task_id: taskId, model, media_kind: kind, state: 'refunded',
+      resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351,
+      funding_sources: ['paid', 'gift'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+    mediaWireReplies.push({ method: 'POST', path: route, status: 200, body: { id: taskId, task_id: taskId, model } },
+      { method: 'GET', path: '/v1/tasks/' + taskId, status: 200,
+        body: { id: taskId, task_id: taskId, model, media_kind: kind, status: 'UNKNOWN', financial_resolution: financial } })
+    const submitted = await post(base, kind === 'image' ? '/api/image/generate' : '/api/video/tasks?source=newapi-generate', {
+      session_id: sessionId, account_id: '7', model, prompt: 'Keep this original media work and its confirmed funding return',
+      ...kind === 'video' ? { durationSeconds: 4 } : {},
+    }, cookie)
+    expect(submitted).toMatchObject({ ok: false, code: 'MEDIA_PLATFORM_REFUNDED', task_id: taskId,
+      financial_resolution: financial, submission_state: 'failed' })
+    if (typeof submitted.plan_id !== 'string' || typeof submitted.operation_id !== 'string') throw new Error('Original panel coordinates required')
+    const original = object(JSON.parse(await readFile(join(started.stateDir, 'creative-projects', submitted.plan_id, 'project.json'), 'utf8')))
+    expect(original.operations).toMatchObject([{ id: submitted.operation_id, status: 'unknown', financial_resolution: financial,
+      [kind === 'image' ? 'imageReceipt' : 'videoReceipt']: { taskId, model } }])
+    const listing = async () => projects(object(await (await ownerFetch(context!, base + `/api/creative/projects?session_id=${sessionId}`,
+      { headers: { cookie } })).json()))
+    expect(await listing()).toMatchObject([{ id: submitted.plan_id, tasks: [{ id: submitted.operation_id,
+      status: 'unknown', financial_resolution: financial, errorCode: 'MEDIA_PLATFORM_REFUNDED', canQuery: true }] }])
+    if (restartProduct === undefined) throw new Error('Normal Host restart fixture required')
+    base = await restartProduct()
+    cookie = await hostCookie(base)
+    expect(await listing()).toMatchObject([{ id: submitted.plan_id, tasks: [{ id: submitted.operation_id,
+      status: 'unknown', financial_resolution: financial, errorCode: 'MEDIA_PLATFORM_REFUNDED', canQuery: true }] }])
+    expect(calls.filter(call => call.path === '/harness' + route)).toHaveLength(1)
+    expect(calls.filter(call => call.path === '/harness/v1/tasks/' + taskId)).toHaveLength(1)
+    expect(mediaWireReplies).toHaveLength(0)
+  })
+
   it.each((['image', 'video'] as const).flatMap(kind => (['panel', 'tool'] as const).flatMap(entry => [false, true]
     .map(recover => ({ kind, entry, recover })))))('consumes actual media wire through $kind $entry with original-task recovery=$recover', async ({ kind, entry, recover }) => {
     const capacity = mediaContract.find(value => value.method === 'POST' && value.http_status === 429 && value.response.media_kind === kind)

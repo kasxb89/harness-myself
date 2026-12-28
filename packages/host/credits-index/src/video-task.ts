@@ -1,4 +1,5 @@
 /** One video submission with durable acceptance and read-only recovery. @module */
+import { readMediaFinancialResolution, readMediaTaskFinancialResolution, type MediaFinancialResolution } from './media-financial-resolution.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ArtifactOrigin } from '@deepseek-ai/dsh-artifacts-index'
 import type { CreativeVideoReceipt } from './creative-types.ts'
@@ -18,6 +19,7 @@ export interface VideoTaskOutcome {
   ok: boolean
   submissionState: 'not-submitted' | 'pending' | 'unknown' | 'failed' | 'completed'
   model: string
+  financial_resolution?: MediaFinancialResolution
   code?: string
   message?: string
   videoReceipt?: CreativeVideoReceipt
@@ -52,6 +54,7 @@ export interface VideoTaskOptions {
   beforeSubmit?(this: void, signal: AbortSignal): Promise<void>
   received?(this: void, receipt: CreativeVideoReceipt): Promise<void>
   resumeReceipt?: CreativeVideoReceipt
+  resumeFinancialResolution?: MediaFinancialResolution
   submit(this: void, signal: AbortSignal): Promise<Response>
   read(this: void, taskId: string, signal: AbortSignal, canonical?: boolean): Promise<Response>
   save(this: void, taskId: string, signal: AbortSignal): Promise<string>
@@ -106,7 +109,12 @@ async function readText(response: Response, signal: AbortSignal): Promise<string
 export async function executeVideoTask(options: VideoTaskOptions): Promise<VideoTaskOutcome> {
   const activity = creationTaskActivity(options.activity)
   let activityOutcome: CreationActivityOutcome = 'unknown'
+  let financialResolution: MediaFinancialResolution | undefined
   let receipt = options.resumeReceipt
+  if (receipt !== undefined) {
+    const id = receipt.taskId
+    if (id !== undefined) financialResolution = readMediaFinancialResolution(options.resumeFinancialResolution, id, receipt.model, 'video')
+  }
   let canonicalRead = receipt?.taskId?.startsWith('task_') === true
   let sent = receipt !== undefined
   let path: string | undefined
@@ -126,6 +134,9 @@ export async function executeVideoTask(options: VideoTaskOptions): Promise<Video
     return {
       ok: submissionState === 'completed', submissionState, model: receipt?.model ?? options.model,
       ...code === undefined ? {} : { code }, ...message === undefined ? {} : { message },
+      ...financialResolution === undefined ? {} : { financial_resolution: financialResolution },
+      ...submissionState === 'completed' && financialResolution !== undefined ? { code: 'MEDIA_PLATFORM_REFUNDED',
+        message: '原产物已保存；额度已按原资金来源返还。' } : {},
       ...balanceRejection === undefined ? {} : { balanceRejection },
       ...receipt === undefined ? {} : { videoReceipt: receipt, ...receipt.taskId === undefined ? {} : { taskId: receipt.taskId },
         ...receipt.requestId === undefined ? {} : { requestId: receipt.requestId } }, ...path === undefined ? {} : { path },
@@ -163,7 +174,7 @@ export async function executeVideoTask(options: VideoTaskOptions): Promise<Video
         await unread?.body?.cancel().catch((_closedBody: unknown) => { /* The failed read already closed its response. */ })
         unread = undefined
       }
-      if (failures >= options.queryRetryLimit) return undefined
+      if (financialResolution !== undefined || failures >= options.queryRetryLimit) return undefined
       await delay(Math.min(options.pollIntervalMs * 2 ** failures, 30_000), undefined, { signal: waitingSignal })
     }
   }
@@ -267,12 +278,21 @@ export async function executeVideoTask(options: VideoTaskOptions): Promise<Video
       let body: Record<string, unknown> | undefined
       try { body = record(JSON.parse(text)) } catch (_invalidResponse: unknown) { /* Retain acceptance and stop uncertain polling. */ }
       waitingSignal.throwIfAborted()
+      const canonicalSource = canonicalRead || currentReceipt().route === '/v1/tasks'
+      if (canonicalSource) {
+        financialResolution ??= readMediaTaskFinancialResolution(body, taskId, currentReceipt().model, 'video')
+      }
+      const terminal = h3ProviderTerminalRejection(currentReceipt().model, response.status, body, taskId,
+        canonicalSource, canonicalSource && financialResolution !== undefined ? 'refunded' : undefined)
+      if (financialResolution !== undefined && !['succeed', 'succeeded', 'success', 'completed'].includes(status(body) ?? '')) {
+        return outcome('failed', 'MEDIA_PLATFORM_REFUNDED', canonicalSource && terminal !== undefined ? terminal.message
+          : '额度已按原资金来源返还，上游结果仍未确认；已保留原任务，不会自动重新生成。')
+      }
       const rejection = h3SubmissionQueryRejection(currentReceipt().model, response.status, body, taskId)
       if (rejection?.code === 'INSUFFICIENT_BALANCE' && rejection.submissionState === 'not_submitted' && !rejection.upstreamSubmitted) {
         balanceRejection = { code: 'INSUFFICIENT_BALANCE', submissionState: 'not_submitted', taskId }
       }
       if (rejection !== undefined) return outcome('failed', rejection.code, rejection.message)
-      const terminal = h3ProviderTerminalRejection(currentReceipt().model, response.status, body, taskId)
       if (terminal !== undefined) return outcome('failed', terminal.code === 'INSUFFICIENT_BALANCE' ? terminal.code : 'TASK_FAILED', terminal.message)
       if (hasMediaSubmissionReceipt(body) || hasMediaSubmissionUnknown(body) || currentReceipt().model === 'MiniMax-H3' && (hasH3SubmissionReceipt(body) || hasH3ProviderTerminal(body))) {
         return outcome('pending', 'VIDEO_STATUS_INVALID', '原视频回执尚未通过完整核对，请保留原任务编号，不要重新生成。')

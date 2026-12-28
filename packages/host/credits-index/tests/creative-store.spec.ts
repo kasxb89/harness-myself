@@ -11,6 +11,7 @@ import type { CreationOperationActivity } from '../src/creation-activity.ts'
 import { VideoWorkStore } from '../src/video-work-store.ts'
 import { ImageInvocationStore } from '../src/image-invocation.ts'
 import { ImageResultStore, type ImageResultRef } from '../src/image-result-store.ts'
+import type { MediaFinancialResolution } from '../src/media-financial-resolution.ts'
 import { imageServerTaskId } from '../src/image-server-task.ts'
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -2069,4 +2070,57 @@ describe('creation plan revisions and task projections', () => {
     expect(retained).toMatchObject({ status: project.status, errorCode: 'ARTIFACT_PUBLISH_FAILED',
       outputs: [{ name: 'published-scene.mp4' }], tasks: [{ errorCode: 'ARTIFACT_PUBLISH_FAILED' }] })
   })
+})
+
+
+it.each(['image', 'video'] as const)('keeps confirmed %s original-source return during later original-only queries and delivery', async (kind) => {
+  const { store, owner, options } = await fixture()
+  const id = await store.updatePlan(owner, plan(kind))
+  const operation = await store.begin(owner, { kind, planId: id, shotIds: ['departure'], prompt: 'Original work', shots: [{ prompt: 'Original work' }] })
+  const receipt = { route: '/v1/videos', model: 'MiniMax-H3', phase: 'accepted' as const, taskId: 'original-returned-task', backendFingerprint: 'a'.repeat(64) }
+  if (kind === 'image') await store.receipt(operation, receipt)
+  else await store.videoReceipt(operation, receipt)
+  const financial: MediaFinancialResolution = { schema_version: 1, task_id: receipt.taskId, model: receipt.model, media_kind: kind,
+    state: 'refunded', resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351,
+    funding_sources: ['paid'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+  await store.finish(operation, { status: 'unknown', errorCode: 'VIDEO_DOWNLOAD_UNAVAILABLE', financial_resolution: financial })
+  const restarted = new CreativeStore(options)
+  expect((await restarted.projects(owner))[0]?.tasks[0]).toMatchObject({ id: operation.operationId, status: 'unknown',
+    errorCode: 'MEDIA_PLATFORM_REFUNDED', canQuery: true })
+  const recovered = kind === 'image' ? await restarted.resumeImage(owner, id, operation.operationId)
+    : await restarted.resumeVideoTask(owner, id, operation.operationId)
+  expect(recovered.receipt).toEqual(receipt)
+  expect(recovered.financial_resolution).toEqual(financial)
+  await restarted.finish(recovered.operation, { status: 'unknown', errorCode: 'VIDEO_QUERY_UNAVAILABLE' })
+  expect((await restarted.projects(owner))[0]?.tasks[0]).toMatchObject({ status: 'unknown', errorCode: 'MEDIA_PLATFORM_REFUNDED' })
+  expect(await readFile(join(options.directory, id, 'project.json'), 'utf8')).toMatch(/"errorCode":\s*"VIDEO_QUERY_UNAVAILABLE"/u)
+  const cancelled = kind === 'image' ? await restarted.resumeImage(owner, id, operation.operationId)
+    : await restarted.resumeVideoTask(owner, id, operation.operationId)
+  await restarted.finish(cancelled.operation, { status: 'cancelled', errorCode: 'CANCELLED' })
+  const afterCancel = new CreativeStore(options)
+  expect((await afterCancel.projects(owner))[0]?.tasks[0]).toMatchObject({ status: 'unknown', financial_resolution: financial,
+    errorCode: 'MEDIA_PLATFORM_REFUNDED', canQuery: true })
+  const again = kind === 'image' ? await restarted.resumeImage(owner, id, operation.operationId)
+    : await restarted.resumeVideoTask(owner, id, operation.operationId)
+  const output = join(options.directory, `original.${kind === 'image' ? 'png' : 'mp4'}`)
+  await writeFile(output, 'original retained bytes')
+  await restarted.finish(again.operation, { status: 'completed', kind, paths: [output] })
+  expect((await restarted.projects(owner))[0]?.tasks[0]).toMatchObject({ status: 'completed',
+    errorCode: 'MEDIA_PLATFORM_REFUNDED', outputs: [expect.objectContaining({ kind, name: `original.${kind === 'image' ? 'png' : 'mp4'}` })] })
+})
+
+
+it('does not authorize financial closure from an arbitrary code or a mismatched original task', async () => {
+  const { store, owner } = await fixture(), id = await store.updatePlan(owner, plan('video'))
+  const operation = await store.begin(owner, { kind: 'video', planId: id, shotIds: ['departure'], prompt: 'Original', shots: [{ prompt: 'Original' }] })
+  await store.videoReceipt(operation, { route: '/v1/videos', model: 'MiniMax-H3', phase: 'accepted',
+    taskId: 'original-refund-bound-task', backendFingerprint: 'a'.repeat(64) })
+  const wrong: MediaFinancialResolution = { schema_version: 1, task_id: 'different-task', model: 'MiniMax-H3', media_kind: 'video',
+    state: 'refunded', resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351,
+    funding_sources: ['paid'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+  await expect(store.finish(operation, { status: 'unknown', financial_resolution: wrong })).rejects.toMatchObject({ code: 'CREATIVE_INVALID' })
+  await store.finish(operation, { status: 'unknown', errorCode: 'MEDIA_PLATFORM_REFUNDED' })
+  const task = (await store.projects(owner))[0]?.tasks[0]
+  expect(task?.financial_resolution).toBeUndefined()
+  expect(task?.errorCode).toBe('SUBMISSION_UNKNOWN')
 })

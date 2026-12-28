@@ -7,6 +7,7 @@ import type {
 } from '@deepseek-ai/dsh-credits-index/src/creative-types.ts'
 import { Facts, SavedMedia, Status, timecode } from './CreativeMedia.tsx'
 import type { CreativeInjected } from './CreativeBody.tsx'
+import { creativeTaskFinancialResolutions } from './api.ts'
 import type {} from './locales.ts'
 import css from './CreativeBody.module.css'
 
@@ -141,6 +142,9 @@ function TaskCard({ task, order, project, kind, visible, recover, t }: {
   const publicationFailed = task.errorCode === 'ARTIFACT_PUBLISH_FAILED'
   const failureKind = productFailureKind(task.errorCode)
   const failureText = t(TASK_FAILURE_KEYS[failureKind])
+  const financial = creativeTaskFinancialResolutions(task, project.kind)
+  const fundingSources = (['paid', 'gift'] as const).filter(source => financial.some(fact => fact.funding_sources.includes(source)))
+  const sourceLabel = (source: 'paid' | 'gift'): string => t(source === 'paid' ? 'tasks.fundingPaid' : 'tasks.fundingGift')
   const outputs = task.outputs.filter(output => kind === 'all' || output.kind === kind)
   const names = task.shotIds.map(id => project.shots.find(shot => shot.id === id)?.title ?? t('tasks.removedShot'))
   const material = task.assetId === undefined ? t('tasks.project')
@@ -157,9 +161,15 @@ function TaskCard({ task, order, project, kind, visible, recover, t }: {
       </div>
       {task.totalShots > 0 && <progress max={task.totalShots} value={task.completedShots}
         aria-label={t('tasks.progress', { completed: task.completedShots, total: task.totalShots })} />}
+      {financial.length > 0 && <div className={css.verification} role="status">
+        <span className={css.status}>{task.videoProjectId === undefined ? t('tasks.refunded')
+          : t('tasks.refundedPartial', { count: financial.length })}</span>
+        <p>{t(task.status === 'completed' ? 'tasks.refundedDelivered' : 'tasks.refundedRetained')}</p>
+        <p>{t('tasks.refundedSources', { sources: fundingSources.map(sourceLabel).join(' · ') })}</p>
+      </div>}
       {publicationFailed ? <p className={css.notice} role="alert">{t('artifactPublishFailed')}</p>
-        : task.status === 'failed' && <p className={css.hint}>{failureText} {t('tasks.failed')}</p>}
-      {task.status === 'unknown' && <p className={css.notice}>{t(task.recovery === 'image-result' ? 'tasks.resultReadyToSave' : receipt?.phase === 'accepted'
+        : financial.length === 0 && task.status === 'failed' && <p className={css.hint}>{failureText} {t('tasks.failed')}</p>}
+      {financial.length === 0 && task.status === 'unknown' && <p className={css.notice}>{t(task.recovery === 'image-result' ? 'tasks.resultReadyToSave' : receipt?.phase === 'accepted'
         ? 'tasks.acceptedUnconfirmed' : receipt?.phase === 'completed' ? 'tasks.resultUnsaved' : 'tasks.unknownNoReceipt')}</p>}
       {task.canQuery === true && <div className={css.actions}><Button variant="outline" size="sm" disabled={querying}
         onClick={checkOriginal}>{t(task.recovery === 'image-result'
@@ -173,6 +183,9 @@ function TaskCard({ task, order, project, kind, visible, recover, t }: {
           ...receipt.taskId === undefined ? [] : [[t('tasks.receipt.taskId'), receipt.taskId] as const],
           ...receipt.requestId === undefined ? [] : [[t('tasks.receipt.requestId'), receipt.requestId] as const],
         ]} />}
+        {financial.map(fact => <Facts key={fact.task_id} t={t} entries={[[t('tasks.refundedTask'),
+          `${fact.task_id}\n${t('tasks.refundedSources', { sources: fact.funding_sources.map(sourceLabel).join(' · ') })}`,
+        ]]} />)}
         {expanded && outputs.length > 0 && <OutputGallery outputs={outputs} visible={visible} t={t} />}
       </details>
     </div>

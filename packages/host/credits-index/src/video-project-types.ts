@@ -10,6 +10,7 @@ import type { VideoProjectAttemptId } from './video-project.ts'
 import type { VideoWorkStore } from './video-work-store.ts'
 import type { ModelConfigVersion } from './model-config-version.ts'
 import type { AutomaticVideoInput, AutomaticVideoResult } from './native-video-auto.ts'
+import type { MediaFinancialResolution } from './media-financial-resolution.ts'
 
 /** Captured model-row identity; an existing object without a version pins legacy absence. */
 export interface VideoModelConfigSnapshot {
@@ -178,6 +179,8 @@ export interface VideoProjectProvider {
     status: 'queued' | 'running' | 'succeeded' | 'failed'
     code?: string
     message?: string
+    /** Same original task's confirmed return; absence preserves legacy generation behavior. */
+    financial_resolution?: MediaFinancialResolution
     /** Complete original queue response confirms whether this failed item reached the provider. */
     submissionState?: 'not_submitted' | 'accepted'
   }>

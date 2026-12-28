@@ -1,5 +1,6 @@
 /** Browser-safe, credential-free projections of retained chat creation projects. @module */
 
+import type { MediaFinancialResolution } from './media-financial-resolution.ts'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ArtifactOrigin } from '@deepseek-ai/dsh-artifacts-index/types'
 
@@ -133,6 +134,9 @@ export interface CreativeTaskView {
   readonly videoProjectId?: string
   readonly outputs: readonly CreativeOutput[]
   readonly errorCode?: string
+  readonly financial_resolution?: MediaFinancialResolution
+  readonly financial_resolutions?: readonly MediaFinancialResolution[]
+  readonly task_ids?: readonly string[]
   readonly imageReceipt?: CreativeImageReceipt
   readonly videoReceipt?: CreativeVideoReceipt
   /** Querying the original task is available without another paid submission. */

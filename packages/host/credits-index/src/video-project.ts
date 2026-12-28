@@ -6,6 +6,7 @@ import { copyFile, lstat, mkdir, readFile, realpath, rename, stat, unlink, write
 import * as nativePaths from 'node:path'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { JobHandle, JobOutcome } from '@deepseek-ai/dsh-jobs'
 import type { ArtifactOrigin, ArtifactVideoRole } from '@deepseek-ai/dsh-artifacts-index'
@@ -15,6 +16,7 @@ import { VideoRelayError } from './video-project-provider.ts'
 import { VideoSubmissionRejection } from './video-submission-result.ts'
 import { readModelConfigVersion, type ModelConfigVersion } from './model-config-version.ts'
 import { MediaModelConfigRejection, mediaModelConfigRejectionMessage, type MediaModelConfigRejectionCode } from './media-model-config-result.ts'
+import { readMediaFinancialResolution, type MediaFinancialResolution } from './media-financial-resolution.ts'
 import { DEFAULT_VIDEO_PROJECT_PARALLELISM } from './video-concurrency.ts'
 import { videoShotInput } from './video-shot-references.ts'
 import { creationTaskActivity, notifyCreationActivity } from './creation-activity.ts'
@@ -104,6 +106,8 @@ export interface VideoProjectSegment {
   status: 'pending' | 'submitting' | 'running' | 'saved' | 'failed' | 'unknown'
   /** Original platform or queue task identity; presence alone does not establish provider acceptance. */
   taskId?: string
+  /** Confirmed original-source return; absent in older records and independent from later query or save errors. */
+  financial_resolution?: MediaFinancialResolution
   /** Private local original retained after a successful probe. */
   path?: string
   /** Artifact-library copy; the private original remains available for resume and composition. */
@@ -608,6 +612,9 @@ function parseManifest(value: unknown): VideoProjectManifest {
     if (status !== 'pending' && status !== 'submitting' && status !== 'running' && status !== 'saved' && status !== 'failed' && status !== 'unknown') throw new VideoProjectError('INVALID_RECORD', '视频片段状态无效，已停止操作。')
     const request = requestValue(segment.request)
     if (request === null || typeof request !== 'object' || Array.isArray(request)) throw new VideoProjectError('INVALID_RECORD', '视频片段请求无效，已停止操作。')
+    const taskId = segment.taskId === undefined ? undefined : text(segment, 'taskId')
+    const financial = taskId === undefined || request.model !== undefined && request.model !== model ? undefined
+      : readMediaFinancialResolution(segment.financial_resolution, taskId, model, 'video')
     const balanceRejection = segment.balanceRejection === undefined ? undefined : parseVideoBalanceRejection(segment.balanceRejection)
     const configRejection = segment.configRejection === undefined ? undefined : parseConfigRejection(segment.configRejection)
     const acknowledgedModelConfigVersion = savedConfigVersion(segment.acknowledgedModelConfigVersion)
@@ -634,7 +641,8 @@ function parseManifest(value: unknown): VideoProjectManifest {
     return {
       index: positive(segment, 'index'), durationSeconds: positive(segment, 'durationSeconds'), prompt: text(segment, 'prompt'), request, status,
       ...segment.attemptId === undefined ? {} : { attemptId: videoAttemptId(segment.attemptId) },
-      ...segment.taskId === undefined ? {} : { taskId: text(segment, 'taskId') },
+      ...taskId === undefined ? {} : { taskId },
+      ...financial === undefined ? {} : { financial_resolution: financial },
       ...segment.path === undefined ? {} : { path: text(segment, 'path') },
       ...segment.publishedPath === undefined ? {} : { publishedPath: text(segment, 'publishedPath') },
       ...balanceRejection === undefined ? {} : { balanceRejection },
@@ -791,6 +799,10 @@ export async function prepareVideoProject(
   const maximumFilename = 'f'.repeat(MAX_MEDIA_FILENAME_BYTES)
   const growthReserve = segments.reduce((size, segment) => size + Buffer.byteLength(JSON.stringify({
     taskId: 't'.repeat(256),
+    financial_resolution: { schema_version: 1, task_id: 't'.repeat(256), model: 'm'.repeat(191), media_kind: 'video',
+      state: 'refunded', resolution: 'platform_undelivered_refunded', refund_confirmed: true,
+      refunded_at: Number.MAX_SAFE_INTEGER, funding_sources: ['paid', 'gift'], provider_status_at_refund: 'UNKNOWN',
+      automatic_retry: false, original_operation_closed: true },
     path: join(options.stateDirectory, id, 'clips', `clip-${String(segment.index).padStart(3, '0')}-${'f'.repeat(36)}.mp4`),
     publishedPath: join(publicationDirectory ?? outputDirectory, maximumFilename),
   })), 4096 + Buffer.byteLength(JSON.stringify({
@@ -825,9 +837,51 @@ class VideoProjectTaskFailure extends VideoProjectError {
   }
 }
 
+/** A financial return closes new generation without changing any supplier or saved-output fact. */
+function hasOriginalReturn(manifest: VideoProjectManifest): boolean {
+  return manifest.segments.some(segment => segment.financial_resolution !== undefined)
+}
+
+function originalReturnFields(manifest: VideoProjectManifest): {
+  financial_resolutions?: readonly MediaFinancialResolution[]
+  model?: string
+  task_ids?: readonly string[]
+} {
+  const financial = manifest.segments.flatMap(segment => segment.financial_resolution === undefined ? [] : [segment.financial_resolution])
+  if (financial.length === 0) return {}
+  return { financial_resolutions: financial, model: manifest.model,
+    task_ids: manifest.segments.flatMap(segment => segment.taskId === undefined ? [] : [segment.taskId]) }
+}
+
+function originalReturnMessage(manifest: VideoProjectManifest): string {
+  if (manifest.segments.some(segment => segment.financial_resolution !== undefined && segment.status !== 'saved')) {
+    return '已确认原任务的额度已按原资金来源返还，上游结果仍未确认；已保留原任务，不会自动重新生成。'
+  }
+  if (manifest.segments.some(segment => segment.taskId === undefined && segment.status === 'pending')) {
+    return '已返还额度的原任务产物已保存；额度按原资金来源返还。尚未提交的分镜保留，不会自动生成。'
+  }
+  return '原任务产物已保存；已确认的额度已按原资金来源返还。'
+}
+
+/** Commit the exact original task's independent financial fact before observing or saving its result. */
+async function retainOriginalReturn(options: VideoProjectOptions, manifest: VideoProjectManifest,
+  segment: VideoProjectSegment, value: unknown): Promise<void> {
+  if (segment.taskId === undefined) return
+  const financial = readMediaFinancialResolution(value, segment.taskId, manifest.model, 'video')
+  if (financial === undefined) return
+  if (segment.financial_resolution !== undefined) {
+    if (!isDeepStrictEqual(segment.financial_resolution, financial)) {
+      throw new VideoProjectError('VIDEO_STATUS_INVALID', '原资金返还记录与已保存记录不一致，请保留原任务核对。')
+    }
+    return
+  }
+  segment.financial_resolution = financial
+  await persist(options, manifest)
+}
+
 /** Keep local waiting cancellation-owned instead of sleeping after a killed job. */
 async function waitForTask(
-  options: VideoProjectOptions, provider: VideoProjectProvider, segment: VideoProjectSegment,
+  options: VideoProjectOptions, manifest: VideoProjectManifest, provider: VideoProjectProvider, segment: VideoProjectSegment,
   progress: (status: 'queued' | 'running' | 'retrying' | 'unconfirmed', seconds: number) => void | Promise<void>, signal: AbortSignal,
 ): Promise<void> {
   const taskId = segment.taskId
@@ -844,6 +898,7 @@ async function waitForTask(
     try { state = await provider.check(taskId, segment.request, querySignal) }
     catch (cause) {
       signal.throwIfAborted()
+      if (segment.financial_resolution !== undefined) throw cause
       const timedOut = deadline.aborted
       const unconfirmed = cause instanceof VideoRelayError && cause.code === 'VIDEO_SUBMISSION_UNCONFIRMED'
       const transient = unconfirmed || timedOut || cause instanceof VideoRelayError
@@ -863,7 +918,11 @@ async function waitForTask(
       continue
     }
     failures = 0
+    await retainOriginalReturn(options, manifest, segment, state.financial_resolution)
     if (state.status === 'succeeded') return
+    if (segment.financial_resolution !== undefined) {
+      throw new VideoProjectTaskFailure(taskId, { code: 'MEDIA_PLATFORM_REFUNDED', message: originalReturnMessage(manifest) })
+    }
     if (state.status === 'failed') throw new VideoProjectTaskFailure(taskId, state)
     await progress(state.status, elapsed())
     await delay(Math.max(options.pollIntervalMs, provider.pollIntervalMs ?? 0), undefined, { signal })
@@ -973,6 +1032,7 @@ async function prepareBalanceRetry(
   options: VideoProjectOptions, manifest: VideoProjectManifest, provider: VideoProjectProvider,
   retry: VideoProjectBalanceRetry, signal: AbortSignal,
 ): Promise<void> {
+  if (hasOriginalReturn(manifest)) throw new VideoProjectError('MEDIA_PLATFORM_REFUNDED', originalReturnMessage(manifest))
   const legacyFundingIsUnambiguous = manifest.failureCode === 'INSUFFICIENT_BALANCE'
     && manifest.segments.filter(segment => segment.status === 'failed' || segment.status === 'unknown'
       || segment.status === 'submitting').length === 1
@@ -987,6 +1047,8 @@ async function prepareBalanceRetry(
     let rejection: VideoBalanceRejection | undefined
     try {
       const state = await provider.check(segment.taskId, segment.request, signal)
+      await retainOriginalReturn(options, manifest, segment, state.financial_resolution)
+      if (hasOriginalReturn(manifest)) throw new VideoProjectError('MEDIA_PLATFORM_REFUNDED', originalReturnMessage(manifest))
       if (state.status === 'failed' && state.code === 'INSUFFICIENT_BALANCE' && state.submissionState === 'not_submitted') {
         rejection = { code: 'INSUFFICIENT_BALANCE', submissionState: 'not_submitted', taskId: segment.taskId }
       }
@@ -1066,7 +1128,9 @@ export async function runVideoProject(
       activityOutcome = 'completed'
       return { status: 'completed', result: JSON.stringify({ status: 'succeeded', project_id: manifest.id,
         final_path: manifest.finalPath, duration_seconds: manifest.finalDurationSeconds,
-        clip_paths: manifest.segments.map(segment => segment.publishedPath ?? savedPath(segment)) }) }
+        clip_paths: manifest.segments.map(segment => segment.publishedPath ?? savedPath(segment)),
+        ...originalReturnFields(manifest),
+        ...hasOriginalReturn(manifest) ? { code: 'MEDIA_PLATFORM_REFUNDED', message: originalReturnMessage(manifest) } : {} }) }
     }
     let retryFailure: { error: unknown } | undefined
     if (retry !== undefined) {
@@ -1087,7 +1151,7 @@ export async function runVideoProject(
     activityOutcome = manifest.segments.some(segment => segmentActivityOutcome(segment) === 'unknown') ? 'unknown'
       : signal.aborted ? 'stopped' : 'failed'
     return { status: signal.aborted ? 'killed' : 'failed', detail: signal.aborted ? 'CANCELLED' : failure.code,
-      result: JSON.stringify({ status: signal.aborted ? 'cancelled' : 'failed', ...failure }) }
+      result: JSON.stringify({ status: signal.aborted ? 'cancelled' : 'failed', ...failure, ...originalReturnFields(manifest) }) }
   } finally {
     runningProjects.delete(key)
     if (activityOutcome === 'unknown') activity.stage('unknown')
@@ -1133,7 +1197,7 @@ async function executeVideoSegments(
   let failure: { error: unknown } | undefined
   const admissionStop = { active: false }
   // Another worker can stop admissions while this worker awaits preparation or persistence.
-  const admissionStopped = (): boolean => admissionStop.active
+  const admissionStopped = (): boolean => admissionStop.active || hasOriginalReturn(manifest)
   let cursor = 0
   const execute = async (segment: VideoProjectSegment, activity: ReturnType<typeof creationTaskActivity>,
     submissionOnly = false): Promise<void> => {
@@ -1221,7 +1285,7 @@ async function executeVideoSegments(
     if (submissionOnly) return
     // Never cancel another in-flight POST merely because one peer failed.
     if (stop.signal.aborted) return
-    try { await waitForTask(options, provider, segment, async (status, seconds) => {
+    try { await waitForTask(options, manifest, provider, segment, async (status, seconds) => {
       if (status !== 'retrying' && status !== 'unconfirmed' && segment.status !== 'running') {
         segment.status = 'running'
         await persist(options, manifest)
@@ -1237,7 +1301,7 @@ async function executeVideoSegments(
     catch (error) {
       // Peer cancellation can carry another clip's rejection as its abort reason.
       if ((error instanceof VideoSubmissionRejection || error instanceof VideoProjectTaskFailure) && error.taskId === segment.taskId) {
-        segment.status = 'failed'
+        segment.status = error.code === 'MEDIA_PLATFORM_REFUNDED' && segment.financial_resolution !== undefined ? 'unknown' : 'failed'
         if (error.code === 'INSUFFICIENT_BALANCE' && (error instanceof VideoSubmissionRejection
           ? !error.upstreamSubmitted && error.submissionState === 'not_submitted' : error.failure?.submissionState === 'not_submitted')) {
           segment.balanceRejection = { code: 'INSUFFICIENT_BALANCE', submissionState: 'not_submitted', taskId: error.taskId }
@@ -1276,6 +1340,11 @@ async function executeVideoSegments(
       try { await execute(segment, activity, submissionOnly) }
       catch (error) {
         progress.stopped(segment)
+        if (segment.financial_resolution !== undefined) {
+          failure ??= { error }
+          progress.stage('额度已返还，停止新增请求并继续保存原任务产物')
+          continue
+        }
         const admissionRejected = error instanceof VideoSubmissionRejection
           && error.submissionState === 'not_submitted' && !error.upstreamSubmitted
           || error instanceof VideoProjectTaskFailure && error.code === 'INSUFFICIENT_BALANCE'
@@ -1340,6 +1409,7 @@ async function executeVideoProject(
       await publishSegment(options, manifest, segment, signal)
     }
     const blockingFailure = (): VideoProjectError | undefined => {
+      if (hasOriginalReturn(manifest)) return new VideoProjectError('MEDIA_PLATFORM_REFUNDED', originalReturnMessage(manifest))
       const configRejection = manifest.segments.find(segment => segment.status === 'failed'
         && segment.configRejection !== undefined)?.configRejection
       if (configRejection !== undefined) {
@@ -1364,7 +1434,7 @@ async function executeVideoProject(
     if (manifest.composedPath === undefined) {
       await executeVideoSegments(options, manifest, provider, editor, job, signal, unsettled, blocked !== undefined, progress)
     }
-    if (blocked !== undefined && manifest.segments.some(segment => segment.status !== 'saved')) {
+    if ((blocked !== undefined || hasOriginalReturn(manifest)) && manifest.segments.some(segment => segment.status !== 'saved')) {
       if (retryFailure !== undefined) throw retryFailure.error
       const remaining = blockingFailure()
       if (remaining !== undefined) throw remaining
@@ -1405,7 +1475,9 @@ async function executeVideoProject(
     await persist(options, manifest)
     await options.saved?.(manifest, undefined, signal)
     progress.finish('视频已完成')
-    const summary = JSON.stringify({ status: 'succeeded', project_id: manifest.id, final_path: manifest.finalPath, duration_seconds: result.durationSeconds, clip_paths: manifest.segments.map(segment => segment.publishedPath ?? savedPath(segment)), message: '视频已实际保存。请调用 present 展示 final_path，并在回复中提供可点击的产物链接。' })
+    const summary = JSON.stringify({ status: 'succeeded', project_id: manifest.id, final_path: manifest.finalPath, duration_seconds: result.durationSeconds, clip_paths: manifest.segments.map(segment => segment.publishedPath ?? savedPath(segment)), ...originalReturnFields(manifest), ...hasOriginalReturn(manifest) ? { code: 'MEDIA_PLATFORM_REFUNDED' } : {}, message: hasOriginalReturn(manifest)
+      ? '原任务视频已实际保存，额度已按原资金来源返还。请展示全部原产物路径。'
+      : '视频已实际保存。请调用 present 展示 final_path，并在回复中提供可点击的产物链接。' })
     job.append(`${summary}\n`)
     return { status: 'completed', result: summary }
   } catch (error) {
@@ -1416,18 +1488,19 @@ async function executeVideoProject(
     manifest.failureCode = signal.aborted ? 'CANCELLED' : reported.code
     try { options.failed?.(manifest, manifest.failureCode) }
     catch (_unavailableObserver: unknown) { /* Diagnostics never replace the retained workflow outcome. */ }
-    const message = signal.aborted ? '视频项目已停止，已保存的片段保留。' : reported.message
-    const warning = unsettled.size > 0 ? ' 平台任务尚未全部核实；本地停止不代表上游已停止，费用待核。' : ''
+    let message = signal.aborted ? '视频项目已停止，已保存的片段保留。' : reported.message
+    if (hasOriginalReturn(manifest)) message = originalReturnMessage(manifest)
+    const warning = !hasOriginalReturn(manifest) && unsettled.size > 0 ? ' 平台任务尚未全部核实；本地停止不代表上游已停止，费用待核。' : ''
     try { await persist(options, manifest) }
     catch (storageError) {
       // Storage failure is independently reported; its raw path/error is not model-visible.
       void storageError
       progress.finish('项目记录保存失败，已停止', true)
       job.append('项目状态保存失败；已停止后续提交。最后一次提交可能未记录，请先在后台核对任务，勿直接重试。\n', { channel: 'stderr' })
-      return { status: signal.aborted ? 'killed' : 'failed', detail: 'PROJECT_STORAGE_FAILED', result: JSON.stringify({ status: 'failed', project_id: manifest.id, code: 'PROJECT_STORAGE_FAILED', message: `项目记录保存失败，请保留已返回的任务编号并在后台核对，勿直接重试。${warning}`, clip_paths: manifest.segments.flatMap(segment => segment.path === undefined ? [] : [segment.publishedPath ?? segment.path]), task_ids: manifest.segments.flatMap(segment => segment.taskId === undefined ? [] : [segment.taskId]) }) }
+      return { status: signal.aborted ? 'killed' : 'failed', detail: 'PROJECT_STORAGE_FAILED', result: JSON.stringify({ status: 'failed', project_id: manifest.id, code: 'PROJECT_STORAGE_FAILED', ...originalReturnFields(manifest), message: `项目记录保存失败，请保留已返回的任务编号并在后台核对，勿直接重试。${warning}`, clip_paths: manifest.segments.flatMap(segment => segment.path === undefined ? [] : [segment.publishedPath ?? segment.path]), task_ids: manifest.segments.flatMap(segment => segment.taskId === undefined ? [] : [segment.taskId]) }) }
     }
     progress.finish(signal.aborted ? '项目已停止' : observationPaused ? '等待已暂停，保留原任务' : '项目未完成', true)
-    const result = JSON.stringify({ status: signal.aborted ? 'cancelled' : observationPaused ? 'pending' : 'failed', project_id: manifest.id, code: manifest.failureCode, message: message + warning, clip_paths: manifest.segments.flatMap(segment => segment.path === undefined ? [] : [segment.publishedPath ?? segment.path]), task_ids: manifest.segments.flatMap(segment => segment.taskId === undefined ? [] : [segment.taskId]) })
+    const result = JSON.stringify({ status: signal.aborted ? 'cancelled' : observationPaused ? 'pending' : 'failed', project_id: manifest.id, code: hasOriginalReturn(manifest) ? 'MEDIA_PLATFORM_REFUNDED' : manifest.failureCode, ...originalReturnFields(manifest), message: message + warning, clip_paths: manifest.segments.flatMap(segment => segment.path === undefined ? [] : [segment.publishedPath ?? segment.path]), task_ids: manifest.segments.flatMap(segment => segment.taskId === undefined ? [] : [segment.taskId]) })
     job.append(`${result}\n`, { channel: 'stderr' })
     return { status: signal.aborted ? 'killed' : 'failed', detail: manifest.failureCode, result }
   }

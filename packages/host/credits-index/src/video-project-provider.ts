@@ -1,4 +1,5 @@
 /** Account-bound video relay requests; task content never follows provider-supplied URLs. @module */
+import { readMediaTaskFinancialResolution, type MediaFinancialResolution } from './media-financial-resolution.ts'
 import { randomBytes } from 'node:crypto'
 import { link, lstat, open, realpath, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
@@ -67,6 +68,8 @@ export interface VideoProjectRelay {
     status: 'queued' | 'running' | 'succeeded' | 'failed'
     code?: string
     message?: string
+    /** Exact original return, independent from the task's current generation result. */
+    financial_resolution?: MediaFinancialResolution
   }>
   /** @param taskId - Completed task. @param destination - New private clip path. @param signal - Cancels transfer. */
   download(taskId: string, destination: string, signal: AbortSignal): Promise<void>
@@ -228,6 +231,7 @@ export function createVideoProjectRelay(options: VideoRelayOptions): VideoProjec
       status: 'queued' | 'running' | 'succeeded' | 'failed'
       code?: string
       message?: string
+      financial_resolution?: MediaFinancialResolution
     }> {
       const canonical = typeof route === 'function' || model === 'MiniMax-H3' || taskId.startsWith('task_')
       const initialRoute = typeof route === 'function' || canonical ? '/v1/tasks' : route
@@ -246,14 +250,22 @@ export function createVideoProjectRelay(options: VideoRelayOptions): VideoProjec
         throw new VideoRelayError('VIDEO_READ_REJECTED', '视频服务未能返回该任务，请稍后重试查询')
       }
       const value = await jsonBody(response)
+      const nested = record(value.data)
+      const status = (text(value, 'task_status') ?? text(value, 'status') ?? text(nested, 'task_status') ?? text(nested, 'status'))?.toLowerCase()
+      const financial = canonicalResponse && typeof model === 'string'
+        ? readMediaTaskFinancialResolution(value, taskId, model, 'video') : undefined
+      const terminal = h3ProviderTerminalRejection(model, response.status, value, taskId, canonicalResponse,
+        financial === undefined ? undefined : 'refunded')
+      if (financial !== undefined && !['succeed', 'succeeded', 'success', 'completed'].includes(status ?? '')) {
+        return { status: 'failed', code: 'MEDIA_PLATFORM_REFUNDED', financial_resolution: financial,
+          message: terminal?.message ?? '额度已按原资金来源返还，上游结果仍未确认；已保留原任务，不会自动重新生成。' }
+      }
       const rejection = h3SubmissionQueryRejection(model, response.status, value, taskId)
       if (rejection !== undefined) throw rejection
-      const terminal = h3ProviderTerminalRejection(model, response.status, value, taskId)
       if (terminal !== undefined) throw terminal
       if (hasMediaSubmissionReceipt(value) || hasMediaSubmissionUnknown(value) || model === 'MiniMax-H3' && (hasH3SubmissionReceipt(value) || hasH3ProviderTerminal(value))) {
         throw new VideoRelayError('VIDEO_STATUS_INVALID', '原视频回执尚未通过完整核对，请保留原任务编号，不要重新生成。')
       }
-      const nested = record(value.data)
       const error = record(value.error)
       if (canonicalResponse && value.status === 'UNKNOWN') {
         if (/^task_[A-Za-z0-9]{32}$/u.test(taskId) && value.id === taskId && value.task_id === taskId
@@ -271,8 +283,9 @@ export function createVideoProjectRelay(options: VideoRelayOptions): VideoProjec
         }
         throw new VideoRelayError('VIDEO_STATUS_INVALID', '视频任务回执与原任务不一致，已保留原编号；请核对原记录，不要重新生成。')
       }
-      const status = (text(value, 'task_status') ?? text(value, 'status') ?? text(nested, 'task_status') ?? text(nested, 'status'))?.toLowerCase()
-      if (['succeed', 'succeeded', 'success', 'completed'].includes(status ?? '')) return { status: 'succeeded' }
+      if (['succeed', 'succeeded', 'success', 'completed'].includes(status ?? '')) {
+        return { status: 'succeeded', ...financial === undefined ? {} : { financial_resolution: financial } }
+      }
       if (['failed', 'failure', 'fail', 'error', 'cancelled', 'canceled'].includes(status ?? '')) {
         const balance = accountBalanceFailure(value.failure_code ?? nested?.failure_code)
         if (model === 'MiniMax-H3') throw new VideoRelayError(balance?.code ?? 'VIDEO_STATUS_INVALID',

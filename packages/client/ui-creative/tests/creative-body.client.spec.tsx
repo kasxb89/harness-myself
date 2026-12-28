@@ -5,7 +5,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { InputState } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
-import type { CreativeOutputId } from '@deepseek-ai/dsh-credits-index/src/creative-types.ts'
+import type { CreativeOutputId, CreativeTaskView } from '@deepseek-ai/dsh-credits-index/src/creative-types.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { CreativeBody, type CreativeBodyProps } from '../src/client/CreativeBody.tsx'
 import type { CreativeSnapshot } from '../src/client/controller.ts'
@@ -368,6 +368,107 @@ describe('chat creation sidebar', () => {
       fireEvent.click(screen.getByRole('tab', { name: label }))
       expect(screen.queryByRole('tab', { name: '任务与产物' })).toBeNull()
       expect(screen.queryByText(english ? en['verify.pending'] : zh['verify.pending'])).toBeNull()
+    },
+  )
+})
+
+function sidebarReturn(kind: 'image' | 'video', taskId = 'task-original'): NonNullable<CreativeTaskView['financial_resolution']> {
+  return { schema_version: 1, task_id: taskId, model: `${kind}-model`, media_kind: kind, state: 'refunded',
+    resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351,
+    funding_sources: ['paid', 'gift'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+}
+
+describe('sidebar financial task cards', () => {
+  it.each([
+    { english: false, kind: 'image' as const }, { english: true, kind: 'image' as const },
+    { english: false, kind: 'video' as const }, { english: true, kind: 'video' as const },
+  ])('shows independent sidebar financial return while preserving original $kind queries (English: $english)', async ({ english, kind }) => {
+    const copy = english ? en : zh
+    const receipt = { route: '/v1/tasks', model: `${kind}-model`, taskId: 'task-original', requestId: 'request-original',
+      phase: 'accepted' as const, backendFingerprint: 'a'.repeat(64) }
+    const original: CreativeTaskView = { id: 'op_original', status: 'unknown', model: receipt.model, shotIds: ['s1'],
+      completedShots: 0, totalShots: 1, outputs: [], canQuery: true, financial_resolution: sidebarReturn(kind),
+      ...kind === 'image' ? { imageReceipt: receipt } : { videoReceipt: receipt } }
+    const data = project({ kind, status: 'unknown', tasks: [original] })
+    const h = fixture({ projects: [data] }, english)
+    fireEvent.click(screen.getByRole('tab', { name: copy[kind === 'image' ? 'section.images' : 'section.outputs'] }))
+    expect(screen.getByText(copy['tasks.refunded'])).toBeTruthy()
+    expect(h.view.container.querySelector('[data-creative-task]')?.textContent).toContain(copy['status.unknown'])
+    expect(h.view.container.textContent).toContain(copy['tasks.fundingPaid'])
+    expect(h.view.container.textContent).toContain(copy['tasks.fundingGift'])
+    expect(h.view.container.textContent).toContain(copy['tasks.refundedRetained'])
+    expect(h.props.recover).not.toHaveBeenCalled()
+    const result = Promise.withResolvers<Awaited<ReturnType<CreativeBodyProps['recover']>>>()
+    h.props.recover.mockImplementationOnce(() => result.promise)
+    fireEvent.click(screen.getByRole('button', { name: copy['tasks.queryOriginal'] }))
+    expect(screen.getByRole('button', { name: copy['tasks.querying'] }).hasAttribute('disabled')).toBe(true)
+    expect(h.props.recover).toHaveBeenCalledExactlyOnceWith(data.id, original.id, expect.any(AbortSignal))
+    await act(async () => { result.resolve({ ok: false, code: 'unavailable' }) })
+    expect(screen.getByRole('alert').textContent).toBe(copy['tasks.queryFailed'])
+    expect(screen.getByText(copy['tasks.refunded'])).toBeTruthy()
+    expect(h.inputActions.submit).not.toHaveBeenCalled()
+    expect(h.inputActions.insertText).not.toHaveBeenCalled()
+  })
+
+  it('keeps later delivered sidebar originals and refund sources visible without claiming an unknown provider result', () => {
+    const receipt = { route: '/v1/videos', model: 'video-model', taskId: 'task-original', phase: 'accepted' as const,
+      backendFingerprint: 'a'.repeat(64) }
+    const original: CreativeTaskView = { id: 'op_original', status: 'unknown', model: receipt.model, shotIds: ['s1'],
+      completedShots: 0, totalShots: 1, outputs: [], videoReceipt: receipt, financial_resolution: sidebarReturn('video') }
+    const data = project({ tasks: [original], status: 'unknown' })
+    const h = fixture({ projects: [data] })
+    fireEvent.click(screen.getByRole('tab', { name: zh['section.outputs'] }))
+    const video = { id: 'out1' as CreativeOutputId, kind: 'video' as const, name: 'original.mp4', url: mediaUrl() }
+    act(() => { h.source.set({ ...h.source.getSnapshot(), projects: [{ ...data, status: 'completed', outputs: [video],
+      tasks: [{ ...original, status: 'completed', completedShots: 1, outputs: [video] }] }] }) })
+    expect(screen.getByText(zh['tasks.refundedDelivered'])).toBeTruthy()
+    expect(screen.queryByText(zh['tasks.refundedRetained'])).toBeNull()
+    expect(screen.queryByText(zh['tasks.acceptedUnconfirmed'])).toBeNull()
+    expect(h.view.container.querySelector('video')?.getAttribute('src')).toBe(mediaUrl())
+    const details = h.view.container.querySelector('[data-creative-task] details')
+    if (!(details instanceof HTMLDetailsElement)) throw new Error('Original details must remain available')
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+    expect(h.view.container.querySelectorAll('video').length).toBeGreaterThanOrEqual(1)
+    expect(h.props.recover).not.toHaveBeenCalled()
+    expect(h.inputActions.submit).not.toHaveBeenCalled()
+  })
+
+  it('shows only confirmed sidebar project returns and their original paid and gift sources', () => {
+    const first = { ...sidebarReturn('video'), funding_sources: ['paid'] as const }
+    const second = { ...sidebarReturn('video', 'task-second'), funding_sources: ['gift'] as const }
+    const original: CreativeTaskView = { id: 'op_project', status: 'unknown', model: 'video-model', videoProjectId: 'vp_original',
+      shotIds: ['s1'], completedShots: 0, totalShots: 3, outputs: [], task_ids: ['task-original', 'task-second', 'task-unreturned'],
+      financial_resolutions: [first, second] }
+    const h = fixture({ projects: [project({ tasks: [original] })] })
+    fireEvent.click(screen.getByRole('tab', { name: zh['section.outputs'] }))
+    expect(screen.getByText(zh['tasks.refundedPartial'].replace('{count}', '2'))).toBeTruthy()
+    expect(h.view.container.textContent).toContain(zh['tasks.fundingPaid'])
+    expect(h.view.container.textContent).toContain(zh['tasks.fundingGift'])
+    expect(h.view.container.textContent).toContain('task-original')
+    expect(h.view.container.textContent).toContain('task-second')
+    expect(h.view.container.textContent).not.toContain('task-unreturned')
+    expect(h.view.container.querySelector('[data-creative-task]')?.textContent).toContain(zh['status.unknown'])
+    expect(h.props.recover).not.toHaveBeenCalled()
+  })
+
+  it.each(['code-only', 'wrong-task', 'wrong-model', 'duplicate-funding', 'extra-field']) (
+    'ignores unbound sidebar refund display %s and keeps the old unknown task', (variant) => {
+      const financial = sidebarReturn('video')
+      const invalid = { ...financial, ...variant === 'wrong-task' ? { task_id: 'different-task' } : {},
+        ...variant === 'wrong-model' ? { model: 'different-model' } : {},
+        ...variant === 'duplicate-funding' ? { funding_sources: ['paid', 'paid'] as const } : {},
+        ...variant === 'extra-field' ? { internal_quota: 1 } : {} }
+      const original: CreativeTaskView = { id: 'op_original', status: 'unknown', model: 'video-model',
+        errorCode: 'MEDIA_PLATFORM_REFUNDED', shotIds: ['s1'], completedShots: 0, totalShots: 1, outputs: [],
+        videoReceipt: { route: '/v1/videos', model: 'video-model', phase: 'accepted', taskId: 'task-original', backendFingerprint: 'a'.repeat(64) },
+        ...variant === 'code-only' ? {} : { financial_resolution: invalid } }
+      const h = fixture({ projects: [project({ tasks: [original] })] })
+      fireEvent.click(screen.getByRole('tab', { name: zh['section.outputs'] }))
+      expect(screen.queryByText(zh['tasks.refunded'])).toBeNull()
+      expect(h.view.container.querySelector('[data-creative-task]')?.textContent).toContain(zh['status.unknown'])
+      expect(screen.getByText(zh['tasks.acceptedUnconfirmed'])).toBeTruthy()
+      expect(h.props.recover).not.toHaveBeenCalled()
     },
   )
 })

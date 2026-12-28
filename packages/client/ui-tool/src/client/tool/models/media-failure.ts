@@ -1,4 +1,5 @@
 /** Display-only classification for fixed media workflow failures. */
+import { hasMediaFinancialResolution } from './media-financial-resolution.ts'
 import { productFailureKind, type ProductFailureKind } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ToolCallBlock } from '@deepseek-ai/dsh-client-ui-chat/client'
 
@@ -21,7 +22,7 @@ type MediaParameterFailure = 'model-parameters' | 'specification-unsupported' | 
   | 'media-parameters-invalid' | 'media-model-mismatch' | 'image-reference-required'
 
 type MediaFailure = ProductFailureKind | MediaParameterFailure
-  | 'media-id-required' | 'media-human-required'
+  | 'media-id-required' | 'media-human-required' | 'media-refunded' | 'media-refunded-delivered' | 'media-refunded-recovery'
   | 'balance-unknown-outcome' | 'unknown-outcome' | 'accepted-pending' | 'accepted-queued'
   | 'plan-parameters' | 'video-count-limit' | 'video-intent-unavailable'
   | 'video-quote-unavailable' | 'video-quote-changed' | 'video-choice-unavailable'
@@ -81,6 +82,26 @@ export function mediaFailure(toolName: string, block: ToolCallBlock): MediaFailu
     let value: unknown
     try { value = JSON.parse(content.text) } catch (_error) { continue }
     if (!record(value)) continue
+    const task = record(value.task) ? value.task : value
+    let id = value.taskId
+    if (typeof task.id === 'string') id = task.id
+    else if (typeof value.task_id === 'string') id = value.task_id
+    let kind = toolName.includes('image') ? 'image' : 'video'
+    if (NATIVE_TOOLS.has(toolName) && typeof task.kind === 'string') kind = task.kind
+    const model = typeof task.model === 'string' ? task.model : value.model
+    const returned = typeof id === 'string' && typeof model === 'string'
+      && hasMediaFinancialResolution(task.financial_resolution, id, model, kind)
+    const returns = value.financial_resolutions, projectModel = value.model
+    const originalIds = value.task_ids
+    const returnedProject = typeof projectModel === 'string' && Array.isArray(returns) && returns.length > 0 && returns.length <= 32
+      && Array.isArray(originalIds) && returns.every(financial => record(financial) && typeof financial.task_id === 'string'
+        && originalIds.includes(financial.task_id) && hasMediaFinancialResolution(financial, financial.task_id, projectModel, 'video'))
+    if (returned || returnedProject) {
+      if (value.status === 'succeeded' || value.ok === true) return 'media-refunded-delivered'
+      if (task.status === 'failed' && task.is_final === true) return 'media-refunded-recovery'
+      if (value.code === 'MEDIA_PLATFORM_REFUNDED' && !(Array.isArray(value.clip_paths) && value.clip_paths.length > 0)) return 'media-refunded'
+      return 'media-refunded-recovery'
+    }
     if (NATIVE_TOOLS.has(toolName)) {
       if (value.code === 'client_operation_id_required') return 'media-id-required'
       if (value.code === 'human_request_required') return 'media-human-required'

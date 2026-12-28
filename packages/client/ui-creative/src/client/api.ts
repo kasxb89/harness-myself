@@ -109,6 +109,80 @@ function submissionReceipt(value: unknown, sessionId: SessionId, allowImageServe
       && (value.origin.eventSeq === undefined || count(value.origin.eventSeq))
       && (value.origin.toolCallId === undefined || typeof value.origin.toolCallId === 'string' && value.origin.toolCallId !== ''))
 }
+
+type FinancialResolution = NonNullable<CreativeTaskView['financial_resolution']>
+const FINANCIAL_FIELDS = ['schema_version', 'task_id', 'model', 'media_kind', 'state', 'resolution', 'refund_confirmed',
+  'refunded_at', 'funding_sources', 'provider_status_at_refund', 'automatic_retry', 'original_operation_closed']
+
+function financialResolution(value: unknown, taskId: string, model: string, kind: 'image' | 'video'): FinancialResolution | undefined {
+  if (!record(value) || Object.keys(value).length !== FINANCIAL_FIELDS.length
+    || !Object.keys(value).every(key => FINANCIAL_FIELDS.includes(key))
+    || value.schema_version !== 1 || value.task_id !== taskId || value.model !== model || value.media_kind !== kind
+    || value.state !== 'refunded' || value.resolution !== 'platform_undelivered_refunded' || value.refund_confirmed !== true
+    || value.provider_status_at_refund !== 'UNKNOWN' || value.automatic_retry !== false || value.original_operation_closed !== true
+    || typeof value.refunded_at !== 'number' || !Number.isSafeInteger(value.refunded_at) || value.refunded_at <= 0
+    || !Array.isArray(value.funding_sources) || !value.funding_sources.every(source => source === 'paid' || source === 'gift')
+    || !['paid', 'gift', 'paid,gift'].includes(value.funding_sources.join(','))) return undefined
+  return { schema_version: 1, task_id: taskId, model, media_kind: kind, state: 'refunded',
+    resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: value.refunded_at,
+    funding_sources: value.funding_sources.map(source => source === 'paid' ? 'paid' : 'gift'),
+    provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+}
+
+function originalTaskIds(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 256 || !value.every(receiptId)
+    || new Set(value).size !== value.length) return undefined
+  return [...value]
+}
+
+/**
+ * Read displayable returns without changing generation status or granting any task action.
+ * @param value - Original sidebar operation and its independently retained task identities.
+ * @param projectKind - Owning project kind; an image receipt still identifies its own image task inside a video project.
+ * @returns Complete same-task financial facts, or an empty list when optional fields are absent or malformed.
+ */
+export function creativeTaskFinancialResolutions(value: CreativeTaskView, projectKind: CreativeProjectView['kind']): readonly FinancialResolution[] {
+  if (value.financial_resolution !== undefined && value.financial_resolutions !== undefined) return []
+  if (value.videoProjectId !== undefined) {
+    const ids = originalTaskIds(value.task_ids), model = value.model
+    const sources = value.financial_resolutions
+    if (projectKind !== 'video' || value.videoProjectId.trim() === '' || typeof model !== 'string' || model === ''
+      || ids === undefined || !Array.isArray(sources) || sources.length === 0 || sources.length > ids.length) return []
+    const result: FinancialResolution[] = [], retained = new Set<string>()
+    for (const source of sources) {
+      if (!record(source) || !receiptId(source.task_id) || !ids.includes(source.task_id) || retained.has(source.task_id)) return []
+      const financial = financialResolution(source, source.task_id, model, 'video')
+      if (financial === undefined) return []
+      retained.add(financial.task_id); result.push(financial)
+    }
+    return result
+  }
+  if (value.financial_resolutions !== undefined || value.imageReceipt !== undefined && value.videoReceipt !== undefined) return []
+  if (value.videoReceipt !== undefined && projectKind !== 'video') return []
+  const receipt = value.imageReceipt ?? value.videoReceipt
+  const id = value.imageReceipt?.serverTaskId ?? receipt?.taskId
+  if (receipt === undefined || id === undefined || !receiptId(id)
+    || value.model !== undefined && value.model !== receipt.model) return []
+  const financial = financialResolution(value.financial_resolution, id, receipt.model, value.imageReceipt === undefined ? 'video' : 'image')
+  if (financial === undefined) return []
+  return [financial]
+}
+
+function financialProjects(projects: readonly CreativeProjectView[]): CreativeProjectView[] {
+  return projects.map(project => ({ ...project, tasks: project.tasks.map((task) => {
+    const { financial_resolution: _single, financial_resolutions: _multiple, task_ids: _ids, ...retained } = task
+    const facts = creativeTaskFinancialResolutions(task, project.kind)
+    const ids = task.videoProjectId === undefined ? undefined : originalTaskIds(task.task_ids)
+    const result = { ...retained, ...ids === undefined ? {} : { task_ids: ids } }
+    if (facts.length === 0) return result
+    if (task.videoProjectId === undefined) {
+      const single = facts[0]
+      return single === undefined ? result : { ...result, financial_resolution: single }
+    }
+    return { ...result, financial_resolutions: facts }
+  }) }))
+}
+
 function task(value: unknown, sessionId: SessionId, projectId: string): value is CreativeTaskView {
   if (!record(value)) return false
   const receipt = value.imageReceipt ?? value.videoReceipt
@@ -159,7 +233,7 @@ export const readCreativeProjects: ReadCreativeProjects = async (sessionId, sign
       || !Array.isArray(value.payload.projects) || !value.payload.projects.every(item => project(item, sessionId))) {
       return { ok: false, code: 'invalid' }
     }
-    return { ok: true, payload: { accountId: value.payload.accountId, projects: value.payload.projects } }
+    return { ok: true, payload: { accountId: value.payload.accountId, projects: financialProjects(value.payload.projects) } }
   } catch (_readFailed) { return { ok: false, code: 'unavailable' } }
 }
 
@@ -199,7 +273,7 @@ export async function saveCreativePlan(request: CreativePlanRequest, signal: Abo
       || !Array.isArray(value.payload.projects) || !value.payload.projects.every(item => project(item, request.sessionId))) {
       return { ok: false, code: 'invalid' }
     }
-    return { ok: true, payload: { accountId: value.payload.accountId, projects: value.payload.projects } }
+    return { ok: true, payload: { accountId: value.payload.accountId, projects: financialProjects(value.payload.projects) } }
   } catch (_saveFailed) { return { ok: false, code: 'unavailable' } }
 }
 
@@ -231,7 +305,7 @@ export async function recoverCreativeImage(request: {
       || !Array.isArray(value.payload.projects) || !value.payload.projects.every(item => project(item, request.sessionId))) {
       return { ok: false, code: 'invalid' }
     }
-    return { ok: true, payload: { accountId: value.payload.accountId, projects: value.payload.projects } }
+    return { ok: true, payload: { accountId: value.payload.accountId, projects: financialProjects(value.payload.projects) } }
   } catch (_queryFailed) { return { ok: false, code: 'unavailable' } }
 }
 

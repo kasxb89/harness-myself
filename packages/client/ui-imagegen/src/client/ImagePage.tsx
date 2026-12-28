@@ -136,6 +136,7 @@ async function readAnswer<T>(response: Response): Promise<Envelope<T>> {
 }
 
 function failureText(t: ImagegenInjected['t'], code: unknown, httpStatus?: number): string {
+  if (code === 'MEDIA_PLATFORM_REFUNDED') return t('originalRefunded')
   const declared = productFailureKind(code)
   const kind = declared === 'unknown' && httpStatus !== undefined ? productFailureKind(`HTTP_${String(httpStatus)}`) : declared
   switch (kind) {
@@ -177,6 +178,11 @@ function rawUrl(file: ArtifactLocation): string {
 
 function fileIdentity(file: ArtifactLocation): string { return JSON.stringify([file.workspaceId ?? null, file.path]) }
 
+function reconciliationMessage(t: ImagegenInjected['t'], completed: boolean, refunded: boolean | undefined): string | null {
+  if (refunded === true) return t(completed ? 'refundedDelivered' : 'originalRefunded')
+  return completed ? t('done') : null
+}
+
 /**
  * Render the image mode and retain its draft when the video mode is selected.
  * @param props - framework runtime/store shares and localized plugin callbacks.
@@ -208,6 +214,7 @@ export function ImagePage(props: ImagePageProps): ReactNode {
   const [checkedOwner, setCheckedOwner] = useState<string | null>(null)
   const [submissionRevision, setSubmissionRevision] = useState(0)
   const [queryingOriginal, setQueryingOriginal] = useState(false)
+  const [refundedOperation, setRefundedOperation] = useState<string | null>(null)
   const originalQuery = useRef<AbortController | null>(null)
   const [creditsPerYuan, setCreditsPerYuan] = useState(1000)
   const [balance, setBalance] = useState<number | null>(null)
@@ -370,13 +377,15 @@ export function ImagePage(props: ImagePageProps): ReactNode {
       setSubmissionCheck('ready')
       if (result.submission !== null) {
         actions.retainSubmission(result.submission)
-        if (result.submission.state === 'pending' && !document.hidden) {
+        if (result.refunded === true) setRefundedOperation(submissionKey(owner) + ':' + String(result.submission.operationId))
+        if (result.refunded !== true && result.submission.state === 'pending' && !document.hidden) {
           timer = setTimeout(() => { timer = undefined; if (!document.hidden) void check() }, 2000)
         }
       } else {
         actions.clearSubmission(owner.accountId, owner.sessionId)
         if (retained !== null) {
-          actions.patch({ failure: result.completed ? null : t('originalFailed'), message: result.completed ? t('done') : null })
+          actions.patch({ failure: result.completed || result.refunded === true ? null : t('originalFailed'),
+            message: reconciliationMessage(t, result.completed, result.refunded) })
           void loadHistory(); void loadBalance()
         }
       }
@@ -406,10 +415,14 @@ export function ImagePage(props: ImagePageProps): ReactNode {
     if (!abort.signal.aborted && epoch === readDraft().referenceEpoch) {
       if (!answer.ok) setFailure(t('originalQueryFailed'))
       else {
-        if (answer.submission !== null) actions.retainSubmission(answer.submission)
+        if (answer.submission !== null) {
+          actions.retainSubmission(answer.submission)
+          if (answer.refunded === true) setRefundedOperation(submissionKey(answer.submission) + ':' + String(answer.submission.operationId))
+        }
         else {
           actions.clearSubmission(originalSubmission.accountId, originalSubmission.sessionId)
-          actions.patch({ message: answer.completed ? t('done') : null, failure: answer.completed ? null : t('originalFailed') })
+          actions.patch({ message: reconciliationMessage(t, answer.completed, answer.refunded),
+            failure: answer.completed || answer.refunded === true ? null : t('originalFailed') })
           void loadHistory(); void loadBalance()
         }
         setSubmissionRevision(value => value + 1)
@@ -652,6 +665,7 @@ export function ImagePage(props: ImagePageProps): ReactNode {
       const unsettled = submissionFromAnswer(answer, owner)
       if (unsettled !== null) {
         actions.retainSubmission(unsettled)
+        if (answer.code === 'MEDIA_PLATFORM_REFUNDED') setRefundedOperation(submissionKey(unsettled) + ':' + String(unsettled.operationId))
         setFailure(answer.submission_state === undefined ? t('generationConnectionLost') : null)
         setSubmissionRevision(value => value + 1)
         return
@@ -665,7 +679,7 @@ export function ImagePage(props: ImagePageProps): ReactNode {
             ? t('generationConnectionLost') : failureText(t, answer.code, answer.httpStatus))
         return
       }
-      actions.patch({ resultPaths: answer.payload.paths ?? [answer.payload.path], message: t('done') })
+      actions.patch({ resultPaths: answer.payload.paths ?? [answer.payload.path], message: t(answer.code === 'MEDIA_PLATFORM_REFUNDED' ? 'refundedDelivered' : 'done') })
       await Promise.all([loadBalance(), loadHistory()])
     } catch (_error) {
       // A disconnected request may have completed upstream; never retry it automatically.
@@ -866,7 +880,8 @@ export function ImagePage(props: ImagePageProps): ReactNode {
           {ownsReferences && submissionCheck === 'failed' && <p className={css.error}>{t('originalCheckFailed')} <button type="button"
             className={css.textAction} onClick={() => { setSubmissionRevision(value => value + 1) }}>{t('originalCheck')}</button></p>}
           {originalSubmission !== null && <div className={css.notice}>
-            <p>{t(originalSubmission.taskId === undefined ? 'originalUnknown' : 'originalAccepted')}</p>
+            <p>{refundedOperation === submissionKey(originalSubmission) + ':' + String(originalSubmission.operationId)
+              ? t('originalRefunded') : t(originalSubmission.taskId === undefined ? 'originalUnknown' : 'originalAccepted')}</p>
             <details><summary>{t('originalReceipt')}</summary>
               {originalSubmission.planId !== undefined && <p>{t('originalPlanId', { id: originalSubmission.planId })}</p>}
               {originalSubmission.operationId !== undefined && <p>{t('originalOperationId', { id: originalSubmission.operationId })}</p>}

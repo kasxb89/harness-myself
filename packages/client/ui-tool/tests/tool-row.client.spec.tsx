@@ -1288,3 +1288,63 @@ describe('confirmed video balance feedback', () => {
     expect(view.container.textContent).not.toMatch(/退款|未扣费/u)
   })
 })
+
+
+it.each([
+  ['query_media_operation', { status: 'refunded', code: 'MEDIA_PLATFORM_REFUNDED' }, 'error.mediaRefunded'],
+  ['generate_video', { ok: false, submissionState: 'failed', code: 'MEDIA_PLATFORM_REFUNDED' }, 'error.mediaRefunded'],
+  ['query_media_operation', { status: 'succeeded', code: 'MEDIA_PLATFORM_REFUNDED' }, 'error.mediaRefundedDelivered'],
+  ['generate_image', { ok: true, submissionState: 'completed', code: 'MEDIA_PLATFORM_REFUNDED' }, 'error.mediaRefundedDelivered'],
+] as const)('shows independent financial resolution without claiming supplier rejection: %s/%j', (name, value, key) => {
+  const kind = name.includes('image') ? 'image' : 'video', model = `original-${kind}`
+  const financial = { schema_version: 1, task_id: 'original-task', model, media_kind: kind, state: 'refunded',
+    resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351, funding_sources: ['paid'],
+    provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+  const body = { ...value, model, task_id: 'original-task', client_operation_id: 'original-operation',
+    ...name === 'query_media_operation' ? { task: { id: 'original-task', model, kind, financial_resolution: financial } }
+      : { financial_resolution: financial } }
+  const text = JSON.stringify(body)
+  const block = result({ call: { name, argsRaw: '{}' }, content: [{ type: 'text', text }] })
+  const view = render(<GenericToolCard {...props(name, block)} />)
+  expect(view.getByText(zh[key])).toBeTruthy()
+  expect(view.container.textContent).not.toContain('费用待核')
+  expect(view.container.textContent).not.toContain('供应商已拒绝')
+  expect(block.content).toEqual([{ type: 'text', text }])
+})
+
+it('keeps successful original output paths visible when credits were already returned', () => {
+  const text = JSON.stringify({ status: 'succeeded', code: 'MEDIA_PLATFORM_REFUNDED', paths: ['/artifacts/original.mp4', '/artifacts/preview.png'],
+    task: { id: 'original-task', model: 'original-video', kind: 'video', financial_resolution: { schema_version: 1, task_id: 'original-task',
+      model: 'original-video', media_kind: 'video', state: 'refunded', resolution: 'platform_undelivered_refunded', refund_confirmed: true,
+      refunded_at: 1798408351, funding_sources: ['paid'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true } } })
+  const block = result({ call: { name: 'query_media_operation', argsRaw: '{}' }, content: [{ type: 'text', text }] })
+  const view = render(<GenericToolCard {...props('query_media_operation', block)} />)
+  expect(view.getByText(zh['error.mediaRefundedDelivered'])).toBeTruthy()
+  fireEvent.click(view.getByRole('button'))
+  expect(view.container.textContent).toContain('/artifacts/original.mp4')
+  expect(view.container.textContent).toContain('/artifacts/preview.png')
+  expect(block.isError).toBe(false)
+})
+
+
+it('does not display a confirmed return from a financial-looking code alone', () => {
+  const text = JSON.stringify({ status: 'failed', code: 'MEDIA_PLATFORM_REFUNDED', task_id: 'original-task', model: 'original-video' })
+  const block = result({ call: { name: 'query_video_task', argsRaw: '{}' }, content: [{ type: 'text', text }] })
+  const view = render(<GenericToolCard {...props('query_video_task', block)} />)
+  expect(view.queryByText(zh['error.mediaRefunded'])).toBeNull()
+  expect(view.queryByText(zh['error.mediaRefundedDelivered'])).toBeNull()
+})
+
+
+it('keeps saved original project clips inspectable after an independent return without claiming full success', () => {
+  const text = JSON.stringify({ status: 'failed', model: 'original-video', task_ids: ['original-task'],
+    clip_paths: ['/artifacts/original-clip.mp4'], financial_resolutions: [{ schema_version: 1, task_id: 'original-task',
+      model: 'original-video', media_kind: 'video', state: 'refunded', resolution: 'platform_undelivered_refunded', refund_confirmed: true,
+      refunded_at: 1798408351, funding_sources: ['gift'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }] })
+  const block = result({ call: { name: 'generate_video', argsRaw: '{}' }, content: [{ type: 'text', text }], isError: true })
+  const view = render(<GenericToolCard {...props('generate_video', block)} />)
+  expect(view.getByText(zh['error.mediaRefundedRecovery'])).toBeTruthy()
+  fireEvent.click(view.getByRole('button'))
+  expect(view.container.textContent).toContain('/artifacts/original-clip.mp4')
+  expect(block.isError).toBe(true)
+})

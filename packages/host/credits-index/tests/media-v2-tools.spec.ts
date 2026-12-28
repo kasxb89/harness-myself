@@ -59,8 +59,8 @@ it('keeps separate planned shots on one finished work while retaining exact over
   expect(existingVideoWorkResult(legacy)).toMatchObject({ client_operation_ids: ids })
 })
 
-it.each(['legacy', 'native-batch', 'missing-task-batch'] as const)('runs the real model-tool/job registry with %s and sends once', async (variant) => {
-  const batchEnabled = variant !== 'legacy', missingTaskBatch = variant === 'missing-task-batch'
+it.each(['legacy', 'native-batch', 'missing-task-batch', 'refunded-delivered'] as const)('runs the real model-tool/job registry with %s and sends once', async (variant) => {
+  const batchEnabled = variant !== 'legacy' && variant !== 'refunded-delivered', missingTaskBatch = variant === 'missing-task-batch'
   const directory = await mkdtemp(join(tmpdir(), 'media-v2-tools-'))
   const ctx = new Context()
   cleanups.push(async () => { await rm(directory, { recursive: true, force: true }) })
@@ -90,6 +90,10 @@ it.each(['legacy', 'native-batch', 'missing-task-batch'] as const)('runs the rea
     expires_at: Math.floor(Date.now() / 1000) + 600, operation_state: 'quoted', ...batchEnabled ? { batch } : {} }
   const task = { id: 'task-original', model: request.model, kind: batchEnabled ? 'video' : 'image', status: 'succeeded', is_final: true,
     ...batchEnabled && !missingTaskBatch ? { batch: { ...batch, received_main_output_count: 2, completeness: 'complete' } } : {},
+    ...variant === 'refunded-delivered' ? { financial_resolution: { schema_version: 1, task_id: 'task-original', model: request.model,
+      media_kind: 'image', state: 'refunded', resolution: 'platform_undelivered_refunded', refund_confirmed: true,
+      refunded_at: 1798408351, funding_sources: ['paid'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false,
+      original_operation_closed: true } } : {},
     created_at: 1, updated_at: 2, artifacts: ['one', 'two'].map((key, order) => ({ key, order, type: batchEnabled ? 'video' : 'image',
       ...batchEnabled ? { role: 'main', output_id: `main-${order + 1}`, output_index: order } : {},
       mime_type: batchEnabled ? 'video/mp4' : 'image/gif', content_url: `/v1/tasks/task-original/artifacts/${key}/content` })) }
@@ -176,6 +180,17 @@ it.each(['legacy', 'native-batch', 'missing-task-batch'] as const)('runs the rea
   const job = JobId(String(first.job_id))
   expect((await ctx.jobs.wait(job, 2000, agent.id)).status).toBe(missingTaskBatch ? 'failed' : 'completed')
   const output = await call('job_output', { job_id: job })
+  if (variant === 'refunded-delivered') {
+    expect(output).toContain('额度已按原资金来源返还')
+    expect(output).not.toContain('上游结果仍未确认')
+    const retained = mediaV2Object(JSON.parse(await call('query_media_operation', { client_operation_id: id })))
+    expect(retained.status).toBe('succeeded')
+    expect(retained.code).toBe('MEDIA_PLATFORM_REFUNDED')
+    expect(retained.quote).toBeDefined()
+    expect(retained.paths).toHaveLength(2)
+    expect(mediaV2Object(retained.task).financial_resolution).toBeDefined()
+  }
+
   if (missingTaskBatch) {
     const recovered = mediaV2Object(JSON.parse(await call('query_media_operation', { client_operation_id: id })))
     expect(recovered.status).toBe('unconfirmed')

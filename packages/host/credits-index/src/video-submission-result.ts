@@ -134,10 +134,12 @@ export function hasH3ProviderTerminal(value: unknown): boolean {
  * @param httpStatus - Actual canonical GET transport status.
  * @param value - Canonical video task object or data envelope.
  * @param taskId - Original platform task id used in this GET.
+ * @param canonicalSource - Actual canonical GET route; constrains only the optional public reason hint.
+ * @param displayContext - Caller-validated original-task return, affecting canonical display copy only.
  * @returns A typed original-task failure, otherwise the retained task remains unresolved.
  */
 export function h3ProviderTerminalRejection(
-  model: unknown, httpStatus: number, value: unknown, taskId: string,
+  model: unknown, httpStatus: number, value: unknown, taskId: string, canonicalSource = false, displayContext?: 'refunded',
 ): VideoSubmissionRejection | undefined {
   const body = record(value)
   if (hasMediaSubmissionReceipt(value) || model !== 'MiniMax-H3' || httpStatus !== 200 || body === undefined || !identifier(taskId)) return undefined
@@ -154,9 +156,16 @@ export function h3ProviderTerminalRejection(
       || container.media_kind !== undefined && container.media_kind !== 'video'
       || container.object !== undefined && container.object !== 'video')) return undefined
   const balance = accountBalanceFailure(body.failure_code ?? nested?.failure_code)
+  const reasons = containers.filter(container => Object.hasOwn(container, 'fail_reason'))
+  const upstreamBalanceHint = canonicalSource && balance === undefined && reasons.length > 0
+    && reasons.every(container => container.fail_reason === 'H3 积分余额不足'
+      && [container.id, container.task_id].some(id => id === taskId))
+    ? '上游H3服务积分不足，请联系平台处理。' : ''
+  const refunded = canonicalSource && displayContext === 'refunded'
   return new VideoSubmissionRejection(balance?.code ?? 'PROVIDER_TASK_FAILED',
-    (balance === undefined ? '' : `${balance.message}。`)
-      + '上游原视频任务已明确结束且未成功；该终态不代表退款已确认，不会自动重新生成。', 'failed', taskId)
+    (balance === undefined ? upstreamBalanceHint : refunded ? '' : `${balance.message}。`)
+      + (refunded ? '上游原视频任务已明确结束且未成功；原任务额度已按原资金来源返还，已保留原任务，不会自动重新生成。'
+        : '上游原视频任务已明确结束且未成功；该终态不代表退款已确认，不会自动重新生成。'), 'failed', taskId)
 }
 
 /**

@@ -7,6 +7,9 @@
  * @module @deepseek-ai/dsh-credits-index
  */
 
+import {
+  MEDIA_FINANCIAL_RESOLUTION_OUTPUT_SCHEMA, mediaFinancialResolutionDto, type MediaFinancialResolution,
+} from './media-financial-resolution.ts'
 import { mkdir, open, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import type { ArtifactImageRole, ArtifactOrigin } from '@deepseek-ai/dsh-artifacts-index'
 import { createHash, randomBytes } from 'node:crypto'
@@ -831,6 +834,8 @@ function extensionFor(mediaType: string): string {
 type SaveOutcome =
   | { readonly ok: true; readonly path: string; readonly bytes: number; readonly mediaType: string }
   | { readonly ok: false; readonly code: string; readonly message: string }
+
+const FINANCIAL_RETURN_OUTPUT = MEDIA_FINANCIAL_RESOLUTION_OUTPUT_SCHEMA
 
 /**
  * Stream one artifact onto disk. The path is the platform's own relative
@@ -1681,6 +1686,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     readonly submissionState?: 'not-submitted' | 'pending' | 'unknown' | 'failed' | 'completed' | undefined
     readonly path?: string | undefined
     readonly balanceRejection?: VideoBalanceRejection
+    readonly financial_resolution?: MediaFinancialResolution
   }
 
   /** A gateway refusal may be unsubmitted upstream while its local HTTP receipt must remain immutable. */
@@ -1704,11 +1710,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     activity?: CreationTaskObserver,
     naming?: Omit<MediaFilenameOptions, 'extension'>,
     modelConfigBinding?: MediaModelConfigBinding,
+    resumeFinancialResolution?: MediaFinancialResolution,
   ): Promise<MediaOutcome> => {
     let output: CapturedMediaOutput | undefined
     let submitKey = key
     let preparedSubmission: ReturnType<typeof videoSubmission> | undefined
     return executeVideoTask({
+      ...resumeFinancialResolution === undefined ? {} : { resumeFinancialResolution },
       ...modelConfigBinding === undefined ? {} : { modelConfigBinding },
       ...activity === undefined ? {} : { activity },
       ...origin === undefined ? {} : { origin },
@@ -2033,7 +2041,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     activity?: CreationTaskObserver,
     naming?: Omit<MediaFilenameOptions, 'extension'>,
     progress?: (stage: string) => void,
-    originalResult?: { operation: CreativeOperation; reference?: ImageResultRef },
+    originalResult?: { operation: CreativeOperation; reference?: ImageResultRef; financial_resolution?: MediaFinancialResolution },
   ): Promise<MediaOutcome & { paths?: readonly string[]; mode?: string }> => {
     const outputImageRole = resumeReceipt === undefined ? imageRole ?? 'final' : imageRole
     const imageEpoch = identityVersion
@@ -2071,6 +2079,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const resumeResult = recoverySources?.kind === 'local' ? recoverySources.result : undefined
       const localResultUnavailable = recoverySources?.kind === 'server'
       const result = await executeImageTask({
+        ...originalResult?.financial_resolution === undefined ? {} : { resumeFinancialResolution: originalResult.financial_resolution },
         ...imageModelConfigBinding === undefined ? {} : { modelConfigBinding: imageModelConfigBinding },
         ...activity === undefined ? {} : { activity },
         model, route, backendFingerprint, signal, submit, ...origin === undefined ? {} : { origin },
@@ -3463,6 +3472,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         await creative.finish(operation, { kind, paths,
           ...kind === 'image' && outcome.imageReceipt !== undefined ? { imageReceipt: outcome.imageReceipt } : {},
           ...kind === 'video' && outcome.videoReceipt !== undefined ? { videoReceipt: outcome.videoReceipt } : {},
+          ...outcome.financial_resolution === undefined ? {} : { financial_resolution: outcome.financial_resolution },
           ...mediaDispatchNotStarted(outcome) ? { notSubmitted: true } : {}, status: outcome.ok ? 'completed'
             : imageCreativeStatus(outcome, panelLife.signal),
           ...outcome.code === undefined ? {} : { errorCode: outcome.code } })
@@ -3474,6 +3484,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }
   /** Local cancellation cannot establish a submitted image task's remote outcome. */
   const imageCreativeStatus = (outcome: MediaOutcome, signal: AbortSignal): 'unknown' | 'cancelled' | 'failed' => {
+    if (outcome.financial_resolution !== undefined) return 'unknown'
     if (outcome.submissionState === 'pending' || outcome.submissionState === 'unknown') return 'unknown'
     return signal.aborted && outcome.submissionState === 'not-submitted' ? 'cancelled' : 'failed'
   }
@@ -3510,13 +3521,18 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   ) => {
     const { operation, receipt } = retained
     try {
-      const outcome = await runImageGeneration(await key(), {}, signal,
+      let outcome = await runImageGeneration(await key(), {}, signal,
         path => creative.saved(operation, path, 'image'), undefined,
         next => creative.receipt(operation, next), receipt, bytes => creative.matchImageOutput(operation, bytes), key, receipt.origin,
         operation.imageRole, generationCreation.task(operation, 'image'), operation.outputNaming, undefined,
-        { operation, ...retained.imageResultRef === undefined ? {} : { reference: retained.imageResultRef } })
+        { operation, ...retained.imageResultRef === undefined ? {} : { reference: retained.imageResultRef },
+          ...retained.financial_resolution === undefined ? {} : { financial_resolution: retained.financial_resolution } })
+      if (outcome.financial_resolution === undefined && retained.financial_resolution !== undefined) {
+        outcome = { ...outcome, financial_resolution: retained.financial_resolution }
+      }
       await creative.finish(operation, { kind: 'image', status: outcome.ok ? 'completed' : imageCreativeStatus(outcome, signal),
         ...outcome.imageReceipt === undefined ? {} : { imageReceipt: outcome.imageReceipt },
+        ...outcome.financial_resolution === undefined ? {} : { financial_resolution: outcome.financial_resolution },
         ...mediaDispatchNotStarted(outcome) ? { notSubmitted: true } : {},
         paths: outcome.paths ?? [], ...outcome.code === undefined ? {} : { errorCode: outcome.code } })
       return outcome
@@ -3553,12 +3569,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   ): Promise<MediaOutcome> => {
     const { operation, receipt } = retained
     try {
-      const outcome = await runVideoTask(await key(), receipt.route, {}, signal, undefined,
+      let outcome = await runVideoTask(await key(), receipt.route, {}, signal, undefined,
         next => creative.videoReceipt(operation, next), receipt, key, path => creative.saved(operation, path, 'video'),
         bytes => creative.matchVideoOutput(operation, bytes), receipt.origin, foregroundWaitMs, undefined,
-        generationCreation.task(operation, 'video'), operation.outputNaming)
+        generationCreation.task(operation, 'video'), operation.outputNaming, undefined, retained.financial_resolution)
+      if (outcome.financial_resolution === undefined && retained.financial_resolution !== undefined) {
+        outcome = { ...outcome, financial_resolution: retained.financial_resolution }
+      }
       await creative.finish(operation, { kind: 'video', status: outcome.ok ? 'completed' : imageCreativeStatus(outcome, signal),
         ...outcome.videoReceipt === undefined ? {} : { videoReceipt: outcome.videoReceipt },
+        ...outcome.financial_resolution === undefined ? {} : { financial_resolution: outcome.financial_resolution },
         ...outcome.balanceRejection === undefined ? {} : { videoBalanceRejection: outcome.balanceRejection },
         paths: outcome.path === undefined ? [] : [outcome.path], ...outcome.code === undefined ? {} : { errorCode: outcome.code } })
       return outcome
@@ -4995,6 +5015,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
             code: outcome.code ?? null,
             message: outcome.message ?? null,
             submission_state: outcome.submissionState ?? null,
+            ...outcome.financial_resolution === undefined ? {} : {
+              financial_resolution: mediaFinancialResolutionDto(outcome.financial_resolution),
+            },
             task_id: outcome.serverTaskId ?? outcome.taskId ?? null,
             request_id: outcome.requestId ?? null,
             plan_id: outcome.planId ?? null,
@@ -5154,6 +5177,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
               taskId: outcome.taskId ?? null,
               task_id: outcome.taskId ?? null, request_id: outcome.requestId ?? null,
               submission_state: outcome.submissionState ?? null,
+              ...outcome.financial_resolution === undefined ? {} : {
+                financial_resolution: mediaFinancialResolutionDto(outcome.financial_resolution),
+              },
               plan_id: outcome.planId ?? null, operation_id: outcome.operationId ?? null,
               payload: outcome.ok ? { path: outcome.path, taskId: outcome.taskId, ...'planId' in outcome ? { plan_id: outcome.planId } : {} } : null,
             })
@@ -5935,6 +5961,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       schema: {
         type: 'object',
         properties: {
+          financial_resolution: FINANCIAL_RETURN_OUTPUT,
           status: { type: 'string' },
           job_id: { type: 'string' },
           elapsed_ms: { type: 'number' },
@@ -6028,6 +6055,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
               const paths = [...outcome.paths ?? []]
               await creative.finish(creation, { status: outcome.ok ? 'completed' : imageCreativeStatus(outcome, jobSignal), paths, kind: 'image',
                 ...outcome.imageReceipt === undefined ? {} : { imageReceipt: outcome.imageReceipt },
+                ...outcome.financial_resolution === undefined ? {} : {
+                  financial_resolution: mediaFinancialResolutionDto(outcome.financial_resolution),
+                },
                 ...mediaDispatchNotStarted(outcome) ? { notSubmitted: true } : {},
                 ...outcome.code === undefined ? {} : { errorCode: outcome.code } })
               const taskId = outcome.serverTaskId ?? outcome.taskId
@@ -6035,8 +6065,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
                 ...taskId === undefined ? {} : { task_id: taskId },
                 ...outcome.requestId === undefined ? {} : { request_id: outcome.requestId } }
               if (!outcome.ok) return { status: outcome.submissionState === 'pending' ? 'pending' : outcome.submissionState === 'unknown' ? 'unknown' : 'failed',
-                plan_id: creation.projectId, ...receipt, model: outcome.model ?? '', ...outcome.code === undefined ? {} : { code: outcome.code }, message: outcome.message ?? outcome.code ?? '生成失败' }
-              return { status: 'succeeded', plan_id: creation.projectId, ...receipt, path: outcome.path ?? '', paths, model: outcome.model ?? '', message: `图片已保存到产物目录（共 ${String(paths.length)} 张）。` }
+                plan_id: creation.projectId, ...receipt, model: outcome.model ?? '', ...outcome.code === undefined ? {} : { code: outcome.code },
+                ...outcome.financial_resolution === undefined ? {} : {
+                  financial_resolution: mediaFinancialResolutionDto(outcome.financial_resolution),
+                }, message: outcome.message ?? outcome.code ?? '生成失败' }
+              return { status: 'succeeded', plan_id: creation.projectId, ...receipt, path: outcome.path ?? '', paths, model: outcome.model ?? '',
+                ...outcome.code === undefined ? {} : { code: outcome.code },
+                ...outcome.financial_resolution === undefined ? {} : {
+                  financial_resolution: mediaFinancialResolutionDto(outcome.financial_resolution),
+                },
+                message: outcome.message ?? `图片已保存到产物目录（共 ${String(paths.length)} 张）。` }
             } catch (error: unknown) {
               try { await creative.finish(creation, { kind: 'image', status: submission.started ? 'unknown' : jobSignal.aborted ? 'cancelled' : 'failed',
                 ...submission.started ? {} : { notSubmitted: true },
@@ -6073,6 +6111,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       schema: {
         type: 'object',
         properties: {
+          financial_resolution: FINANCIAL_RETURN_OUTPUT,
           status: { type: 'string' }, plan_id: { type: 'string' }, operation_id: { type: 'string' },
           submission_state: { type: 'string' }, task_id: { type: 'string' }, request_id: { type: 'string' },
           path: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } },
@@ -6115,6 +6154,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           ...taskId === undefined ? {} : { task_id: taskId },
           ...outcome.requestId === undefined ? {} : { request_id: outcome.requestId },
           ...outcome.code === undefined ? {} : { code: outcome.code },
+          ...outcome.financial_resolution === undefined ? {} : {
+            financial_resolution: mediaFinancialResolutionDto(outcome.financial_resolution),
+          },
           ...outcome.path === undefined ? {} : { path: outcome.path },
           paths: [...outcome.paths ?? []], message: outcome.message ?? (outcome.ok ? '原任务图片已保存。' : '原任务已受理，暂未确认结果；可继续查询原任务，请勿重新生成。'),
         }
@@ -6137,6 +6179,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       schema: {
         type: 'object',
         properties: {
+          financial_resolution: FINANCIAL_RETURN_OUTPUT,
           status: { type: 'string' }, plan_id: { type: 'string' }, operation_id: { type: 'string' },
           submission_state: { type: 'string' }, task_id: { type: 'string' }, request_id: { type: 'string' },
           path: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } },
@@ -6187,6 +6230,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           ...outcome.taskId === undefined ? {} : { task_id: outcome.taskId },
           ...outcome.requestId === undefined ? {} : { request_id: outcome.requestId },
           ...outcome.code === undefined ? {} : { code: outcome.code },
+          ...outcome.financial_resolution === undefined ? {} : {
+            financial_resolution: mediaFinancialResolutionDto(outcome.financial_resolution),
+          },
           ...outcome.path === undefined ? {} : { path: outcome.path },
           paths: [...outcome.path === undefined ? [] : [outcome.path]], message: outcome.message ?? (outcome.ok ? '原任务视频已保存。' : '原任务已受理，暂未确认结果；可继续查询原任务，请勿重新生成。'),
         }
@@ -6318,6 +6364,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       schema: {
         type: 'object',
         properties: {
+          financial_resolution: FINANCIAL_RETURN_OUTPUT,
           status: { type: 'string' },
           path: { type: 'string' },
           model: { type: 'string' },
@@ -6523,6 +6570,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         await creative.finish(operation, { status: outcome.ok ? 'completed' : imageCreativeStatus(outcome, exec.signal), kind: 'video',
           ...mediaDispatchNotStarted(outcome) ? { notSubmitted: true } : {},
           ...outcome.videoReceipt === undefined ? {} : { videoReceipt: outcome.videoReceipt },
+          ...outcome.financial_resolution === undefined ? {} : {
+            financial_resolution: mediaFinancialResolutionDto(outcome.financial_resolution),
+          },
           ...outcome.balanceRejection === undefined ? {} : { videoBalanceRejection: outcome.balanceRejection },
           ...outcome.path === undefined ? {} : { paths: [outcome.path] },
           ...outcome.code === undefined ? {} : { errorCode: outcome.code } })
@@ -6538,6 +6588,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
             model: capability.model.id,
             task_id: outcome.taskId ?? '',
             ...outcome.code === undefined ? {} : { code: outcome.code },
+            ...outcome.financial_resolution === undefined ? {} : {
+              financial_resolution: mediaFinancialResolutionDto(outcome.financial_resolution),
+            },
             message: (outcome.message ?? outcome.code ?? '生成失败') + (outcome.balanceRejection === undefined ? ''
               : ' 充值后在当前聊天明确继续或重试，复用此 work_id 调用 generate_video；原任务与计费记录保留，查询原任务不会重新生成。'),
           })
@@ -6560,7 +6613,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           path: outcome.path ?? '',
           model: capability.model.id,
           task_id: outcome.taskId ?? '',
-          message: '视频已保存到产物目录。',
+          ...outcome.code === undefined ? {} : { code: outcome.code },
+          ...outcome.financial_resolution === undefined ? {} : {
+            financial_resolution: mediaFinancialResolutionDto(outcome.financial_resolution),
+          },
+          message: outcome.message ?? '视频已保存到产物目录。',
         }
       } catch (error) {
         if (operation !== undefined) creative.release(operation)

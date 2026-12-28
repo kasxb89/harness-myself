@@ -2189,3 +2189,25 @@ describe('video composer', () => {
     expect(task).not.toHaveBeenCalled()
   })
 })
+
+
+it('shows returned original credits without changing video settings or automatically resubmitting', async () => {
+  const f = setup()
+  f.store.actions.patch({ modelId: 'video-real', prompt: 'Keep the selected scene', duration: 10, resolution: '720p', ratio: '16:9' })
+  const listing = { ok: true, payload: { accountId: 'account-a', projects: [{ id: 'cp_returned', sessionId: 'session-a', kind: 'video',
+    tasks: [{ id: 'op_returned', source: 'ai-creation', status: 'unknown', errorCode: 'MEDIA_PLATFORM_REFUNDED', canQuery: true,
+      videoReceipt: { taskId: 'task_returned', model: 'video-real' } }] }] } }
+  f.projects.mockImplementation(async () => json(listing))
+  f.recover.mockImplementation(async () => new Response(JSON.stringify(listing), { status: 202 }))
+  const view = f.mount()
+  await screen.findByText(zh.originalRefunded)
+  expect(screen.queryByText(zh.originalAccepted)).toBeNull()
+  expect(f.store.getSnapshot()).toMatchObject({ prompt: 'Keep the selected scene', duration: 10, resolution: '720p', ratio: '16:9' })
+  expect(f.task).not.toHaveBeenCalled(); expect(f.recover).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: zh.originalQuery }))
+  await waitFor(() => { expect(f.recover).toHaveBeenCalledOnce() })
+  expect(f.task).not.toHaveBeenCalled()
+  expect(Object.values(f.store.getSnapshot().unsettled)[0]).toMatchObject({ planId: 'cp_returned', operationId: 'op_returned', taskId: 'task_returned' })
+  view.unmount(); f.mount()
+  await screen.findByText(zh.originalRefunded)
+})

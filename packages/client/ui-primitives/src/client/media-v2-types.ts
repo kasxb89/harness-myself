@@ -103,6 +103,39 @@ export interface MediaV2Artifact {
   readonly order: number
   readonly filename?: string
 }
+/** Confirmed original-source return; supplier generation facts remain independent. */
+export interface MediaV2FinancialResolution {
+  readonly schema_version: 1
+  readonly task_id: string
+  readonly model: string
+  readonly media_kind: MediaV2Kind
+  readonly state: 'refunded'
+  readonly resolution: 'platform_undelivered_refunded'
+  readonly refund_confirmed: true
+  readonly refunded_at: number
+  readonly funding_sources: readonly ('paid' | 'gift')[]
+  readonly provider_status_at_refund: 'UNKNOWN'
+  readonly automatic_retry: false
+  readonly original_operation_closed: true
+}
+
+function financialResolution(value: unknown, id: string, model: string, kind: MediaV2Kind): MediaV2FinancialResolution | undefined {
+  const fields = ['schema_version', 'task_id', 'model', 'media_kind', 'state', 'resolution', 'refund_confirmed',
+    'refunded_at', 'funding_sources', 'provider_status_at_refund', 'automatic_retry', 'original_operation_closed']
+  const source = mediaV2Object(value)
+  if (source === null || Object.keys(source).length !== fields.length || !Object.keys(source).every(key => fields.includes(key))
+    || source.schema_version !== 1 || source.task_id !== id || source.model !== model || source.media_kind !== kind
+    || source.state !== 'refunded' || source.resolution !== 'platform_undelivered_refunded' || source.refund_confirmed !== true
+    || source.provider_status_at_refund !== 'UNKNOWN' || source.automatic_retry !== false || source.original_operation_closed !== true
+    || !finite(source.refunded_at) || !Number.isSafeInteger(source.refunded_at) || source.refunded_at <= 0
+    || !Array.isArray(source.funding_sources) || !source.funding_sources.every(item => item === 'paid' || item === 'gift')
+    || !['paid', 'gift', 'paid,gift'].includes(source.funding_sources.join(','))) return undefined
+  return { schema_version: 1, task_id: id, model, media_kind: kind, state: 'refunded',
+    resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: source.refunded_at,
+    funding_sources: source.funding_sources.map(item => item === 'paid' ? 'paid' : 'gift'),
+    provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+}
+
 /** Original task state and complete ordered outputs; an unknown state does not authorize resubmission. */
 export interface MediaV2Task {
   readonly id: string
@@ -110,6 +143,7 @@ export interface MediaV2Task {
   readonly kind: MediaV2Kind
   readonly status: 'pending' | 'running' | 'succeeded' | 'failed' | 'unknown'
   readonly is_final: boolean
+  readonly financial_resolution?: MediaV2FinancialResolution
   readonly artifacts: readonly MediaV2Artifact[]
   /** Unknown future metadata remains visible to original-operation readers, never as implicit completion. */
   readonly batch?: unknown
@@ -371,7 +405,10 @@ export function parseMediaV2Record(value: unknown): MediaV2Record {
         ...artifact.output_index === undefined ? {} : { output_index: artifact.output_index } }
     })
     const failure = mediaV2Object(task.failure)
+    const financial = task.model === request.model
+      ? financialResolution(task.financial_resolution, task.id, task.model, task.kind) : undefined
     admittedTask = { id: task.id, model: task.model, kind: task.kind, status: task.status as MediaV2Task['status'], is_final: task.is_final, artifacts,
+      ...financial === undefined ? {} : { financial_resolution: financial },
       ...task.batch === undefined ? {} : { batch: task.batch },
       ...typeof failure?.code === 'string' && typeof failure.message === 'string' ? { failure: { code: failure.code, message: failure.message } } : {} }
   }

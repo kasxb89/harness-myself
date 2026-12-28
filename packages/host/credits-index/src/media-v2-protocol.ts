@@ -1,4 +1,6 @@
 /** Frozen media-generation-v2 wire decoder; never contains a relay credential. @module */
+import { readMediaFinancialResolution, type MediaFinancialResolution } from './media-financial-resolution.ts'
+/** Native media kind retained by original-operation protocol records. */
 export type MediaV2Kind = 'image' | 'video' | 'audio'
 /** Input intent, independent from a provider quality or mode value. */
 export type MediaV2Intent = 'text' | 'reference' | 'frames' | 'transform'
@@ -111,6 +113,8 @@ export interface MediaV2Task {
   failure?: { code: string; message: string }
   artifacts: readonly MediaV2Artifact[]
   batch?: MediaV2Value
+  /** Confirmed original-source return, independent from provider task status. */
+  financial_resolution?: MediaFinancialResolution
   created_at: number
   updated_at: number
 }
@@ -414,6 +418,8 @@ export function parseMediaV2Task(value: unknown): MediaV2Task {
     if ((artifact.output_id === undefined) !== (artifact.output_index === undefined)
       || artifact.output_index !== undefined && (artifact.output_index >= 64 || artifact.output_id !== `main-${artifact.output_index + 1}`)) invalid()
   }
+  const financial = readMediaFinancialResolution(row.financial_resolution, result.id, result.model, result.kind)
+  if (financial !== undefined) result.financial_resolution = financial
   if (row.failure !== undefined) {
     const failure = mediaV2Object(row.failure)
     result.failure = { code: text(failure.code), message: text(failure.message, 2000, true) }

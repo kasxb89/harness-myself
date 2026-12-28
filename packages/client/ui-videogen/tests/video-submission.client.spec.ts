@@ -190,3 +190,20 @@ describe('retained video submission', () => {
   })
 
 })
+
+
+it('preserves confirmed financial closure separately from original generation uncertainty', async () => {
+  const value = { ok: true, payload: { accountId: owner.accountId, projects: [{ id: retained.planId, sessionId: owner.sessionId,
+    kind: 'video', tasks: [{ id: retained.operationId, source: 'ai-creation', status: 'unknown', canQuery: true,
+      errorCode: 'MEDIA_PLATFORM_REFUNDED', videoReceipt: { taskId: retained.taskId, requestId: retained.requestId } }] }] } }
+  const fetcher = vi.fn<typeof fetch>(async (_path, init) => Response.json(value, { status: init?.method === 'POST' ? 202 : 200 }))
+  vi.stubGlobal('fetch', fetcher)
+  expect(await readVideoSubmission(owner, retained, signal())).toMatchObject({
+    ok: true, refunded: true, completed: false, submission: retained })
+  expect(await queryVideoSubmission(retained, signal())).toMatchObject({ ok: true, refunded: true, submission: retained })
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(submissionFromAnswer({ code: 'MEDIA_PLATFORM_REFUNDED', submission_state: 'failed',
+    plan_id: retained.planId,
+    operation_id: retained.operationId, task_id: retained.taskId, request_id: retained.requestId }, owner))
+    .toEqual({ ...retained, canQuery: false })
+})

@@ -253,3 +253,75 @@ describe('free plan editing and uploaded references', () => {
     }
   })
 })
+
+describe('sidebar financial projection', () => {
+  const originalId = 'task_original_return'
+  const model = 'MiniMax-H3'
+  const financial = { schema_version: 1, task_id: originalId, model, media_kind: 'video', state: 'refunded',
+    resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351,
+    funding_sources: ['paid', 'gift'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+  const original = { id: 'op_original', model, status: 'unknown', shotIds: ['s1'], completedShots: 0, totalShots: 1,
+    canQuery: true, outputs: [], videoReceipt: { route: '/v1/videos', model, taskId: originalId,
+      phase: 'accepted', backendFingerprint: 'a'.repeat(64) } }
+  const read = async (task: object) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true,
+      payload: { accountId: 'account-a', projects: [{ ...project(), tasks: [task] }] } })))
+    return await readCreativeProjects(SESSION, new AbortController().signal)
+  }
+
+  it.each(['paid', 'gift', 'paid,gift'])('retains complete sidebar financial facts and original %s funding', async (funding) => {
+    const fact = { ...financial, funding_sources: funding.split(',') }
+    const result = await read({ ...original, financial_resolution: fact })
+    expect(result).toMatchObject({ ok: true, payload: { projects: [{ tasks: [{ ...original, financial_resolution: fact }] }] } })
+  })
+
+  it.each([
+    { task_id: 'other-task' }, { model: 'other-model' }, { media_kind: 'image' }, { state: 'failed' },
+    { refund_confirmed: false }, { provider_status_at_refund: 'FAILED' }, { automatic_retry: true },
+    { original_operation_closed: false }, { funding_sources: [] }, { funding_sources: ['paid', 'paid'] },
+    { funding_sources: ['gift', 'paid'] }, { refunded_at: 0 }, { refunded_at: 1.5 }, { internal_quota: 1 },
+  ])('ignores malformed optional sidebar financial fields without losing the original task: %j', async (patch) => {
+    const result = await read({ ...original, errorCode: 'MEDIA_PLATFORM_REFUNDED', financial_resolution: { ...financial, ...patch } })
+    expect(result).toMatchObject({ ok: true, payload: { projects: [{ tasks: [original] }] } })
+    if (!result.ok) throw new Error('Original task must remain readable')
+    expect(result.payload.projects[0]?.tasks[0]?.financial_resolution).toBeUndefined()
+    expect(result.payload.projects[0]?.tasks[0]?.status).toBe('unknown')
+  })
+
+  it('binds project returns to the independently retained original platform IDs', async () => {
+    const first = { ...financial, funding_sources: ['paid'] }, second = { ...financial, task_id: 'task_second_return', funding_sources: ['gift'] }
+    const task = { id: original.id, model, status: 'unknown', shotIds: ['s1'], completedShots: 0, totalShots: 1, outputs: [],
+      videoProjectId: 'vp_original', task_ids: [originalId, second.task_id, 'task_unreturned'], financial_resolutions: [first, second] }
+    expect(await read(task)).toMatchObject({ ok: true, payload: { projects: [{ tasks: [task] }] } })
+  })
+
+  it.each([true, false])('binds an auxiliary image return to its original server task, not its provider alias (%s)', async (matchesServer) => {
+    const serverId = 'task_codebloom_original', providerId = 'provider-original'
+    const fact = { ...financial, media_kind: 'image', task_id: matchesServer ? serverId : providerId }
+    const { videoReceipt: _video, ...image } = original
+    const result = await read({ ...image, imageReceipt: { route: '/v1/images/generations', model,
+      serverTaskId: serverId, taskId: providerId, phase: 'accepted', backendFingerprint: 'a'.repeat(64) }, financial_resolution: fact })
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('Original image must remain readable')
+    const retained = result.payload.projects[0]?.tasks[0]?.financial_resolution
+    if (matchesServer) expect(retained).toEqual(fact)
+    else expect(retained).toBeUndefined()
+  })
+
+  it.each(['missing-ids', 'wrong-task', 'duplicate', 'wrong-model', 'wrong-kind', 'extra-field']) (
+    'ignores malformed optional sidebar project return %s without dropping the project', async (variant) => {
+      let facts = [financial]
+      if (variant === 'wrong-task') facts = [{ ...financial, task_id: 'different-task' }]
+      if (variant === 'duplicate') facts = [financial, financial]
+      if (variant === 'wrong-model') facts = [{ ...financial, model: 'different-model' }]
+      if (variant === 'wrong-kind') facts = [{ ...financial, media_kind: 'image' }]
+      const extra = variant === 'extra-field' ? { financial_resolutions: [{ ...financial, internal_cash: 1 }] } : { financial_resolutions: facts }
+      const result = await read({ id: original.id, model, status: 'unknown', shotIds: ['s1'], completedShots: 0,
+        totalShots: 1, outputs: [], videoProjectId: 'vp_original',
+        ...variant === 'missing-ids' ? {} : { task_ids: [originalId, 'task_other'] }, ...extra })
+      expect(result).toMatchObject({ ok: true, payload: { projects: [{ tasks: [{ id: original.id, status: 'unknown' }] }] } })
+      if (!result.ok) throw new Error('Original project must remain readable')
+      expect(result.payload.projects[0]?.tasks[0]?.financial_resolutions).toBeUndefined()
+    },
+  )
+})

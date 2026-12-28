@@ -1467,3 +1467,32 @@ describe('image creation workspace', () => {
   })
 
 })
+
+
+it('shows returned original credits while retaining image references and only explicit original recovery', async () => {
+  const f = makeProps(), original = fetchMock.getMockImplementation()!
+  f.store.actions.patch({ modelId: 'edit-model', prompt: 'Keep original image scene', size: '1024x1024' })
+  const projects = { ok: true, payload: { accountId: 'account-a', projects: [{ id: 'cp_returned', sessionId: 'session-a', kind: 'image',
+    tasks: [{ id: 'op_returned', source: 'ai-creation', status: 'unknown', errorCode: 'MEDIA_PLATFORM_REFUNDED', canQuery: true,
+      imageReceipt: { taskId: 'task_returned', model: 'edit-model' } }] }] } }
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = requestUrl(input)
+    if (url.startsWith('/credits/api/creative/projects?')) return json(projects)
+    if (url === '/credits/api/creative/image/recover') return new Response(JSON.stringify(projects), { status: 202 })
+    return await original(input, init)
+  })
+  const view = render(<ImagePage {...f.props} />)
+  await screen.findByText(zh.originalRefunded)
+  expect(screen.queryByText(zh.originalAccepted)).toBeNull()
+  expect(f.store.getSnapshot().prompt).toBe('Keep original image scene')
+  const before = fetchMock.mock.calls.filter(([input]) => requestUrl(input) === '/credits/api/creative/image/recover').length
+  expect(before).toBe(0)
+  fireEvent.click(screen.getByRole('button', { name: zh.originalQuery }))
+  await waitFor(() => { expect(fetchMock.mock.calls.filter(([input]) => requestUrl(input) === '/credits/api/creative/image/recover')).toHaveLength(1) })
+  expect(fetchMock.mock.calls.filter(([input]) => requestUrl(input) === '/credits/api/image/generate')).toHaveLength(0)
+  const retained = Object.values(f.store.getSnapshot().unsettled)[0]
+  expect(retained).toMatchObject({ planId: 'cp_returned', operationId: 'op_returned', taskId: 'task_returned' })
+  view.unmount(); render(<ImagePage {...f.props} />)
+  await screen.findByText(zh.originalRefunded)
+  expect(f.store.getSnapshot().prompt).toBe('Keep original image scene')
+})

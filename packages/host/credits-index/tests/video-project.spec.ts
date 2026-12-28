@@ -25,6 +25,7 @@ import { catalogFromPricing, type VideoParams } from '../src/media.ts'
 import { videoSpecificationDurations } from '../src/media-request-specification.ts'
 import { readModelConfigVersion } from '../src/model-config-version.ts'
 import { MediaModelConfigRejection } from '../src/media-model-config-result.ts'
+import type { MediaFinancialResolution } from '../src/media-financial-resolution.ts'
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
@@ -2941,4 +2942,142 @@ describe('retained complete paid video specifications', () => {
     }
     expect(f.submitted).toBe(0)
   })
+})
+
+
+function originalReturn(taskId: string, model = 'example-video'): MediaFinancialResolution {
+  return { schema_version: 1, task_id: taskId, model, media_kind: 'video', state: 'refunded',
+    resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351,
+    funding_sources: ['paid', 'gift'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+}
+
+it('retains a financially closed original clip for explicit GET-only recovery without creating remaining clips', async () => {
+  const f = await setup([10, 30]), manifest = await f.prepare()
+  const check = vi.spyOn(f.provider, 'check').mockImplementationOnce(async taskId => ({ status: 'failed', code: 'MEDIA_PLATFORM_REFUNDED',
+    message: '额度已按原资金来源返还，上游结果仍未确认', financial_resolution: originalReturn(taskId) }))
+  const first = await runVideoProject(f.options, manifest, f.provider, f.editor, f.job, f.signal)
+  expect(first.detail).toBe('MEDIA_PLATFORM_REFUNDED')
+  expect(f.submitted).toBe(1)
+  expect(manifest.segments[0]?.status).toBe('unknown')
+  expect(first.result).not.toContain('费用待核')
+  const originalTask = manifest.segments[0]?.taskId
+  const recovered = await readVideoProject(f.options, manifest.id, 'chat-one', f.workspace, f.provider.identity)
+  await runVideoProject(f.options, recovered, f.provider, f.editor, f.job, f.signal)
+  expect(f.submitted).toBe(1)
+  expect(check.mock.calls[1]?.[0]).toBe(originalTask)
+  expect(recovered.segments[0]?.status).toBe('saved')
+  expect(recovered.segments[0]?.path).toBeDefined()
+  expect(recovered.segments[1]?.status).toBe('pending')
+})
+
+it.each(['query-error', 'cancel'] as const)('keeps structured original return after %s, reload and later delivery', async (interruption) => {
+  const f = await setup([10, 30]), manifest = await f.prepare()
+  const ordinaryCheck = f.provider.check.bind(f.provider)
+  const check = vi.spyOn(f.provider, 'check').mockImplementationOnce(async taskId => ({ status: 'failed',
+    code: 'MEDIA_PLATFORM_REFUNDED', financial_resolution: originalReturn(taskId) }))
+  await runVideoProject(f.options, manifest, f.provider, f.editor, f.job, f.signal)
+  const originalTask = manifest.segments[0]?.taskId
+  expect(originalTask).toBeDefined()
+  let recovered = await readVideoProject(f.options, manifest.id, 'chat-one', f.workspace, f.provider.identity)
+  expect(recovered.segments[0]?.financial_resolution).toEqual(originalReturn(originalTask ?? 'missing'))
+  const abort = new AbortController()
+  f.options.queryRetryLimit = 2
+  check.mockClear()
+  check.mockImplementationOnce(async () => {
+    if (interruption === 'cancel') abort.abort(new Error('Stop this original query'))
+    throw new VideoRelayError('VIDEO_READ_UNAVAILABLE', 'Original query temporarily unavailable')
+  })
+  await runVideoProject(f.options, recovered, f.provider, f.editor, f.job, abort.signal)
+  expect(check).toHaveBeenCalledOnce()
+  recovered = await readVideoProject(f.options, manifest.id, 'chat-one', f.workspace, f.provider.identity)
+  expect(recovered.segments[0]?.financial_resolution).toEqual(originalReturn(originalTask ?? 'missing'))
+  check.mockImplementation(ordinaryCheck)
+  const delivered = await runVideoProject(f.options, recovered, f.provider, f.editor, f.job, f.signal)
+  expect(f.submitted).toBe(1)
+  expect(recovered.segments[0]?.status).toBe('saved')
+  expect(recovered.segments[1]?.status).toBe('pending')
+  expect(delivered.result).toContain('MEDIA_PLATFORM_REFUNDED')
+  expect(delivered.result).not.toContain('上游结果仍未确认')
+  expect(delivered.result).toContain(recovered.segments[0]?.publishedPath ?? recovered.segments[0]?.path ?? 'missing-output')
+  recovered = await readVideoProject(f.options, manifest.id, 'chat-one', f.workspace, f.provider.identity)
+  await runVideoProject(f.options, recovered, f.provider, f.editor, f.job, f.signal)
+  expect(f.submitted).toBe(1)
+  expect(recovered.segments[0]?.financial_resolution?.funding_sources).toEqual(['paid', 'gift'])
+})
+
+it('keeps structured original return first observed with SUCCESS and stops every unsubmitted clip', async () => {
+  const f = await setup([10, 30]), manifest = await f.prepare()
+  vi.spyOn(f.provider, 'check').mockImplementation(async taskId => ({ status: 'succeeded', financial_resolution: originalReturn(taskId) }))
+  const result = await runVideoProject(f.options, manifest, f.provider, f.editor, f.job, f.signal)
+  expect(f.submitted).toBe(1)
+  expect(manifest.segments[0]?.status).toBe('saved')
+  expect(manifest.segments[1]?.status).toBe('pending')
+  expect(result.result).toContain('MEDIA_PLATFORM_REFUNDED')
+  expect(result.result).not.toContain('上游结果仍未确认')
+  const recovered = await readVideoProject(f.options, manifest.id, 'chat-one', f.workspace, f.provider.identity)
+  expect(recovered.segments[0]?.financial_resolution).toEqual(originalReturn(recovered.segments[0]?.taskId ?? 'missing'))
+  await runVideoProject(f.options, recovered, f.provider, f.editor, f.job, f.signal)
+  expect(f.submitted).toBe(1)
+})
+
+it('keeps structured original return and every completed output through the completed-project shortcut', async () => {
+  const f = await setup([40]), manifest = await f.prepare()
+  vi.spyOn(f.provider, 'check').mockImplementation(async taskId => ({ status: 'succeeded', financial_resolution: originalReturn(taskId) }))
+  const first = await runVideoProject(f.options, manifest, f.provider, f.editor, f.job, f.signal)
+  expect(first.status).toBe('completed')
+  const recovered = await readVideoProject(f.options, manifest.id, 'chat-one', f.workspace, f.provider.identity)
+  const result = await runVideoProject(f.options, recovered, f.provider, f.editor, f.job, f.signal)
+  expect(result.status).toBe('completed')
+  expect(result.result).toContain('MEDIA_PLATFORM_REFUNDED')
+  expect(result.result).toContain('financial_resolutions')
+  expect(result.result).toContain(recovered.finalPath ?? 'missing-output')
+  expect(result.result).not.toContain('上游结果仍未确认')
+  expect(result.result).not.toContain('尚未提交的分镜')
+  expect(f.submitted).toBe(1)
+})
+
+it('keeps structured original return while saving every other already accepted original task', async () => {
+  const f = await setup([10, 15]), manifest = await f.prepare()
+  const first = manifest.segments[0], second = manifest.segments[1]
+  if (first === undefined || second === undefined) throw new Error('Expected two original segments')
+  first.taskId = (await f.provider.submit(first.request, f.signal)).taskId
+  second.taskId = (await f.provider.submit(second.request, f.signal)).taskId
+  first.status = 'running'; second.status = 'running'
+  await writeFile(join(f.options.stateDirectory, manifest.id, 'manifest.json'), JSON.stringify(manifest))
+  vi.spyOn(f.provider, 'check').mockImplementation(async taskId => taskId === first.taskId
+    ? { status: 'failed', code: 'MEDIA_PLATFORM_REFUNDED', financial_resolution: originalReturn(taskId) }
+    : { status: 'succeeded' })
+  const result = await runVideoProject(f.options, manifest, f.provider, f.editor, f.job, f.signal)
+  expect(f.submitted).toBe(2)
+  expect(manifest.segments.map(segment => segment.status)).toEqual(['unknown', 'saved', 'pending'])
+  expect(f.events).toContain(`download-${second.taskId}`)
+  expect(result.result).toContain(manifest.segments[1]?.publishedPath ?? manifest.segments[1]?.path ?? 'missing-output')
+})
+
+it('keeps structured original return and stops after one later GET when the optional field is omitted', async () => {
+  const f = await setup([10, 30]), manifest = await f.prepare()
+  const ordinaryCheck = f.provider.check.bind(f.provider)
+  const check = vi.spyOn(f.provider, 'check').mockImplementationOnce(async taskId => ({ status: 'failed',
+    code: 'MEDIA_PLATFORM_REFUNDED', financial_resolution: originalReturn(taskId) }))
+  await runVideoProject(f.options, manifest, f.provider, f.editor, f.job, f.signal)
+  const recovered = await readVideoProject(f.options, manifest.id, 'chat-one', f.workspace, f.provider.identity)
+  check.mockClear()
+  check.mockImplementation(ordinaryCheck).mockImplementationOnce(async () => ({ status: 'running' }))
+  const result = await runVideoProject(f.options, recovered, f.provider, f.editor, f.job, f.signal)
+  expect(check).toHaveBeenCalledOnce()
+  expect(recovered.segments[0]?.status).toBe('unknown')
+  expect(result.result).toContain('MEDIA_PLATFORM_REFUNDED')
+  expect(f.submitted).toBe(1)
+})
+
+it('keeps old project behavior when only a refund display code or malformed optional field exists', async () => {
+  const f = await setup([10, 30]), manifest = await f.prepare()
+  const path = join(f.options.stateDirectory, manifest.id, 'manifest.json')
+  await writeFile(path, JSON.stringify({ ...manifest, failureCode: 'MEDIA_PLATFORM_REFUNDED',
+    segments: manifest.segments.map(segment => ({ ...segment, financial_resolution: originalReturn('different-original-task') })) }))
+  const recovered = await readVideoProject(f.options, manifest.id, 'chat-one', f.workspace, f.provider.identity)
+  expect(recovered.segments.every(segment => segment.financial_resolution === undefined)).toBe(true)
+  vi.spyOn(f.provider, 'check').mockImplementation(async () => ({ status: 'succeeded', code: 'MEDIA_PLATFORM_REFUNDED' }))
+  expect((await runVideoProject(f.options, recovered, f.provider, f.editor, f.job, f.signal)).status).toBe('completed')
+  expect(f.submitted).toBe(2)
 })

@@ -498,7 +498,7 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
     } catch { if (captured === epoch.current && signal?.aborted !== true) setError(labels.unknown) }
     finally { inFlight.current = false; if (captured === epoch.current) setBusy(false) }
   }, [labels.unknown, replaceRecord, transport])
-  const pollingIds = records.filter(item => ['submitting', 'accepted', 'unknown'].includes(item.record.state)
+  const pollingIds = records.filter(item => item.record.task?.financial_resolution === undefined && ['submitting', 'accepted', 'unknown'].includes(item.record.state)
     && (item.record.task?.is_final !== true || item.record.task.status === 'succeeded' && !mediaV2TaskComplete(item.record))).map(item => item.record.request.client_operation_id).sort().join('\n')
   useEffect(() => {
     if (pollAfterMs === undefined || pollingIds === '' || accountKey === null) return undefined
@@ -640,7 +640,7 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
     </>}
     {error !== null && <p className={css.error} role="alert">{error}</p>}
     <div className={css.actions}><button type="button" className={css.textButton} disabled={busy || loading || accountKey === null} onClick={() => { void load() }}>{labels.reload}</button>
-      {originalUnsettled && current?.record.state !== 'quote-rejected' && current?.record.task?.is_final !== true && <button type="button" disabled={busy || loading} onClick={() => {
+      {originalUnsettled && current?.record.state !== 'quote-rejected' && current?.record.task?.is_final !== true && current?.record.task?.financial_resolution === undefined && <button type="button" disabled={busy || loading} onClick={() => {
         if (inFlight.current) return
         const retained = [...new Set([...originalIds, currentId])]
         saveDraft({ currentId: null, originalIds: retained }); setOriginalIds(retained); setCurrentId(null); setError(null)
@@ -655,8 +655,21 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
         const record = view.record, task = record.task
         const batchPresent = requiresBatchConfirmation(record)
         const batch = readMediaV2Batch(task?.batch, 'task'), complete = mediaV2TaskComplete(record)
-        const state = task === undefined ? record.state === 'quoted' ? labels.quoted
-          : record.state === 'quote-rejected' ? labels.quoteRejected : labels.unknown : batchPresent && task.status === 'succeeded' && !complete ? labels.unknown : labels[task.status === 'pending' ? 'queued' : task.status === 'unknown' ? 'unknown' : task.status]
+        let state = labels.unknown
+        if (task?.financial_resolution !== undefined) {
+          if (complete) state = labels.refundedDelivered
+          else if (task.status === 'failed' && task.is_final) state = labels.refundedEnded
+          else state = labels.refunded
+        }
+        else if (task === undefined) {
+          if (record.state === 'quoted') state = labels.quoted
+          else if (record.state === 'quote-rejected') state = labels.quoteRejected
+        } else if (!(batchPresent && task.status === 'succeeded' && !complete)) {
+          state = task.status === 'pending' ? labels.queued : labels[task.status]
+        }
+        let financialHint = labels.refundedHint
+        if (complete) financialHint = labels.refundedDeliveredHint
+        else if (task?.status === 'failed' && task.is_final) financialHint = labels.refundedEndedHint
         return <article key={record.request.client_operation_id} className={css.operation}>
           <div className={css.row}>
             <strong>{models.find(item => item.id === record.request.model)?.display_name ?? record.request.model}</strong>
@@ -664,13 +677,15 @@ function MediaOperationComposer({ kind, accountKey, language = 'zh', onExit, tra
           </div>
           <p className={css.operationId}>{labels.originalId}: {record.request.client_operation_id}</p>
           {record.quote_failure !== undefined && <p className={css.error}>{record.quote_failure.message}</p>}
+          {task?.financial_resolution !== undefined && <p className={css.hint} role="status">{financialHint}</p>}
+          {task?.financial_resolution !== undefined && <p className={css.hint}>{labels.refundFundingSources}: {task.financial_resolution.funding_sources.map(source => source === 'paid' ? labels.refundPaid : labels.refundGift).join('、')}</p>}
           {task?.failure !== undefined && <p className={css.error}>{task.failure.message}</p>}
-          {task !== undefined && batchPresent && <p className={complete ? css.hint : css.error} role="status">
+          {task !== undefined && task.financial_resolution === undefined && batchPresent && <p className={complete ? css.hint : css.error} role="status">
             {batch === null ? labels.batchUnknown : `${task.kind === 'image' ? labels.batchImageReceived : labels.batchReceived}: ${String(batch.received_main_output_count)} / ${String(batch.expected_main_output_count)} · ${complete ? labels.batchComplete : batch.completeness === 'partial' ? labels.batchPartial : batch.completeness === 'mismatch' ? labels.batchMismatch : labels.batchPending}`}
           </p>}
           <div className={css.actions}><button type="button" disabled={busy} onClick={() => { void recover(record.request.client_operation_id) }}>{labels.recover}</button>
             {task?.is_final === true && task.artifacts.length > 0 && <button type="button" disabled={busy || batchPresent && !complete} onClick={() => { void save(view) }}>{labels.save}</button>}
-            {currentId === record.request.client_operation_id && (record.state === 'quoted' || record.state === 'quote-rejected' || task?.is_final === true) && <button type="button" disabled={busy} onClick={() => { saveDraft({ currentId: null }); setCurrentId(null); setError(null) }}>{labels.newDraft}</button>}
+            {currentId === record.request.client_operation_id && (record.state === 'quoted' || record.state === 'quote-rejected' || task?.is_final === true || task?.financial_resolution !== undefined) && <button type="button" disabled={busy} onClick={() => { saveDraft({ currentId: null }); setCurrentId(null); setError(null) }}>{labels.newDraft}</button>}
           </div>
           {task !== undefined && task.artifacts.length > 0 && <div className={css.results} aria-label={labels.results}>
             {[...task.artifacts].sort((a, b) => a.order - b.order).map((artifact) => {

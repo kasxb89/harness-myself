@@ -112,4 +112,64 @@ describe('one new native video preparation', () => {
     expect(() => prepareAutomaticVideo(input, { prompt: 'Extend this source', total_duration_seconds: 30,
       reference_videos: ['original.mp4'] })).toThrow('duration')
   })
+  it('uses the sole declared transform intent for an explicit extend without a saved intent', () => {
+    const selected = model()
+    selected.intents = [{ id: 'transform', label: 'Transform', requires_assets: true }]
+    selected.asset_fields = [{ name: 'source_video', media_kind: 'video', native_shape: 'single', min_items: 1,
+      max_items: 1, mime_types: ['video/mp4'], constraints: {} }]
+    const properties = selected.parameters_schema.properties as Record<string, unknown>
+    selected.parameters_schema = { ...selected.parameters_schema, properties: { ...properties,
+      mode: { type: 'string', enum: ['extend', 'text'], default: 'extend' },
+      duration: { type: 'string', enum: ['15', '30'], default: '30', 'x-ycapi-contract': { available_when: { mode: ['text'] } } } } }
+    const result = prepareAutomaticVideo(choice(selected), {
+      prompt: 'Extend this source', mode: 'extend', reference_videos: ['original.mp4'],
+    })
+    expect(result.intent).toBe('transform')
+    expect(result.parameters.mode).toBe('extend')
+    expect(result.parameters).not.toHaveProperty('duration')
+    expect(result.materials).toEqual([{ field: 'source_video', paths: ['original.mp4'] }])
+    expect(() => prepareAutomaticVideo(choice(selected), {
+      prompt: 'Extend this source', mode: 'extend', total_duration_seconds: 30, reference_videos: ['original.mp4'],
+    })).toThrow('duration')
+    expect(() => prepareAutomaticVideo(choice(selected), {
+      prompt: 'Extend this source', mode: 'extend',
+    })).toThrow('参考素材')
+    expect(() => prepareAutomaticVideo(choice(selected), {
+      prompt: 'Extend this source', reference_videos: ['original.mp4'],
+    })).toThrow('素材用途')
+  })
+  it('keeps explicit native intent above a conflicting workflow mode', () => {
+    const selected = model()
+    selected.intents = [{ id: 'reference', label: 'Reference', requires_assets: true },
+      { id: 'transform', label: 'Transform', requires_assets: true }]
+    selected.asset_fields = [{ name: 'source_video', media_kind: 'video', native_shape: 'single', min_items: 1,
+      max_items: 1, mime_types: ['video/mp4'], constraints: {} }]
+    const properties = selected.parameters_schema.properties as Record<string, unknown>
+    selected.parameters_schema = { ...selected.parameters_schema, properties: { ...properties,
+      mode: { type: 'string', enum: ['reference', 'extend'] } } }
+    const input = { ...choice(selected), saved: { schema_version: 1 as const, model_version: 'original',
+      intent: 'reference' as const, parameters: { mode: 'extend' } } }
+    expect(() => prepareAutomaticVideo(input, { prompt: 'Original brief', reference_videos: ['original.mp4'] }))
+      .toThrow('mode')
+    selected.intents = [{ id: 'reference', label: 'Reference', requires_assets: true }]
+    expect(() => prepareAutomaticVideo(choice(selected), {
+      prompt: 'Original brief', mode: 'extend', reference_videos: ['original.mp4'],
+    })).toThrow('mode')
+  })
+  it('preserves an explicit transform duration and every ordered source when the declaration allows them', () => {
+    const selected = model()
+    selected.intents = [{ id: 'transform', label: 'Transform', requires_assets: true }]
+    selected.asset_fields = [{ name: 'source_video', media_kind: 'video', native_shape: 'multiple', min_items: 1,
+      max_items: 2, mime_types: ['video/mp4'], constraints: {} }]
+    const properties = selected.parameters_schema.properties as Record<string, unknown>
+    selected.parameters_schema = { ...selected.parameters_schema, properties: { ...properties,
+      mode: { type: 'string', enum: ['extend'] } } }
+    const result = prepareAutomaticVideo(choice(selected), {
+      prompt: 'Extend these sources', mode: 'extend', total_duration_seconds: 30,
+      reference_videos: ['second.mp4', 'first.mp4'],
+    })
+    expect(result.intent).toBe('transform')
+    expect(result.parameters).toMatchObject({ mode: 'extend', duration: '30' })
+    expect(result.materials).toEqual([{ field: 'source_video', paths: ['second.mp4', 'first.mp4'] }])
+  })
 })

@@ -158,7 +158,10 @@ In the ordinary operation composer, choosing another model fills only unset para
 
 The optional schema extension `x-ycapi-prompt-limits` displays and checks `prompt` limits in Unicode code points and UTF-8 bytes before quoting. The two positive integer limits apply independently and do not constrain `negative_prompt`. Unsupported metadata or invalid Unicode blocks that model's new quotation. Overlong text remains editable and is never truncated or normalized; explicit specifications, references and original accepted operations remain retained. Missing limits keep the older form behavior.
 
+The native composer displays a confirmed original-source credit return independently of its retained task status. It stops polling an unknown returned task, preserves the original operation, parameters and ordered references, and keeps explicit original-task refresh. Later delivered outputs retain their previews and save action while still showing the confirmed return. Invalid or mismatched optional financial fields do not unlock an unknown work or change its generation facts.
+
 <a id="material-conditions"></a>
+
 ### Material conditions
 
 `MediaV2Composer` reads optional `conditions.schema_version: 1` rules without using model names. Every `when` parameter must match one listed scalar value; missing `when` is unconditional. `disallowed_counts` rejects listed counts for its material role. `requires_any_assets` requires at least one listed role when the primary role has generation material. Writing-only files do not count. Policy roles omitted from the current model menu count as zero; a rule does not authorize uploads for a hidden role. The complete rule document is validated before matching; unknown versions, parameter keys or rule forms block only that model's new quotes and retain the draft. No rule changes a mode, removes material or prevents querying an original operation. The API repeats these checks before supplier operations.

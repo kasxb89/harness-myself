@@ -26,6 +26,8 @@ export const zh = {
   'originalCheckRequired': '请先核对原任务记录',
   'originalCheckFailed': '暂时无法核对原任务，生成保持暂停',
   'originalFailed': '原任务已结束，未保存可用视频，请查看原创作任务记录',
+  'originalRefunded': '额度已按原资金来源返还；原任务与已有产物保留，可继续查询生成或保存结果，不会自动重新生成',
+  'refundedDelivered': '原产物已保存；额度已按原资金来源返还',
 
   'serverBusy': '请求繁忙或过于频繁，请稍后重试',
   'networkFailure': '连接未完成，请检查网络后重试',
@@ -248,6 +250,8 @@ export const en: Record<keyof typeof zh, string> = {
   'originalCheckRequired': 'Check the original task records first.',
   'originalCheckFailed': 'The original task cannot be checked. Generation remains paused.',
   'originalFailed': 'The original task ended without a saved video. Check the original creation-task record.',
+  'originalRefunded': 'Credits were returned to their original funding sources. The original task and outputs are retained; query the same task for generation or saving results without generating again.',
+  'refundedDelivered': 'Original outputs are saved. Credits were returned to their original funding sources.',
 
   'serverBusy': 'The request is busy or rate limited. Please try again later.',
   'networkFailure': 'The connection did not complete. Check your network and try again.',

@@ -30,6 +30,67 @@ function fixture(overrides: Partial<VideoTaskOptions> = {}) {
 }
 
 describe('single-submission video task receipts', () => {
+  const financialReturn = (taskId: string) => ({ schema_version: 1 as const, task_id: taskId, model: 'MiniMax-H3',
+    media_kind: 'video' as const, state: 'refunded' as const, resolution: 'platform_undelivered_refunded' as const,
+    refund_confirmed: true as const, refunded_at: 1798408351, funding_sources: ['paid' as const, 'gift' as const],
+    provider_status_at_refund: 'UNKNOWN' as const, automatic_retry: false as const, original_operation_closed: true as const })
+
+  it('shows a financial return with strict H3 terminal as failed and returned rather than still unknown', async () => {
+    const taskId = 'task_' + 'F'.repeat(32), financial = financialReturn(taskId)
+    const read = vi.fn(async () => json({ task_id: taskId, model: 'MiniMax-H3', media_kind: 'video', status: 'FAILURE',
+      provider_terminal_confirmed: true, fail_reason: 'H3 积分余额不足', financial_resolution: financial }))
+    const f = fixture({ resumeReceipt: { ...accepted, model: 'MiniMax-H3', taskId }, read })
+    const result = await executeVideoTask(f.options)
+    expect(result).toMatchObject({ code: 'MEDIA_PLATFORM_REFUNDED', submissionState: 'failed', taskId, financial_resolution: financial })
+    expect(result.message).toContain('上游H3服务积分不足，请联系平台处理')
+    expect(result.message).toContain('已明确结束且未成功')
+    expect(result.message).toContain('按原资金来源返还')
+    expect(result.message).not.toMatch(/仍未确认|不代表退款已确认|退款未确认|请充值/u)
+    expect(f.submit).not.toHaveBeenCalled()
+    expect(f.save).not.toHaveBeenCalled()
+  })
+
+  it.each(['UNKNOWN', 'missing-proof', 'wrong-id', 'raw-source'])('keeps a retained financial return without a canonical strict H3 terminal unknown: %s', async (variant) => {
+    const taskId = variant === 'raw-source' ? 'legacy-original-task' : 'task_' + 'F'.repeat(32)
+    const financial = financialReturn(taskId)
+    const read = vi.fn(async () => json({ task_id: variant === 'wrong-id' ? 'another-task' : taskId,
+      model: 'MiniMax-H3', media_kind: 'video', status: variant === 'UNKNOWN' ? 'UNKNOWN' : 'FAILURE',
+      ...variant === 'missing-proof' ? {} : { provider_terminal_confirmed: true }, fail_reason: 'H3 积分余额不足' }))
+    const f = fixture({ resumeReceipt: { ...accepted, model: 'MiniMax-H3', taskId }, resumeFinancialResolution: financial, read })
+    const result = await executeVideoTask(f.options)
+    expect(result).toMatchObject({ code: 'MEDIA_PLATFORM_REFUNDED', submissionState: 'failed', financial_resolution: financial })
+    expect(result.message).toContain('上游结果仍未确认')
+    expect(result.message).not.toContain('已明确结束且未成功')
+    expect(f.submit).not.toHaveBeenCalled()
+    expect(f.save).not.toHaveBeenCalled()
+  })
+
+  it('saves late SUCCESS with a financial return instead of applying a strict H3 terminal message', async () => {
+    const taskId = 'task_' + 'F'.repeat(32), financial = financialReturn(taskId)
+    const f = fixture({ resumeReceipt: { ...accepted, model: 'MiniMax-H3', taskId }, resumeFinancialResolution: financial,
+      read: vi.fn(async () => json({ task_id: taskId, model: 'MiniMax-H3', media_kind: 'video', status: 'SUCCESS' })) })
+    expect(await executeVideoTask(f.options)).toMatchObject({ ok: true, submissionState: 'completed',
+      code: 'MEDIA_PLATFORM_REFUNDED', path: '/private/artifacts/video.mp4', financial_resolution: financial })
+    expect(f.submit).not.toHaveBeenCalled()
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(taskId, expect.any(AbortSignal))
+  })
+
+  it.each([true, false])('shows the H3 upstream quota reason only for a canonical original task read (%s)', async (canonical) => {
+    const taskId = canonical ? 'task_' + 'R'.repeat(32) : 'legacy-provider-task'
+    const read = vi.fn(async () => json({ task_id: taskId, model: 'MiniMax-H3', status: 'FAILURE',
+      provider_terminal_confirmed: true, fail_reason: 'H3 积分余额不足' }))
+    const f = fixture({ resumeReceipt: { ...accepted, model: 'MiniMax-H3', taskId }, read })
+    const result = await executeVideoTask(f.options)
+    expect(result).toMatchObject({ code: 'TASK_FAILED', submissionState: 'failed', taskId })
+    if (canonical) expect(result.message).toContain('上游H3服务积分不足，请联系平台处理')
+    else expect(result.message).not.toContain('上游H3服务积分不足')
+    expect(result.message).not.toContain('请充值')
+    expect(result.message).toContain('不代表退款已确认')
+    expect(f.submit).not.toHaveBeenCalled()
+    expect(f.save).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledExactlyOnceWith(taskId, expect.any(AbortSignal), ...canonical ? [true] : [])
+  })
+
   it('recovers a refunded video refusal with only the original task GET', async () => {
     const { query } = rejections.cases.video
     const id = 'task_' + 'A'.repeat(32)

@@ -200,6 +200,14 @@ export function prepareAutomaticVideo(choice: AutomaticVideoChoice, input: Autom
   if (choice.saved?.intent === 'text' && supplied || choice.saved?.intent === 'frames' && supplied && frames.length === 0
     || choice.saved?.intent === 'reference' && frames.length > 0) missing(['本次素材职责与已选创作用途冲突，请明确参考或首尾帧用途'])
   let intent = choice.saved?.intent ?? requestedIntent
+  if (choice.saved?.intent === undefined && frames.length === 0 && supplied && typeof parameters.mode === 'string') {
+    const selectedMode = parameters.mode, mode = object(properties.mode)
+    if (mode !== undefined && valid(selectedMode, mode) && available(mode, selectedMode, parameters)) {
+      const compatible = model.intents.filter(item => item.requires_assets
+        && modeMatches(selectedMode, item.id, frames.length) === true)
+      if (compatible.length === 1) intent = compatible[0]?.id
+    }
+  }
   if (intent === undefined && model.intents.some(item => item.id === 'text' && !item.requires_assets)) intent = 'text'
   if (intent === undefined && model.intents.length === 1) intent = model.intents[0]?.id
   const declaration = model.intents.find(item => item.id === intent)

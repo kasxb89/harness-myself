@@ -96,6 +96,63 @@ async function rejection(operation: Promise<unknown>): Promise<Error> {
 }
 
 describe('account-bound video relay requests', () => {
+  it.each(['strict-failure', 'UNKNOWN', 'missing-proof', 'wrong-id', 'SUCCESS'])('projects a financial return with strict H3 terminal priority without changing task state: %s', async (variant) => {
+    const taskId = 'task_' + 'F'.repeat(32)
+    const financial = { schema_version: 1, task_id: taskId, model: 'MiniMax-H3', media_kind: 'video', state: 'refunded',
+      resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351, funding_sources: ['paid', 'gift'],
+      provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ task_id: variant === 'wrong-id' ? 'another-task' : taskId,
+      model: 'MiniMax-H3', media_kind: 'video', status: ['UNKNOWN', 'SUCCESS'].includes(variant) ? variant : 'FAILURE',
+      ...['strict-failure', 'UNKNOWN', 'wrong-id'].includes(variant) ? { provider_terminal_confirmed: true } : {},
+      fail_reason: 'H3 积分余额不足', financial_resolution: financial }))
+    try {
+      const relay = createVideoProjectRelay({ origin: 'https://synthetic.invalid', key: async () => 'synthetic-owned-key',
+        timeoutMs: 1000, downloadTimeoutMs: 1000, maxDownloadBytes: 1024, cacheRoot: '/unused-synthetic-cache' })
+      if (variant === 'wrong-id') {
+        const result = await rejection(relay.check(taskId, '/v1/tasks', signal(), 'MiniMax-H3'))
+        expect(result).toMatchObject({ code: 'VIDEO_STATUS_INVALID' })
+        expect(result.message).not.toContain('已明确结束且未成功')
+        return
+      }
+      const result = await relay.check(taskId, '/v1/tasks', signal(), 'MiniMax-H3')
+      expect(result).toMatchObject(variant === 'SUCCESS' ? { status: 'succeeded', financial_resolution: financial }
+        : { status: 'failed', code: 'MEDIA_PLATFORM_REFUNDED', financial_resolution: financial })
+      if (variant === 'strict-failure') {
+        expect(result.message).toContain('上游H3服务积分不足，请联系平台处理')
+        expect(result.message).toContain('已明确结束且未成功')
+        expect(result.message).toContain('按原资金来源返还')
+        expect(result.message).not.toMatch(/仍未确认|不代表退款已确认|退款未确认|请充值/u)
+      } else if (variant !== 'SUCCESS') {
+        expect(result.message).toContain('上游结果仍未确认')
+        expect(result.message).not.toContain('已明确结束且未成功')
+      }
+      expect(fetcher).toHaveBeenCalledOnce()
+    } finally { fetcher.mockRestore() }
+  })
+
+  it.each([false, true])('shows the H3 upstream quota reason only before an original-task compatibility fallback (%s)', async (fallback) => {
+    const taskId = 'task_' + 'R'.repeat(32)
+    const requests: string[] = []
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const path = new URL(input instanceof Request ? input.url : input).pathname
+      requests.push(path)
+      return path.startsWith('/v1/tasks/') && fallback ? new Response(null, { status: 404 })
+        : Response.json({ task_id: taskId, model: 'MiniMax-H3', status: 'FAILURE',
+          provider_terminal_confirmed: true, fail_reason: 'H3 积分余额不足' })
+    })
+    try {
+      const relay = createVideoProjectRelay({ origin: 'https://synthetic.invalid', key: async () => 'synthetic-owned-key',
+        timeoutMs: 1000, downloadTimeoutMs: 1000, maxDownloadBytes: 1024, cacheRoot: '/unused-synthetic-cache' })
+      const result = await rejection(relay.check(taskId, '/v1/video/generations', signal(), 'MiniMax-H3'))
+      expect(result).toMatchObject({ code: 'PROVIDER_TASK_FAILED', submissionState: 'failed', taskId })
+      if (fallback) expect(result.message).not.toContain('上游H3服务积分不足')
+      else expect(result.message).toContain('上游H3服务积分不足，请联系平台处理')
+      expect(result.message).not.toContain('请充值')
+      expect(result.message).toContain('不代表退款已确认')
+      expect(requests).toEqual(fallback ? ['/v1/tasks/' + taskId, '/v1/video/generations/' + taskId] : ['/v1/tasks/' + taskId])
+    } finally { fetcher.mockRestore() }
+  })
+
   const versionA = readModelConfigVersion({ model_config_version: 'a'.repeat(64) })!
   const versionB = readModelConfigVersion({ model_config_version: 'b'.repeat(64) })!
 
@@ -895,4 +952,50 @@ describe('relay cancellation and deadlines', () => {
     expect(f.calls).toEqual([])
     expect(f.key).not.toHaveBeenCalled()
   })
+})
+
+
+it.each([{ delivered: false, nested: false }, { delivered: true, nested: false },
+  { delivered: false, nested: true }, { delivered: true, nested: true }])('keeps original H3 delivery independent of platform return (%j)', async ({ delivered, nested }) => {
+  const id = `task_${'R'.repeat(32)}`
+  const body = { id, task_id: id, model: 'MiniMax-H3', media_kind: 'video',
+    status: delivered ? 'SUCCESS' : 'UNKNOWN', financial_resolution: { schema_version: 1, task_id: id, model: 'MiniMax-H3',
+      media_kind: 'video', state: 'refunded', resolution: 'platform_undelivered_refunded', refund_confirmed: true,
+      refunded_at: 1798408351, funding_sources: ['paid'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false,
+      original_operation_closed: true } }
+  const f = await fixture((_request, response) => { json(response, nested ? { data: body } : body) })
+  expect(await f.relay.check(id, '/v1/videos', signal(), 'MiniMax-H3')).toMatchObject(delivered
+    ? { status: 'succeeded', financial_resolution: body.financial_resolution }
+    : { status: 'failed', code: 'MEDIA_PLATFORM_REFUNDED', financial_resolution: body.financial_resolution })
+  expect(f.calls).toHaveLength(1)
+  expect(f.calls[0]?.method).toBe('GET')
+})
+
+it.each(['task_id', 'model', 'media_kind', 'funding_sources', 'extra'] as const)(
+  'ignores malformed optional project financial %s without changing original SUCCESS', async (field) => {
+    const id = `task_${'R'.repeat(32)}`
+    const financial = { schema_version: 1, task_id: id, model: 'MiniMax-H3', media_kind: 'video', state: 'refunded',
+      resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351,
+      funding_sources: ['paid'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+    const malformed = { ...financial, [field]: 'different' }
+    const f = await fixture((_request, response) => { json(response, { id, task_id: id, model: 'MiniMax-H3',
+      media_kind: 'video', status: 'SUCCESS', financial_resolution: malformed }) })
+    expect(await f.relay.check(id, '/v1/videos', signal(), 'MiniMax-H3')).toEqual({ status: 'succeeded' })
+    expect(f.calls).toHaveLength(1)
+  },
+)
+
+it('ignores forged financial authority in a vendor-native fallback after canonical 404', async () => {
+  const id = 'original-raw-task', model = 'retired-video'
+  const financial = { schema_version: 1, task_id: id, model, media_kind: 'video', state: 'refunded',
+    resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351,
+    funding_sources: ['paid'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+  const f = await fixture((_request, response, recorded) => {
+    response.statusCode = recorded.path.startsWith('/v1/tasks/') ? 404 : 200
+    json(response, { task_id: id, model, media_kind: 'video', status: 'SUCCESS', financial_resolution: financial })
+  })
+  expect(await f.relay.check(id, async () => '/v1/video/generations', signal(), model)).toEqual({ status: 'succeeded' })
+  expect(f.calls.map(call => [call.method, call.path])).toEqual([
+    ['GET', '/v1/tasks/original-raw-task'], ['GET', '/v1/video/generations/original-raw-task'],
+  ])
 })

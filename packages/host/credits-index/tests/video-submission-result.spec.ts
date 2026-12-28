@@ -12,6 +12,54 @@ const terminal = terminalContract.fixtures.find(entry => entry.name === 'canonic
 if (terminal === undefined || typeof terminal.body.task_id !== 'string') throw new Error('Expected the actual provider-terminal fixture')
 const terminalTaskId = terminal.body.task_id
 
+describe('H3 upstream quota reason', () => {
+  const reason = 'H3 积分余额不足'
+  const hint = '上游H3服务积分不足，请联系平台处理'
+
+  it.each(['top', 'nested'])('shows only the safe reason after complete canonical terminal validation: %s', (location) => {
+    const body = { ...terminal.body, fail_reason: reason }
+    const result = h3ProviderTerminalRejection('MiniMax-H3', 200, location === 'top' ? body : { data: body }, terminalTaskId, true)
+    expect(result).toMatchObject({ code: 'PROVIDER_TASK_FAILED', submissionState: 'failed', taskId: terminalTaskId })
+    expect(result?.message).toContain(hint)
+    expect(result?.message).not.toMatch(/请充值|重新提交/u)
+    expect(result?.message).toContain('不代表退款已确认')
+  })
+
+  it('keeps the old default and noncanonical terminal classification without the new reason', () => {
+    const body = { ...terminal.body, fail_reason: reason }
+    for (const result of [h3ProviderTerminalRejection('MiniMax-H3', 200, body, terminalTaskId),
+      h3ProviderTerminalRejection('MiniMax-H3', 200, body, terminalTaskId, false)]) {
+      expect(result).toMatchObject({ code: 'PROVIDER_TASK_FAILED', submissionState: 'failed' })
+      expect(result?.message).not.toContain(hint)
+    }
+  })
+
+  it.each([
+    { fail_reason: 'H3 积分余额不足 ' }, { fail_reason: 'private 4002' }, { fail_reason: ['H3 积分余额不足'] },
+    { fail_reason: reason, data: { task_id: terminalTaskId, status: 'FAILURE', fail_reason: 'other reason' } },
+    { fail_reason: undefined, data: { fail_reason: reason } },
+    { fail_reason: undefined, error: { fail_reason: reason, code: 4002 } },
+  ])('does not infer a reason from conflicting, unbound or private diagnostic fields %j', (patch) => {
+    const result = h3ProviderTerminalRejection('MiniMax-H3', 200, { ...terminal.body, ...patch }, terminalTaskId, true)
+    expect(result).toMatchObject({ code: 'PROVIDER_TASK_FAILED', submissionState: 'failed' })
+    expect(result?.message).not.toContain(hint)
+    expect(result?.message).not.toMatch(/private|4002|other reason/u)
+  })
+
+  it.each([
+    { status: 'UNKNOWN' }, { provider_terminal_confirmed: undefined }, { task_id: 'another-task' },
+    { model: 'another-model' }, { data: { task_id: 'another-task', fail_reason: reason } },
+  ])('never turns a partial or mismatched task into a reason-backed failure %j', (patch) => {
+    expect(h3ProviderTerminalRejection('MiniMax-H3', 200, { ...terminal.body, fail_reason: reason, ...patch }, terminalTaskId, true))
+      .toBeUndefined()
+  })
+
+  it.each([202, 400, 401, 500])('does not use the reason through HTTP %s', (httpStatus) => {
+    expect(h3ProviderTerminalRejection('MiniMax-H3', httpStatus, { ...terminal.body, fail_reason: reason }, terminalTaskId, true))
+      .toBeUndefined()
+  })
+})
+
 describe('H3 reference aspect ratios', () => {
   const model = 'MiniMax-H3'
   const detail = { kind: 'image', index: 2, content_index: 4, width: 300, height: 100 }

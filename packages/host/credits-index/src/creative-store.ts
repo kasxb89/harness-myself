@@ -8,6 +8,7 @@ import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ArtifactImageRole } from '@deepseek-ai/dsh-artifacts-index'
 import type { CreativeAsset, CreativeCharacter, CreativeImageReceipt, CreativeVideoReceipt, CreativeKind, CreativeOutput, CreativeOutputId, CreativePlanChange, CreativeProjectId, CreativeProjectView, CreativeShotPlan, CreativeShotView, CreativeSource, CreativeStatus, CreativeTaskView } from './creative-types.ts'
+import { readMediaFinancialResolution, type MediaFinancialResolution } from './media-financial-resolution.ts'
 import type { ImageResultRef } from './image-result-store.ts'
 import type { VideoProjectId, VideoProjectManifest, VideoProjectRead } from './video-project.ts'
 import type { VideoWorkId, VideoWorkLink } from './video-work-store.ts'
@@ -78,6 +79,7 @@ interface Operation {
   videoProjectId?: string
   model?: string
   errorCode?: string
+  financial_resolution?: MediaFinancialResolution
   requestGrant?: VideoRequestGrant
   workId?: VideoWorkId
   imageInvocationId?: string
@@ -387,6 +389,13 @@ export function parseCreativePlan(value: unknown): CreativePlan {
 }
 
 /** Parse records completely before any path or media use. */
+function originalFinancial(value: unknown, image: CreativeImageReceipt | undefined,
+  video: CreativeVideoReceipt | undefined): MediaFinancialResolution | undefined {
+  const receipt = image ?? video, id = image?.serverTaskId ?? receipt?.taskId
+  if (receipt === undefined || id === undefined) return undefined
+  return readMediaFinancialResolution(value, id, receipt.model, image === undefined ? 'video' : 'image')
+}
+
 function parseRecord(value: unknown): CreativeRecord {
   const source = object(value)
   if (source.version !== 1) return invalid()
@@ -414,14 +423,18 @@ function parseRecord(value: unknown): CreativeRecord {
     }, 512)
     const recordedStatus = status(item.status)
     if (item.imageReceipt !== undefined && item.videoReceipt !== undefined) return invalid()
+    const image = item.imageReceipt === undefined ? undefined : imageReceipt(item.imageReceipt, identifier(owner.sessionId))
+    const video = item.videoReceipt === undefined ? undefined : imageReceipt(item.videoReceipt, identifier(owner.sessionId), 'video')
+    const financial = originalFinancial(item.financial_resolution, image, video)
     return {
       id: operationId(item.id), prompt: text(item.prompt), shotIds: ids(item.shotIds),
       ...item.source === undefined ? {} : { source: item.source },
       status: recordedStatus === 'cancelled' && item.submissionStarted === true ? 'unknown' : recordedStatus, outputs,
       ...item.assetId === undefined ? {} : { assetId: identifier(item.assetId) },
       ...item.submissionStarted === undefined ? {} : { submissionStarted: item.submissionStarted },
-      ...item.imageReceipt === undefined ? {} : { imageReceipt: imageReceipt(item.imageReceipt, identifier(owner.sessionId)) },
-      ...item.videoReceipt === undefined ? {} : { videoReceipt: imageReceipt(item.videoReceipt, identifier(owner.sessionId), 'video') },
+      ...image === undefined ? {} : { imageReceipt: image },
+      ...financial === undefined ? {} : { financial_resolution: financial },
+      ...video === undefined ? {} : { videoReceipt: video },
       ...requestGrant === undefined ? {} : { requestGrant },
       ...item.workId === undefined ? {} : { workId: parseVideoWorkId(item.workId) },
       ...item.imageInvocationId === undefined ? {} : { imageInvocationId: parseImageInvocationId(item.imageInvocationId) },
@@ -1006,7 +1019,12 @@ export class CreativeStore {
    */
   resumeImage(
     owner: CreativeOwner, id: string, invocationId: string,
-  ): Promise<{ operation: CreativeOperation; receipt: CreativeImageReceipt; imageResultRef?: ImageResultRef }> {
+  ): Promise<{
+    operation: CreativeOperation
+    receipt: CreativeImageReceipt
+    imageResultRef?: ImageResultRef
+    financial_resolution?: MediaFinancialResolution
+  }> {
     return this.queue(async () => {
       await this.current(owner)
       const record = await this.read(id, owner)
@@ -1030,6 +1048,7 @@ export class CreativeStore {
         outputNaming: operationOutputNaming(record, found, 'image') }
       this.activate(operation, 'image')
       return { operation, receipt: { ...found.imageReceipt },
+        ...found.financial_resolution === undefined ? {} : { financial_resolution: found.financial_resolution },
         ...found.imageResultRef === undefined ? {} : { imageResultRef: found.imageResultRef } }
     })
   }
@@ -1064,7 +1083,12 @@ export class CreativeStore {
    */
   resumeVideoTask(
     owner: CreativeOwner, id: string, invocationId: string,
-  ): Promise<{ operation: CreativeOperation; receipt: CreativeVideoReceipt; requestGrant?: VideoRequestGrant }> {
+  ): Promise<{
+    operation: CreativeOperation
+    receipt: CreativeVideoReceipt
+    requestGrant?: VideoRequestGrant
+    financial_resolution?: MediaFinancialResolution
+  }> {
     return this.queue(async () => {
       await this.current(owner)
       const record = await this.read(id, owner)
@@ -1081,6 +1105,7 @@ export class CreativeStore {
       const operation = { projectId: record.id, operationId: found.id, owner, outputNaming: operationOutputNaming(record, found, 'video') }
       this.activate(operation, 'video')
       return { operation, receipt: { ...found.videoReceipt },
+        ...found.financial_resolution === undefined ? {} : { financial_resolution: found.financial_resolution },
         ...found.requestGrant === undefined ? {} : { requestGrant: { ...found.requestGrant } } }
     })
   }
@@ -1185,6 +1210,7 @@ export class CreativeStore {
     paths?: readonly string[]
     kind?: 'image' | 'video'
     errorCode?: string
+    financial_resolution?: MediaFinancialResolution
     previewUnavailable?: boolean
     /** Executor proof that no submission fetch was invoked; it cannot override a retained receipt id. */
     notSubmitted?: true
@@ -1213,6 +1239,12 @@ export class CreativeStore {
           found.videoReceipt = mergeImageReceipt(found.videoReceipt, imageReceipt(outcome.videoReceipt, operation.owner.sessionId, 'video'), 'video')
           found.submissionStarted = true
           found.model = found.videoReceipt.model
+        }
+        if (outcome.financial_resolution !== undefined) {
+          const financial = originalFinancial(outcome.financial_resolution, found.imageReceipt, found.videoReceipt)
+          if (financial === undefined || found.financial_resolution !== undefined
+            && JSON.stringify(found.financial_resolution) !== JSON.stringify(financial)) return invalid()
+          found.financial_resolution = financial
         }
         if (outcome.notSubmitted === true) {
           const receipt = found.imageReceipt ?? found.videoReceipt
@@ -1461,7 +1493,11 @@ export class CreativeStore {
     let publicationErrorCode: CreationFacts['publicationErrorCode']
     let updatedAt = record.updatedAt
     const task = (operation: Operation, state: CreativeStatus, saved: readonly SavedOutput[], completedShots: number,
-      totalShots: number, model?: string, errorCode?: string): void => {
+      totalShots: number, model?: string, errorCode?: string,
+      financial?: readonly MediaFinancialResolution[], taskIds?: readonly string[]): void => {
+      let diagnostic = errorCode
+      if (operation.financial_resolution !== undefined || financial !== undefined && financial.length > 0) diagnostic = 'MEDIA_PLATFORM_REFUNDED'
+      else if (diagnostic === 'MEDIA_PLATFORM_REFUNDED') diagnostic = 'SUBMISSION_UNKNOWN'
       tasks.push({
         id: operation.id, status: state, shotIds: [...operation.shotIds],
         ...operation.source === undefined ? {} : { source: operation.source },
@@ -1470,7 +1506,10 @@ export class CreativeStore {
         ...operation.assetId === undefined ? {} : { assetId: operation.assetId },
         ...model === undefined ? {} : { model },
         ...operation.videoProjectId === undefined ? {} : { videoProjectId: operation.videoProjectId },
-        ...errorCode === undefined ? {} : { errorCode },
+        ...operation.financial_resolution === undefined ? {} : { financial_resolution: operation.financial_resolution },
+        ...financial === undefined || financial.length === 0 ? {} : { financial_resolutions: financial },
+        ...taskIds === undefined || financial === undefined || financial.length === 0 ? {} : { task_ids: taskIds },
+        ...diagnostic === undefined ? {} : { errorCode: diagnostic },
         ...operation.imageReceipt === undefined ? {} : {
           imageReceipt: { ...operation.imageReceipt },
           ...operation.imageResultRef === undefined || operation.imageReceipt.taskId !== undefined
@@ -1534,7 +1573,10 @@ export class CreativeStore {
       }
       outputs.push(...generated)
       task(operation, state, generated, video.segments.filter(segment => segment.status === 'saved').length,
-        video.segments.length, video.model, video.publicationErrorCode ?? video.failureCode ?? operation.errorCode)
+        video.segments.length, video.model, video.publicationErrorCode ?? video.failureCode ?? operation.errorCode,
+        video.segments.flatMap(segment => segment.financial_resolution === undefined ? [] : [segment.financial_resolution]),
+        [...new Set(video.segments.flatMap(segment =>
+          segment.financial_resolution === undefined || segment.taskId === undefined ? [] : [segment.taskId]))])
     }
     return { shots, assets, outputs: uniqueOutputs(outputs), errors, states, tasks, updatedAt,
       ...publicationErrorCode === undefined ? {} : { publicationErrorCode } }

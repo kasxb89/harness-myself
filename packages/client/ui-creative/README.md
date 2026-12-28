@@ -55,6 +55,8 @@ Known accepted tasks keep generating status through queueing or temporary read/s
 
 Saved video outputs use the [shared video player](../ui-primitives/README.md#video-playback) with a visible seek timeline.
 
+Confirmed original-source returns appear separately from the retained generation status in task cards. Complete same-task/model/kind facts, or original-segment-bound project facts, show paid and gift funding sources without exposing internal balances or credentials. Unknown and failed work retain their original state and explicit original-task recovery, while later saved outputs remain accessible. A code-only or malformed optional fact cannot establish a return. This display performs no generation, refund or retry.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

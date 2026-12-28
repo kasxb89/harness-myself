@@ -118,7 +118,7 @@ describe('explicit same-operation price reconfirmation', () => {
     expect(f.calls.filter(call => call.requote !== null)).toHaveLength(0)
   })
 })
-async function setup(taskReply = task) {
+async function setup(taskReply: typeof task & { financial_resolution?: unknown } = task) {
   const directory = await mkdtemp(join(tmpdir(), 'media-v2-')); directories.push(directory)
   const calls: { path: string; method: string; body: unknown }[] = []
   const send = vi.fn(async (path: string, init: RequestInit) => {
@@ -997,4 +997,37 @@ describe('exact thirty-second receipt boundaries', () => {
     expect(f.calls.filter(call => call.method === 'POST').map(call => call.path)).toEqual(['/v1/media-v2/quotes', '/v1/media-v2/tasks'])
     expect(f.calls.some(call => call.path.endsWith('/models'))).toBe(false)
   })
+})
+
+
+it('persists the same native refund, UUID and ordered references through restart and GET-only recovery', async () => {
+  const financial = { schema_version: 1, task_id: task.id, model: request.model, media_kind: 'image', state: 'refunded',
+    resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351, funding_sources: ['paid'],
+    provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true }
+  const f = await setup({ ...task, status: 'unknown', is_final: false, artifacts: [], financial_resolution: financial })
+  const signal = new AbortController().signal
+  await f.client.quote(f.account, request, signal)
+  await f.client.submit(f.account, id, signal)
+  const before = await f.client.record(f.account, id)
+  expect(before.task).toMatchObject({ status: 'unknown', is_final: false, financial_resolution: financial })
+  const restarted = new MediaV2Client({ baseUrl: 'http://127.0.0.1:1/harness', directory: f.directory, timeoutMs: 1000, creditsPerYuan: 1000 })
+  expect(await restarted.record(f.account, id)).toEqual(before)
+  const count = f.calls.length
+  await restarted.quote(f.account, request, signal)
+  await restarted.submit(f.account, id, signal)
+  const recovered = await restarted.query(f.account, id, signal)
+  expect(recovered.request).toEqual(before.request)
+  expect(recovered.request.assets.images).toEqual(['ma2-first', 'ma2-second'])
+  expect(recovered.task).toEqual(before.task)
+  expect(f.calls.slice(count).every(call => call.method === 'GET')).toBe(true)
+  expect(f.calls.filter(call => call.path.endsWith('/quotes') && call.method === 'POST')).toHaveLength(1)
+  expect(f.calls.filter(call => call.path.endsWith('/tasks') && call.method === 'POST')).toHaveLength(1)
+  f.send.mockImplementation(async (path, init) => {
+    f.calls.push({ path, method: init.method ?? 'GET', body: undefined })
+    if (path.endsWith('/operations/' + id)) return Response.json({ success: true, data: { client_operation_id: id, state: 'accepted', quote_id: quote.quote_id, task } })
+    return Response.json({ success: true, data: { task } })
+  })
+  const delivered = await restarted.query(f.account, id, signal)
+  expect(delivered.task).toMatchObject({ status: 'succeeded', is_final: true, financial_resolution: financial, artifacts: task.artifacts.map(({ content_url: _url, ...artifact }) => artifact) })
+  expect(f.calls.slice(count).every(call => call.method === 'GET')).toBe(true)
 })

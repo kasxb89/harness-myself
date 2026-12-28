@@ -646,6 +646,13 @@ export class MediaV2Client {
       || record.task !== undefined && (task.id !== record.task.id || task.kind !== record.task.kind)) {
       throw new MediaV2Error('operation_conflict', '原任务身份不匹配，保留原操作并停止恢复。')
     }
+    const financial = record.task?.financial_resolution
+    if (financial !== undefined) {
+      if (task.financial_resolution !== undefined && !isDeepStrictEqual(financial, task.financial_resolution)) {
+        throw new MediaV2Error('operation_conflict', '原资金返还回执不匹配，请保留原操作和返还记录。')
+      }
+      task = { ...task, financial_resolution: financial }
+    }
     if (record.quote?.batch !== undefined || task.batch !== undefined) {
       let frozen, current
       try {

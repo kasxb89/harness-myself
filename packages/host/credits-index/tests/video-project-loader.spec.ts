@@ -37,6 +37,7 @@ import { registerCreativeTools } from '../src/creative-tools.ts'
 import { planVideoDurations, readVideoProject } from '../src/video-project.ts'
 import actualMediaDefaultsStatus from './fixtures/announcement-banner-api/status.json' with { type: 'json' }
 import { registerVideoGenerationIntent } from '../src/video-generation-intent.ts'
+import type { MediaFinancialResolution } from '../src/media-financial-resolution.ts'
 
 let context: Context | undefined
 let directory: string | undefined
@@ -377,6 +378,67 @@ describe('public native video model configuration binding', () => {
 })
 
 describe('video tools through Loader, real tool registry and jobs runtime', () => {
+  const originalReturn = (taskId: string): MediaFinancialResolution => ({ schema_version: 1, task_id: taskId,
+    model: 'MiniMax-H3', media_kind: 'video', state: 'refunded', resolution: 'platform_undelivered_refunded',
+    refund_confirmed: true, refunded_at: 1798408351, funding_sources: ['paid', 'gift'], provider_status_at_refund: 'UNKNOWN',
+    automatic_retry: false, original_operation_closed: true })
+
+  it.each([true, false])('projects only bound financial facts in original video status without changing saved outputs (valid=%s)', async (valid) => {
+    const f = await boot()
+    const created = json((await f.call('generate_video_project', { prompt: '原任务状态与保存产物', total_duration_seconds: 5 })).value)
+    await vi.waitFor(() => { expect(f.ctx.jobs.get(JobId(String(created.job_id)), f.agent.id).status).toBe('completed') })
+    const before = json((await f.call('video_project_status', { project_id: created.project_id })).value)
+    expect(before.financial_resolutions).toBeUndefined()
+    expect(before.model).toBeUndefined()
+    const manifest = await readVideoProject(f.options, String(created.project_id), f.agent.id, f.workspace, f.provider.identity)
+    const first = manifest.segments[0]
+    if (first?.taskId === undefined) throw new Error('Original task required')
+    const financial = originalReturn(valid ? first.taskId : 'different-original-task')
+    first.financial_resolution = financial
+    await writeFile(join(f.stateDirectory, manifest.id, 'manifest.json'), JSON.stringify(manifest))
+    const status = json((await f.call('video_project_status', { project_id: manifest.id })).value)
+    expect(status.status).toBe(before.status)
+    expect(status.task_ids).toEqual(before.task_ids)
+    expect(status.clip_paths).toEqual(before.clip_paths)
+    expect(status.final_path).toBe(before.final_path)
+    expect(f.requests).toHaveLength(1)
+    if (valid) {
+      expect(status).toMatchObject({ model: manifest.model, financial_resolutions: [financial] })
+      expect(status.message).not.toContain('尚未确认退款')
+      expect(status.message).not.toContain('上游结果仍未确认')
+      expect(json((await f.call('resume_video_project', { project_id: manifest.id })).value)).toMatchObject({
+        status: 'completed', financial_resolutions: [financial], final_path: before.final_path,
+      })
+    } else {
+      expect(status.financial_resolutions).toBeUndefined()
+      expect(status.model).toBeUndefined()
+    }
+  })
+
+  it('resumes a financially closed original project with a new human reply without new quote or submission', async () => {
+    const f = await boot()
+    f.options.maxConcurrentSegments = 1
+    const check = vi.spyOn(f.provider, 'check').mockImplementationOnce(async taskId => ({ status: 'failed',
+      code: 'MEDIA_PLATFORM_REFUNDED', financial_resolution: originalReturn(taskId) }))
+    const created = json((await f.call('generate_video_project', { prompt: '保留已返还原任务', total_duration_seconds: 40 })).value)
+    await vi.waitFor(() => { expect(f.ctx.jobs.get(JobId(String(created.job_id)), f.agent.id).status).toBe('failed') })
+    expect(f.requests).toHaveLength(1)
+    const quote = vi.fn<NonNullable<VideoProjectOptions['chatModelChoice']>>(async input => ({ input }))
+    f.options.chatModelChoice = quote
+    check.mockClear()
+    check.mockResolvedValue({ status: 'succeeded' })
+    f.nextHuman('继续刚才原40秒的视频，只查询原任务')
+    const resumed = json((await f.call('resume_video_project', { project_id: created.project_id })).value)
+    expect(resumed.status).toBe('background')
+    await vi.waitFor(() => { expect(f.ctx.jobs.get(JobId(String(resumed.job_id)), f.agent.id).status).toBe('failed') })
+    expect(quote.mock.calls.length).toBe(0)
+    expect(check).toHaveBeenCalledOnce()
+    expect(check.mock.calls[0]?.[0]).toBe('task-1')
+    expect(f.requests).toHaveLength(1)
+    const retained = await readVideoProject(f.options, String(created.project_id), f.agent.id, f.workspace, f.provider.identity)
+    expect(retained.segments.map(segment => segment.status)).toEqual(['saved', 'pending', 'pending'])
+  })
+
   it('reports unconfirmed submission and pending fees through retained job output and original-project recovery', async () => {
     const f = await boot()
     Object.defineProperty(f.provider, 'submissionMode', { value: 'queued' })

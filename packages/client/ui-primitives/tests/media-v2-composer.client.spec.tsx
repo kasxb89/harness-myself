@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MediaV2Composer } from '../src/client/MediaV2Composer.tsx'
 import { mediaV2Defaults, mediaV2FormIssues } from '../src/client/media-v2-form.ts'
-import { mediaV2Data, mediaV2Object, parseMediaV2Catalog } from '../src/client/media-v2-types.ts'
+import { mediaV2Data, mediaV2Object, parseMediaV2Catalog, parseMediaV2Record } from '../src/client/media-v2-types.ts'
 import type { MediaV2Asset, MediaV2Intent, MediaV2Model, MediaV2Record, MediaV2Request, MediaV2Transport, MediaV2Value } from '../src/client/media-v2-types.ts'
 
 const prefix = '/credits/api/media-v2'
@@ -1966,4 +1966,110 @@ it.each([
   expect(screen.queryByText('参考单价: ¥1.25/张 · 参考总额: ¥1.25') !== null).toBe(visible)
   expect(screen.getByRole('button', { name: '获取准确积分' })).toHaveProperty('disabled', false)
   expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+})
+
+
+describe('confirmed original funding return', () => {
+  function retained(delivered = false): MediaV2Record {
+    const request: MediaV2Request = { client_operation_id: 'refunded-original-operation', model: source.id, model_version: 'v1',
+      intent: 'reference', parameters: { prompt: 'Keep the selected original scene', mode: 'std', count: 1 },
+      assets: { images: ['ma2-first', 'ma2-second'] } }
+    return { ...quoted(request), state: 'accepted', task: { id: 'refunded-original-task', model: source.id, kind: 'image',
+      status: delivered ? 'succeeded' : 'unknown', is_final: delivered, artifacts: delivered
+        ? [{ key: 'original-image', type: 'image', mime_type: 'image/png', order: 0, filename: 'original.png' }] : [],
+      financial_resolution: { schema_version: 1, task_id: 'refunded-original-task', model: source.id, media_kind: 'image',
+        state: 'refunded', resolution: 'platform_undelivered_refunded', refund_confirmed: true, refunded_at: 1798408351,
+        funding_sources: ['paid', 'gift'], provider_status_at_refund: 'UNKNOWN', automatic_retry: false, original_operation_closed: true } } }
+  }
+  function restore(original: MediaV2Record): string {
+    const value = JSON.stringify({ modelId: source.id, intent: 'reference', parameters: original.request.parameters,
+      assets: ['first', 'second'].map(id => ({ clientId: id, model: source.id, field: 'images', name: `${id}.png`, role: 'generation',
+        state: 'ready', asset: asset(id) })), currentId: original.request.client_operation_id })
+    sessionStorage.setItem('dsh:media-v2:draft-v1:image:account-a', value)
+    return value
+  }
+  it('shows a separate returned-credit state and retains the original selection without automatic GET, quote or submit', async () => {
+    const original = retained(), stored = restore(original), api = backend([source], [original])
+    const view = await opened(api.transport)
+    await screen.findByText('额度已返还')
+    expect(screen.getByRole('status').textContent).toContain('额度已按原资金来源返还，上游结果仍未确认')
+    expect(screen.getByText('返还原来源: 付费积分、赠送积分')).toBeTruthy()
+    expect(screen.getByLabelText('描述')).toHaveProperty('value', original.request.parameters.prompt)
+    expect(screen.getByRole('combobox', { name: '使用方式' })).toHaveProperty('value', 'reference')
+    expect(screen.getByText('first.png')).toBeTruthy(); expect(screen.getByText('second.png')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '确认生成' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '新建独立作品' })).toBeNull()
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+    vi.useFakeTimers()
+    await act(async () => { await vi.advanceTimersByTimeAsync(65000) })
+    vi.useRealTimers()
+    expect(calls(api.transport, `${prefix}/operations/${original.request.client_operation_id}`)).toBe(0)
+    expect(sessionStorage.getItem('dsh:media-v2:draft-v1:image:account-a')).toBe(stored)
+    fireEvent.click(screen.getByRole('button', { name: '更新原任务' }))
+    await waitFor(() => { expect(calls(api.transport, `${prefix}/operations/${original.request.client_operation_id}`)).toBe(1) })
+    expect(api.records()[0]).toEqual(original)
+    view.unmount()
+    await opened(api.transport)
+    await screen.findByText('额度已返还')
+    expect(screen.getByText('first.png')).toBeTruthy(); expect(screen.getByText('second.png')).toBeTruthy()
+    expect(calls(api.transport, `${prefix}/operations/${original.request.client_operation_id}`)).toBe(1)
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+  })
+  it('keeps all later delivered original outputs readable and saveable with historical refunded status', async () => {
+    const original = retained(true); restore(original)
+    const api = backend([source], [original]); await opened(api.transport)
+    await screen.findByText('已完成 · 额度已返还')
+    expect(screen.getByRole('status').textContent).toContain('原任务产物已保留')
+    expect(screen.queryByText(/上游结果仍未确认/u)).toBeNull()
+    expect(screen.getByRole('img', { name: 'original.png' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '保存全部产物' }))
+    await screen.findByText('/artifacts/original-image')
+    expect(calls(api.transport, `${prefix}/save`)).toBe(1)
+    expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+    expect(api.records()[0]?.task).toEqual(original.task)
+  })
+  it('does not describe a known ended task as an unknown supplier outcome after credits were returned', async () => {
+    const original = retained(), task = original.task
+    if (task === undefined) throw new Error('Expected retained task')
+    const ended: MediaV2Record = { ...original, task: { ...task, status: 'failed', is_final: true } }
+    restore(ended)
+    const api = backend([source], [ended]); await opened(api.transport)
+    await screen.findByText('已结束 · 额度已返还')
+    expect(screen.queryByText(/上游结果仍未确认/u)).toBeNull()
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+  })
+  it('shows an existing public video failure reason alongside the independent returned-credit fact', async () => {
+    const original = retained(), task = original.task
+    if (task?.financial_resolution === undefined) throw new Error('Expected a retained financial fact')
+    const reason = '上游H3服务积分不足，请联系平台处理'
+    const failed: MediaV2Record = { ...original, task: { ...task, kind: 'video', status: 'failed', is_final: true,
+      financial_resolution: { ...task.financial_resolution, media_kind: 'video' },
+      failure: { code: 'provider_task_failed', message: reason } } }
+    sessionStorage.setItem('dsh:media-v2:draft-v1:video:account-a', restore(failed))
+    const api = backend([{ ...source, kind: 'video' }], [failed]); await opened(api.transport, 'video')
+    await screen.findByText('已结束 · 额度已返还')
+    expect(screen.getByText(reason)).toBeTruthy()
+    expect(screen.queryByText('余额不足，请充值')).toBeNull()
+    expect(screen.getByRole('status').textContent).toContain('额度已按原资金来源返还')
+    expect(calls(api.transport, `${prefix}/quotes`)).toBe(0); expect(calls(api.transport, `${prefix}/tasks`)).toBe(0)
+    expect(api.records()[0]).toEqual(failed)
+  })
+  it('ignores financial metadata for a task whose model contradicts the original request', () => {
+    const original = retained(), parsed = parseMediaV2Record({ ...original, request: { ...original.request, model: 'other-model' } })
+    expect(parsed.task?.status).toBe('unknown')
+    expect(parsed.task?.financial_resolution).toBeUndefined()
+  })
+  it.each([
+    { schema_version: 2 }, { task_id: 'other-task' }, { model: 'other-model' }, { media_kind: 'video' },
+    { refund_confirmed: false }, { automatic_retry: true }, { original_operation_closed: false },
+    { funding_sources: [['paid']] }, { funding_sources: ['paid', 'paid'] }, { internal_quota: 1000 },
+  ])('keeps generation UNKNOWN when optional financial fields are malformed: %j', (patch) => {
+    const original = retained(), task = original.task
+    if (task === undefined) throw new Error('Expected original task')
+    const wire = { ...original, task: { ...task, financial_resolution: { ...task.financial_resolution, ...patch } } }
+    const before = JSON.stringify(wire), parsed = parseMediaV2Record(wire)
+    expect(parsed.task).toMatchObject({ id: task.id, status: 'unknown', is_final: false })
+    expect(parsed.task?.financial_resolution).toBeUndefined()
+    expect(JSON.stringify(wire)).toBe(before)
+  })
 })

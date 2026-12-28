@@ -136,6 +136,11 @@ const FAILURE_KEYS = {
 const rawUrl = (file: ArtifactLocation): string => appPath(`/artifacts/api/raw?path=${encodeURIComponent(file.path)}${file.workspaceId === undefined ? '' : `&workspaceId=${encodeURIComponent(file.workspaceId)}`}`)
 const fileIdentity = (file: ArtifactLocation): string => JSON.stringify([file.workspaceId ?? null, file.path])
 
+function reconciliationMessage(t: VideogenInjected['t'], completed: boolean, refunded: boolean | undefined): string | null {
+  if (refunded === true) return t(completed ? 'refundedDelivered' : 'originalRefunded')
+  return completed ? t('done') : null
+}
+
 /**
  * Render the video mode with window-retained drafts and capability-owned inputs.
  * @param props - renderer-owned runtime/store seats and package callbacks.
@@ -155,6 +160,7 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
   const [checkedOwner, setCheckedOwner] = useState<string | null>(null)
   const [submissionRevision, setSubmissionRevision] = useState(0)
   const [queryingOriginal, setQueryingOriginal] = useState(false)
+  const [refundedOperation, setRefundedOperation] = useState<string | null>(null)
   const originalQuery = useRef<AbortController | null>(null)
   const setFailure = useCallback((failure: string | null): void => { actions.patch({ failure }) }, [actions])
   const [creditsPerYuan, setCreditsPerYuan] = useState(1000)
@@ -356,7 +362,7 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
     setCatalog(previous => ({ status: 'loading', data: previous.data }))
     void requestJson<Catalog>('/credits/api/media/catalog', { signal: controller.signal }).then((answer) => {
       if (controller.signal.aborted) return
-      if (!answer.ok || answer.payload === undefined || !Array.isArray(answer.payload?.video)) {
+      if (!answer.ok || answer.payload === undefined || !Array.isArray(answer.payload.video)) {
         setCatalog(previous => ({ status: 'failed', data: previous.data, reason: productFailureKind(answer.code) }))
         return
       }
@@ -609,13 +615,15 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
       setSubmissionCheck('ready')
       if (result.submission !== null) {
         actions.retainSubmission(result.submission)
-        if (result.submission.state === 'pending' && !document.hidden) {
+        if (result.refunded === true) setRefundedOperation(submissionKey(owner) + ':' + String(result.submission.operationId))
+        if (result.refunded !== true && result.submission.state === 'pending' && !document.hidden) {
           timer = setTimeout(() => { timer = undefined; if (!document.hidden) void check() }, 2000)
         }
       } else {
         actions.clearSubmission(owner.accountId, owner.sessionId)
         if (retained !== null) {
-          actions.patch({ failure: result.completed ? null : t('originalFailed'), message: result.completed ? t('done') : null })
+          actions.patch({ failure: result.completed || result.refunded === true ? null : t('originalFailed'),
+            message: reconciliationMessage(t, result.completed, result.refunded) })
           void loadHistory(); void loadBalance()
         }
       }
@@ -645,10 +653,14 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
     if (!abort.signal.aborted && epoch === readDraft().referenceEpoch) {
       if (!answer.ok) setFailure(t('originalQueryFailed'))
       else {
-        if (answer.submission !== null) actions.retainSubmission(answer.submission)
+        if (answer.submission !== null) {
+          actions.retainSubmission(answer.submission)
+          if (answer.refunded === true) setRefundedOperation(submissionKey(answer.submission) + ':' + String(answer.submission.operationId))
+        }
         else {
           actions.clearSubmission(originalSubmission.accountId, originalSubmission.sessionId)
-          actions.patch({ message: answer.completed ? t('done') : null, failure: answer.completed ? null : t('originalFailed') })
+          actions.patch({ message: reconciliationMessage(t, answer.completed, answer.refunded),
+            failure: answer.completed || answer.refunded === true ? null : t('originalFailed') })
           void loadHistory(); void loadBalance()
         }
         setSubmissionRevision(value => value + 1)
@@ -717,6 +729,7 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
       const unsettled = submissionFromAnswer(answer, owner)
       if (unsettled !== null) {
         actions.retainSubmission(unsettled)
+        if (answer.code === 'MEDIA_PLATFORM_REFUNDED') setRefundedOperation(submissionKey(unsettled) + ':' + String(unsettled.operationId))
         actions.patch({ failure: unsettled.state === 'unknown' || productFailureKind(answer.code) === 'cancelled'
           ? t('outcomeUnknown') : null })
         setSubmissionRevision(value => value + 1)
@@ -725,14 +738,15 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
       actions.clearSubmission(owner.accountId, owner.sessionId)
       if (!answer.ok || typeof answer.payload?.path !== 'string' || answer.payload.path === '') {
         const kind = productFailureKind(answer.code)
-        if (kind === 'insufficient-credits') actions.patch({ failure: t('insufficient') })
+        if (answer.code === 'MEDIA_PLATFORM_REFUNDED') actions.patch({ failure: t('originalRefunded') })
+        else if (kind === 'insufficient-credits') actions.patch({ failure: t('insufficient') })
         else if (kind === 'sign-in' || kind === 'signed-out') actions.patch({ failure: t('noAuth') })
         else if (kind === 'cancelled') actions.patch({ failure: t('cancelled') })
         else if (answer.ok) actions.patch({ failure: t('outcomeUnknown') })
         else actions.patch({ failure: t(FAILURE_KEYS[kind]) })
         return
       }
-      actions.patch({ result: { path: answer.payload.path, ...answer.payload.workspaceId === undefined ? {} : { workspaceId: answer.payload.workspaceId } }, message: t('done') })
+      actions.patch({ result: { path: answer.payload.path, ...answer.payload.workspaceId === undefined ? {} : { workspaceId: answer.payload.workspaceId } }, message: t(answer.code === 'MEDIA_PLATFORM_REFUNDED' ? 'refundedDelivered' : 'done') })
       await Promise.all([loadBalance(), loadHistory()])
     } finally { operation.current = false; actions.patch({ phase: 'idle' }) }
   }, [acceptAccount, accountIdentity, submissionLocked, signedIn, actions, prompt, model, params, workflow, firstFrame, lastFrame, slots,
@@ -1007,7 +1021,8 @@ export function VideoPage(props: PropsRuntime<'main'> & PropsRenderFactories & P
         {accountIdentity !== null && submissionCheck === 'failed' && <p className={css.error}>{t('originalCheckFailed')} <button type="button"
           className={css.link} onClick={() => { setSubmissionRevision(value => value + 1) }}>{t('originalCheck')}</button></p>}
         {originalSubmission !== null && <div className={css.notice} role="status">
-          <p>{t(originalSubmission.taskId === undefined ? 'originalUnknown' : 'originalAccepted')}</p>
+          <p>{refundedOperation === submissionKey(originalSubmission) + ':' + String(originalSubmission.operationId)
+            ? t('originalRefunded') : t(originalSubmission.taskId === undefined ? 'originalUnknown' : 'originalAccepted')}</p>
           {originalSubmission.canQuery && <Button variant="outline" disabled={queryingOriginal}
             onClick={onQueryOriginal}>{t(queryingOriginal ? 'originalQuerying' : 'originalQuery')}</Button>}
         </div>}

@@ -27,6 +27,7 @@ import { captureChatVideoBalanceStop, type ChatVideoBalanceStop } from './chat-v
 import { videoSubmissionRevision } from './video-balance-retry.ts'
 import { registerReferenceVideoInspection } from './reference-video-inspection.ts'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import { MEDIA_FINANCIAL_RESOLUTION_OUTPUT_SCHEMA, mediaFinancialResolutionDto, readMediaFinancialResolution, type MediaFinancialResolution } from './media-financial-resolution.ts'
 
 declare module '@deepseek-ai/dsh-jobs/view' {
   interface JobKindMap {
@@ -63,6 +64,7 @@ interface VideoToolResult {
   path?: string
   paths?: string[]
   model?: string
+  financial_resolutions?: ReturnType<typeof mediaFinancialResolutionDto>[]
   task_id?: string
   native_parameters?: Record<string, JsonValue>
   estimated_credits?: number
@@ -89,6 +91,7 @@ const output = {
       status: { type: 'string', required: true }, message: { type: 'string', required: true },
       project_id: { type: 'string' }, job_id: { type: 'string' }, code: { type: 'string' },
       path: { type: 'string' }, model: { type: 'string' }, task_id: { type: 'string' },
+      financial_resolutions: { type: 'array', items: MEDIA_FINANCIAL_RESOLUTION_OUTPUT_SCHEMA },
       paths: { type: 'array', items: { type: 'string' } },
       request_id: { type: 'string' }, submission_state: { type: 'string' },
       native_parameters: { type: 'object', properties: {}, additionalProperties: true },
@@ -146,9 +149,20 @@ function caller(exec: ToolRunContext): { workspaceRoot: string; session: Session
   return { workspaceRoot, session }
 }
 
+/** Bind financial state to the original segment, without deriving any fact from a display error code. */
+function originalReturns(manifest: VideoProjectManifest): MediaFinancialResolution[] {
+  return manifest.segments.flatMap((segment) => {
+    if (segment.taskId === undefined) return []
+    const financial = readMediaFinancialResolution(segment.financial_resolution, segment.taskId, manifest.model, 'video')
+    if (financial === undefined) return []
+    return [financial]
+  })
+}
+
 /** Project only replayable, committed durable facts to the model. */
 function statusOf(manifest: VideoProjectManifest, running: boolean): VideoToolResult {
-  return {
+  const financial = originalReturns(manifest)
+  const result: VideoToolResult = {
     status: running ? 'running' : manifest.status === 'running' || manifest.status === 'editing' ? 'interrupted' : manifest.status,
     project_id: manifest.id, plan_seconds: manifest.segments.map(segment => segment.durationSeconds),
     clip_paths: manifest.segments.flatMap(segment => segment.path === undefined ? [] : [segment.publishedPath ?? segment.path]),
@@ -166,6 +180,9 @@ function statusOf(manifest: VideoProjectManifest, running: boolean): VideoToolRe
               ? '本地查询暂时中断，平台任务状态尚待核实，不代表生成失败；可继续按已保留的原任务编号恢复查询，不会重新提交。'
               : '这是保留的项目记录；重启不会自动恢复后台任务。可显式调用 resume_video_project 读取已知任务并继续；未知提交绝不会自动重提。',
   }
+  if (financial.length === 0) return result
+  return { ...result, model: manifest.model, financial_resolutions: financial.map(mediaFinancialResolutionDto),
+    message: `已确认 ${String(financial.length)} 笔原任务的额度按原资金来源返还；原任务状态与已有产物保留。读取或恢复原项目不会重新生成已关闭的任务。` }
 }
 
 /**
@@ -622,8 +639,8 @@ export function registerVideoProjectTools(ctx: Context, options: VideoProjectOpt
         if (manifest.status === 'completed') return statusOf(manifest, false)
         const intent = videoGenerationIntentOf(exec)
         const revision = videoSubmissionRevision(intent)
-        const canSubmit = manifest.failureCode === 'INSUFFICIENT_BALANCE'
-          || manifest.segments.some(segment => segment.status === 'pending' || segment.balanceRejection !== undefined)
+        const canSubmit = originalReturns(manifest).length === 0 && (manifest.failureCode === 'INSUFFICIENT_BALANCE'
+          || manifest.segments.some(segment => segment.status === 'pending' || segment.balanceRejection !== undefined))
         if (canSubmit && revision !== undefined && intent?.requestedDurationSeconds !== undefined
           && intent.requestedDurationSeconds !== manifest.input.totalDurationSeconds) {
           throw new CreativeError('CREATIVE_VIDEO_SPEC_CHANGED', 409,

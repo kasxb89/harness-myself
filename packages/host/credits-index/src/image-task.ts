@@ -1,4 +1,5 @@
 /** Single-submission image execution with durable receipts and read-only recovery. @module */
+import { readMediaFinancialResolution, readMediaTaskFinancialResolution, type MediaFinancialResolution } from './media-financial-resolution.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { CreativeImageReceipt, CreativeImageServerTaskId } from './creative-types.ts'
 import { imageServerTaskId } from './image-server-task.ts'
@@ -20,6 +21,7 @@ export interface ImageTaskOutcome {
   readonly ok: boolean
   readonly submissionState: 'not-submitted' | 'pending' | 'unknown' | 'failed' | 'completed'
   readonly model: string
+  readonly financial_resolution?: MediaFinancialResolution
   readonly code?: string
   readonly message?: string
   readonly imageReceipt?: CreativeImageReceipt
@@ -64,6 +66,7 @@ export interface ImageTaskOptions {
   /** Commit a verified save checkpoint using the stable provider result index. */
   readonly savedResult?: (index: number, path: string) => Promise<void>
   readonly resumeReceipt?: CreativeImageReceipt
+  readonly resumeFinancialResolution?: MediaFinancialResolution
   /** Private, owner-verified sources permit save-only recovery even without a provider task id. */
   readonly resumeResult?: ImageRetainedResult
   readonly submit: (signal: AbortSignal) => Promise<Response>
@@ -108,7 +111,12 @@ function status(value: Record<string, unknown> | undefined): string | undefined 
 export async function executeImageTask(options: ImageTaskOptions): Promise<ImageTaskOutcome> {
   const activity = creationTaskActivity(options.activity)
   let activityOutcome: CreationActivityOutcome = 'unknown'
+  let financialResolution: MediaFinancialResolution | undefined
   let receipt = options.resumeReceipt ?? options.resumeResult?.receipt
+  if (receipt !== undefined) {
+    const id = receipt.serverTaskId ?? receipt.taskId
+    if (id !== undefined) financialResolution = readMediaFinancialResolution(options.resumeFinancialResolution, id, receipt.model, 'image')
+  }
   let canonicalRead = receipt?.taskId?.startsWith('task_') === true
   let sent = receipt !== undefined
   const saved = new Map(options.resumeResult?.saved.map(item => [item.index, item.path]))
@@ -124,6 +132,9 @@ export async function executeImageTask(options: ImageTaskOptions): Promise<Image
     return {
       ok: submissionState === 'completed', submissionState, model: receipt?.model ?? options.model,
       ...code === undefined ? {} : { code }, ...message === undefined ? {} : { message },
+      ...financialResolution === undefined ? {} : { financial_resolution: financialResolution },
+      ...submissionState === 'completed' && financialResolution !== undefined ? { code: 'MEDIA_PLATFORM_REFUNDED',
+        message: '原产物已保存；额度已按原资金来源返还。' } : {},
       ...receipt === undefined ? {} : { imageReceipt: receipt, ...receipt.taskId === undefined ? {} : { taskId: receipt.taskId },
         ...receipt.serverTaskId === undefined ? {} : { serverTaskId: receipt.serverTaskId },
         ...receipt.requestId === undefined ? {} : { requestId: receipt.requestId } },
@@ -204,6 +215,10 @@ export async function executeImageTask(options: ImageTaskOptions): Promise<Image
         if (taskId(body) !== id || (body?.model ?? data?.model) !== currentReceipt().model) {
           return outcome('pending', 'IMAGE_STATUS_INVALID', '原图片任务身份尚未完整核对，请保留原任务，不要重新生成。')
         }
+        financialResolution ??= readMediaTaskFinancialResolution(body, id, currentReceipt().model, 'image')
+        if (financialResolution !== undefined && !['succeed', 'succeeded', 'success', 'completed'].includes(status(body) ?? '')) {
+          return outcome('failed', 'MEDIA_PLATFORM_REFUNDED', '额度已按原资金来源返还，上游结果仍未确认；已保留原任务，不会自动重新生成。')
+        }
         const rejection = mediaSubmissionQueryRejection(currentReceipt().model, 'image', response.status, body, id)
         if (rejection !== undefined) return outcome('failed', rejection.code, mediaSubmissionMessage(rejection))
         const state = status(body)
@@ -258,7 +273,7 @@ export async function executeImageTask(options: ImageTaskOptions): Promise<Image
         if (signal.aborted || currentPhase() !== 'querying') throw error
         if (error instanceof MediaTransferLimitError) return outcome('pending', 'IMAGE_RESPONSE_TOO_LARGE', '原图片查询超过读取资源上限，请保留原任务，不要重新生成。')
         failures += 1
-        if (failures > options.queryRetryLimit) return outcome('pending', 'IMAGE_QUERY_UNAVAILABLE', '原图片查询暂未完成，请稍后继续查询原任务；不会重新生成。')
+        if (financialResolution !== undefined || failures > options.queryRetryLimit) return outcome('pending', 'IMAGE_QUERY_UNAVAILABLE', '原图片查询暂未完成，请稍后继续查询原任务；不会重新生成。')
       }
     }
   }
@@ -393,10 +408,16 @@ export async function executeImageTask(options: ImageTaskOptions): Promise<Image
         if (error instanceof MediaTransferLimitError) return outcome('pending', 'IMAGE_RESPONSE_TOO_LARGE',
           '原任务已受理，但查询结果超过当前读取资源上限；请保留原任务，不要重新生成。')
         failures += 1
-        if (failures > options.queryRetryLimit) return outcome('pending', 'IMAGE_QUERY_UNAVAILABLE', '原任务已受理，暂时无法读取状态，请稍后查询原任务；不会重新生成。')
+        if (financialResolution !== undefined || failures > options.queryRetryLimit) return outcome('pending', 'IMAGE_QUERY_UNAVAILABLE', '原任务已受理，暂时无法读取状态，请稍后查询原任务；不会重新生成。')
         continue
       }
       failures = 0
+      if (canonicalRead || currentReceipt().route === '/v1/tasks') {
+        financialResolution ??= readMediaTaskFinancialResolution(body, acceptedTaskId, currentReceipt().model, 'image')
+      }
+      if (financialResolution !== undefined && !['succeed', 'succeeded', 'success', 'completed'].includes(status(body) ?? '')) {
+        return outcome('failed', 'MEDIA_PLATFORM_REFUNDED', '额度已按原资金来源返还，上游结果仍未确认；已保留原任务，不会自动重新生成。')
+      }
       const rejection = mediaSubmissionQueryRejection(currentReceipt().model, 'image', response.status, body, acceptedTaskId)
       const balance = accountBalanceFailure(body.failure_code ?? record(body.data)?.failure_code)
       if (rejection !== undefined) return outcome('failed', balance?.code ?? rejection.code,
@@ -418,6 +439,12 @@ export async function executeImageTask(options: ImageTaskOptions): Promise<Image
         try { original = JSON.parse(text) } catch (_invalidOriginalTask: unknown) { /* Keep the original receipt unresolved. */ }
         const proof = mediaSubmissionQueryRejection(currentReceipt().model, 'image', canonical.status, original, acceptedTaskId)
         const originalBody = record(original)
+        if (canonical.ok) {
+          financialResolution ??= readMediaTaskFinancialResolution(originalBody, acceptedTaskId, currentReceipt().model, 'image')
+          if (financialResolution !== undefined && !['succeed', 'succeeded', 'success', 'completed'].includes(status(originalBody) ?? '')) {
+            return outcome('failed', 'MEDIA_PLATFORM_REFUNDED', '额度已按原资金来源返还，上游结果仍未确认；已保留原任务，不会自动重新生成。')
+          }
+        }
         const originalStatus = status(originalBody)
         const originalFailed = ['failed', 'failure', 'fail', 'error', 'cancelled', 'canceled'].includes(originalStatus ?? '')
         const originalBalance = canonical.ok && originalFailed

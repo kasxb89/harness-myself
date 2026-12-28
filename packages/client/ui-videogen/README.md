@@ -77,6 +77,8 @@ The [client entry](src/client/index.ts) provides the video mode in the desktop r
 
 </details>
 
+A Host-confirmed original-source return is shown separately from generation uncertainty. The page preserves original coordinates, selected specifications and ordered materials, ends automatic waiting and retains explicit original recovery. It never substitutes a model or starts a replacement. Later original delivery retains all saved output paths and the returned-credit notice.
+
 <a id="further-exploration"></a>
 ## Further Exploration
 

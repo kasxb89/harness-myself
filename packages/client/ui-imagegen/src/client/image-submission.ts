@@ -17,7 +17,12 @@ interface Owner {
   readonly accountId: string
   readonly sessionId: string
 }
-type CheckResult = { readonly ok: true; readonly submission: ImageSubmission | null; readonly completed: boolean }
+type CheckResult = {
+  readonly ok: true
+  readonly submission: ImageSubmission | null
+  readonly completed: boolean
+  readonly refunded?: boolean
+}
   | { readonly ok: false }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -53,12 +58,13 @@ export function submissionFromAnswer(answer: unknown, owner: Owner): ImageSubmis
   if (!object(answer)) return { ...owner, state: 'unknown', canQuery: false }
   const malformedSuccess = answer.ok === true && (!object(answer.payload)
     || typeof answer.payload.path !== 'string' || answer.payload.path === '')
-  if (!malformedSuccess && ['not-submitted', 'failed', 'completed'].includes(String(answer.submission_state))) return null
+  const financiallyClosed = answer.code === 'MEDIA_PLATFORM_REFUNDED' && answer.submission_state === 'failed'
+  if (!malformedSuccess && !financiallyClosed && ['not-submitted', 'failed', 'completed'].includes(String(answer.submission_state))) return null
   const httpFailure = typeof answer.httpStatus === 'number' && answer.httpStatus >= 400
     || typeof answer.code === 'string' && /^HTTP_\d{3}$/u.test(answer.code)
   const unconfirmed = answer.ok !== true && (httpFailure
     || ['TIMEOUT', 'TRANSPORT', 'NO_TASK_ID', 'UNKNOWN', 'CANCELLED', 'ABORTED', 'USER_CANCELLED'].includes(String(answer.code)))
-  if (answer.submission_state !== 'pending' && answer.submission_state !== 'unknown' && !unconfirmed && !malformedSuccess) return null
+  if (answer.submission_state !== 'pending' && answer.submission_state !== 'unknown' && !unconfirmed && !malformedSuccess && !financiallyClosed) return null
   return { ...owner, state: answer.submission_state === 'pending' ? 'pending' : 'unknown', canQuery: false,
     ...identifier(answer.plan_id) ? { planId: answer.plan_id } : {},
     ...identifier(answer.operation_id) ? { operationId: answer.operation_id } : {},
@@ -97,7 +103,7 @@ function listing(value: unknown, owner: Owner, retained: ImageSubmission | null)
   if (candidate !== undefined) {
     const receipt = object(candidate.task.imageReceipt) ? candidate.task.imageReceipt : undefined
     const taskId = identifier(receipt?.taskId) ? receipt.taskId : undefined
-    return { ok: true, completed: false, submission: { ...owner, planId: candidate.projectId, operationId: String(candidate.task.id),
+    return { ok: true, completed: false, ...candidate.task.errorCode === 'MEDIA_PLATFORM_REFUNDED' ? { refunded: true } : {}, submission: { ...owner, planId: candidate.projectId, operationId: String(candidate.task.id),
       state: ['running', 'saving', 'editing'].includes(candidate.status) ? 'pending' : 'unknown',
       canQuery: candidate.task.canQuery === true && taskId !== undefined,
       ...taskId === undefined ? {} : { taskId },
@@ -108,7 +114,8 @@ function listing(value: unknown, owner: Owner, retained: ImageSubmission | null)
   if (retained !== null && !settled) {
     return { ok: true, submission: retained, completed: false }
   }
-  return { ok: true, submission: null, completed: matched?.status === 'completed' }
+  return { ok: true, submission: null, completed: matched?.status === 'completed',
+    ...matched?.task.errorCode === 'MEDIA_PLATFORM_REFUNDED' ? { refunded: true } : {} }
 }
 
 /**

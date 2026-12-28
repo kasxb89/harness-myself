@@ -66,14 +66,26 @@ function result(record: MediaV2Record): Record<string, unknown> {
     && mediaV2TaskComplete(record.task, record.quote?.batch)
   const unconfirmedBatch = (count !== 1 || record.quote?.batch !== undefined || record.task?.batch !== undefined)
     && record.task?.status === 'succeeded' && !completed
-  return { status: unconfirmedBatch ? 'unconfirmed' : record.task?.status ?? record.state, client_operation_id: record.request.client_operation_id,
+  const refunded = record.task?.financial_resolution !== undefined
+  let state = unconfirmedBatch ? 'unconfirmed' : record.task?.status ?? record.state
+  let message = completed ? '原任务已完成，全部产物保留；查询不会重新生成。'
+    : '已保留原操作编号；已受理或未知时只查询原任务，不要重新报价另建操作或改用其他模型。'
+  if (refunded) {
+    if (!completed) state = 'refunded'
+    if (record.task?.status === 'failed' && record.task.is_final) {
+      message = '原任务已结束，额度已按原资金来源返还；原记录和已有产物保留。'
+    } else {
+      message = completed ? '原任务已完成，全部产物保留；额度已按原资金来源返还。'
+        : '额度已按原资金来源返还，上游结果仍未确认；已保留原任务，不会自动重新生成。'
+    }
+  }
+  return { status: state, ...refunded ? { code: 'MEDIA_PLATFORM_REFUNDED' } : {}, client_operation_id: record.request.client_operation_id,
     ...record.video_work === undefined ? {} : { work_id: record.video_work.workIds[0], work_ids: record.video_work.workIds },
     model: record.request.model, intent: record.request.intent,
     ...record.origin === undefined ? {} : { origin: record.origin }, ...record.quote === undefined ? {} : { quote: record.quote },
     ...record.task === undefined ? {} : { task: record.task },
     ...record.saved === undefined ? {} : { paths: record.saved.map(item => item.path) },
-    message: completed ? '原任务已完成，全部产物保留；查询不会重新生成。'
-      : '已保留原操作编号；已受理或未知时只查询原任务，不要重新报价另建操作或改用其他模型。' }
+    message }
 }
 /** Detach the already validated native selection into the model-tool JSON output. */
 function toolParameters(values: Readonly<Record<string, MediaV2Value>>): Record<string, JsonValue> {
@@ -156,7 +168,7 @@ export function registerMediaV2Tools(ctx: Context, options: MediaV2ToolOptions):
             }) : await options.client.query(account, id, signal)
             if (record.task === undefined) return { status: 'failed', detail: 'MEDIA_QUOTE_REQUIRES_CONFIRMATION',
               result: JSON.stringify({ ...result(record), message: '原报价已恢复，尚无生成任务。请核对这份原报价；明确提交时只使用原 client_operation_id，不另建报价或轮询未生成任务。' }) }
-            while (record.task?.is_final !== true) {
+            while (record.task?.is_final !== true && record.task?.financial_resolution === undefined) {
               job.updateProgress(record.task?.status === 'running' ? '生成或处理中' : '等待原任务结果')
               await delay(record.task?.kind === 'image' ? options.imagePollIntervalMs ?? options.pollIntervalMs
                 : options.pollIntervalMs, undefined, { signal })
