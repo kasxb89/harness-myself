@@ -11,6 +11,7 @@ const productIt = createClientTest({ roster: webApp.closure(['@deepseek-ai/dsh-c
 let accountId = 0
 let signedIn = true
 let sessionUnavailable = false
+let sessionFailureCode = 'ACCOUNT_NETWORK_ERROR'
 let logoutRefused = false
 let revokeUnknown = false
 let summary: () => Promise<Response>
@@ -34,12 +35,12 @@ async function mountPage(openRecharge = vi.fn()) {
 
 beforeEach(() => {
   vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-26T12:00:00Z'))
-  accountId++; signedIn = true; sessionUnavailable = false; logoutRefused = false; revokeUnknown = false
+  accountId++; signedIn = true; sessionUnavailable = false; sessionFailureCode = 'ACCOUNT_NETWORK_ERROR'; logoutRefused = false; revokeUnknown = false
   summary = async () => Response.json({ ok: true, payload: { balance_points: 1234 } })
   fetcher = vi.fn<typeof fetch>(async (input) => {
     const path = pathOf(input)
     if (path === '/credits/api/session' && signedIn && sessionUnavailable) return Response.json({ ok: false,
-      code: 'ACCOUNT_NETWORK_ERROR', signedIn: true, liveness: 'unknown', failure: { reason: 'network', stage: 'account-read' },
+      code: sessionFailureCode, signedIn: true, liveness: 'unknown', failure: { reason: 'network', stage: 'account-read' },
       payload: { signedIn: true, creditsPerYuan: 1000, account: { id: String(accountId), phone: 'fixture' } } })
     if (path === '/credits/api/session') return Response.json({ ok: true, payload: {
       signedIn, creditsPerYuan: 1000, ...signedIn ? { account: { id: String(accountId), phone: '+8613800138000' } } : {},
@@ -49,7 +50,8 @@ beforeEach(() => {
       if (logoutRefused) return Response.json({ ok: false })
       signedIn = false; return Response.json({ ok: !revokeUnknown })
     }
-    if (path.startsWith('/credits/api/usage?')) return Response.json({ ok: false, code: 'USAGE_UNAVAILABLE', payload: null })
+    if (path.startsWith('/credits/api/usage?')) return Response.json({ ok: false,
+      code: sessionUnavailable && sessionFailureCode === 'ACCOUNT_STORAGE_UNAVAILABLE' ? 'USAGE_STORAGE_UNAVAILABLE' : 'USAGE_UNAVAILABLE', payload: null })
     throw new Error(`Unexpected fixture route: ${path}`)
   })
   vi.stubGlobal('fetch', fetcher)
@@ -57,6 +59,30 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('balance read recovery', () => {
+  productIt('retains the current account and balance during local sign-in storage failure and recovers without signing out', async () => {
+    const view = await mountPage()
+    const before = createCreditsSessionSource().getSnapshot()
+    sessionUnavailable = true; sessionFailureCode = 'ACCOUNT_STORAGE_UNAVAILABLE'
+    await act(async () => { await refreshCredits() })
+    expect(view.getByText(zh['read.error.storage'])).toBeTruthy()
+    const usage = within(view.getByRole('region', { name: zh['usage.title'] }))
+    fireEvent.click(usage.getByRole('button', { name: zh['usage.refresh'] }))
+    await waitFor(() => { expect(usage.getByRole('alert').textContent).toContain('本地登录信息暂时无法读取，请重试，无需退出账号') })
+    expect(view.queryByRole('region', { name: zh.loginTitle })).toBeNull()
+    expect(createCreditsSessionSource().getSnapshot()).toMatchObject({
+      accountEpoch: before.accountEpoch, session: before.session, balance: before.balance,
+      readFailure: { kind: 'storage', code: 'ACCOUNT_STORAGE_UNAVAILABLE' },
+    })
+    sessionUnavailable = false
+    await act(async () => { await refreshCredits() })
+    expect(createCreditsSessionSource().getSnapshot()).toMatchObject({
+      accountEpoch: before.accountEpoch, session: before.session, balance: before.balance, readFailure: null,
+    })
+    fireEvent.click(usage.getByRole('button', { name: zh['usage.refresh'] }))
+    await waitFor(() => { expect(usage.getByRole('alert').textContent).toContain(zh['usage.error.unavailable']) })
+    expect(view.queryByText(zh['read.error.storage'])).toBeNull()
+    expect(fetcher.mock.calls.some(([input]) => /logout|challenge|verify|generat/u.test(pathOf(input)))).toBe(false)
+  })
   productIt('shows a negative balance after sign-in and keeps recharge and logout available', async () => {
     summary = async () => Response.json({ ok: true, account: { id: String(accountId) }, payload: { balance_points: -0.1898 } })
     const openRecharge = vi.fn()

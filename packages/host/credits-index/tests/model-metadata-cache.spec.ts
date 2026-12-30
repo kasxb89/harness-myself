@@ -1,18 +1,114 @@
 /** Exact metadata request counts, conditional reuse and observer-owned cancellation. */
 import { describe, expect, it, vi } from 'vitest'
-import { ModelMetadataCache } from '../src/model-metadata-cache.ts'
+import { ModelMetadataCache, type MetadataValidation } from '../src/model-metadata-cache.ts'
 
 const tag = (letter: string) => `W/"${letter.repeat(64)}"`
 const signal = () => new AbortController().signal
 const response = (letter = 'a', cache = 'private, no-cache') => Response.json({ revision: letter }, {
   headers: { etag: tag(letter), 'cache-control': cache, vary: 'Authorization, Accept-Encoding' },
 })
+const acceptsRevision = (value: unknown): boolean => value !== null && typeof value === 'object'
+  && 'revision' in value && typeof value.revision === 'string'
 function deferred<T>() {
   const pending = Promise.withResolvers<T>()
   return pending
 }
+async function readJson(value: Response): Promise<unknown> {
+  const decoded: unknown = await value.json()
+  return decoded
+}
 
 describe('model metadata conditional reads', () => {
+  it('discards invalid JSON before its ETag can replay it on a later fresh read', async () => {
+    const cache = new ModelMetadataCache(), conditions: Array<string | null> = []
+    const validation: MetadataValidation = { key: 'revision-v1', accept: acceptsRevision }
+    const send = vi.fn(async (headers: Headers) => {
+      conditions.push(headers.get('if-none-match'))
+      if (conditions.length === 1) return new Response('{"revision":', { headers: { etag: tag('a') } })
+      if (headers.has('if-none-match')) return new Response(null, { status: 304, headers: { etag: tag('a') } })
+      return response()
+    })
+    await expect(cache.read('owner', '/status', {}, send, signal(), false, 1024, validation)
+      .then(readJson)).rejects.toThrow(SyntaxError)
+    const recovered = await cache.read('owner', '/status', {}, send, signal(), true, 1024, validation)
+      .then(readJson).catch((error: unknown) => error)
+    expect(conditions).toEqual([null, null])
+    expect(recovered).toEqual({ revision: 'a' })
+    expect(await (await cache.read('owner', '/status', {}, send, signal(), false, 1024, validation)).json())
+      .toEqual({ revision: 'a' })
+    expect(conditions).toEqual([null, null, tag('a')])
+  })
+
+  it.each(['private, no-cache', 'no-store'])('rejects unaccepted JSON without retaining or returning its %s response', async (control) => {
+    const cache = new ModelMetadataCache(), validation: MetadataValidation = { key: 'revision-v1', accept: acceptsRevision }
+    await cache.read('owner', '/status', {}, async () => response(), signal(), false, 1024, validation)
+    await expect(cache.read('owner', '/status', {}, async () => Response.json({ private_detail: 'must not leak' }, {
+      headers: { etag: tag('b'), 'cache-control': control },
+    }), signal(), false, 1024, validation)).rejects.toThrow('Metadata response does not match its consumer contract')
+    expect(await (await cache.read('owner', '/status', {}, async (headers) => {
+      expect(headers.has('if-none-match')).toBe(false)
+      return response('c')
+    }, signal(), false, 1024, validation)).json()).toEqual({ revision: 'c' })
+  })
+
+  it('partitions opaque reads and distinct validation policies before coalescing or reusing bodies', async () => {
+    const cache = new ModelMetadataCache(), opaqueGate = deferred<Response>()
+    const firstGate = deferred<Response>(), secondGate = deferred<Response>()
+    const gates = [opaqueGate, firstGate, secondGate]
+    const send = vi.fn(async () => {
+      const gate = gates.shift()
+      if (gate === undefined) throw new Error('Unexpected synthetic request')
+      return await gate.promise
+    })
+    const opaque = cache.read('owner', '/status', {}, send, signal(), false, 1024)
+    const first = cache.read('owner', '/status', {}, send, signal(), false, 1024, { key: 'first-v1', accept: acceptsRevision })
+    const second = cache.read('owner', '/status', {}, send, signal(), false, 1024, { key: 'second-v1', accept: acceptsRevision })
+    expect(send).toHaveBeenCalledTimes(3)
+    opaqueGate.resolve(new Response('opaque', { headers: { etag: tag('a') } }))
+    firstGate.resolve(response('b'))
+    secondGate.resolve(response('c'))
+    expect(await (await opaque).text()).toBe('opaque')
+    expect(await (await first).json()).toEqual({ revision: 'b' })
+    expect(await (await second).json()).toEqual({ revision: 'c' })
+    for (const [key, letter] of [['first-v1', 'b'], ['second-v1', 'c']] as const) {
+      expect(await (await cache.read('owner', '/status', {}, async (headers) => {
+        expect(headers.get('if-none-match')).toBe(tag(letter))
+        return new Response(null, { status: 304, headers: { etag: tag(letter) } })
+      }, signal(), false, 1024, { key, accept: acceptsRevision })).json()).toEqual({ revision: letter })
+    }
+  })
+
+  it('validates a shared 200 once and reuses accepted 304 without repeating the acceptance callback', async () => {
+    const cache = new ModelMetadataCache(), gate = deferred<Response>(), accept = vi.fn(acceptsRevision)
+    const validation: MetadataValidation = { key: 'revision-v1', accept }
+    const send = vi.fn(async () => await gate.promise)
+    const reads = Array.from({ length: 20 }, () => cache.read('owner', '/status', {}, send, signal(), false, 1024, validation))
+    gate.resolve(response())
+    for (const item of await Promise.all(reads)) expect(await item.json()).toEqual({ revision: 'a' })
+    expect(send).toHaveBeenCalledOnce()
+    expect(accept).toHaveBeenCalledOnce()
+    const refreshed = await cache.read('owner', '/status', {}, async () => new Response(null, {
+      status: 304, headers: { etag: tag('a') },
+    }), signal(), true, 1024, validation)
+    expect(await refreshed.json()).toEqual({ revision: 'a' })
+    expect(accept).toHaveBeenCalledOnce()
+  })
+
+  it('keeps non-200 classification and byte ceilings ahead of optional JSON acceptance', async () => {
+    const cache = new ModelMetadataCache(), accept = vi.fn(acceptsRevision)
+    const validation: MetadataValidation = { key: 'revision-v1', accept }
+    const failed = await cache.read('owner', '/status', {}, async () => new Response('not JSON', { status: 503 }),
+      signal(), false, 1024, validation)
+    expect(failed.status).toBe(503)
+    expect(await failed.text()).toBe('not JSON')
+    await expect(cache.read('owner', '/status', {}, async () => response(), signal(), false, 4, validation))
+      .rejects.toThrow('Metadata response exceeds the configured byte limit')
+    expect(accept).not.toHaveBeenCalled()
+    await expect(cache.read('owner', '/status', {}, async () => new Response('{"sensitive":'),
+      signal(), false, 1024, validation)).rejects.toThrow('Metadata response is not valid JSON')
+    expect(accept).not.toHaveBeenCalled()
+  })
+
   it('shares twenty simultaneous reads and revalidates sequential calls without a new TTL', async () => {
     const cache = new ModelMetadataCache(), gate = deferred<Response>()
     const send = vi.fn(async () => await gate.promise)

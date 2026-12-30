@@ -229,6 +229,8 @@ Repeated launches and `dsh://open` keep the workspace hidden until the startup c
 
 Desktop reads the authenticated Host’s `/credits/api/session` after startup. A persisted product phone session opens the workspace directly. Signed-out users see Welcome; the phone sign-in action opens the product account panel without saving a completion flag. Navigation blocks repeated clicks and displays localized retry feedback on failure. A failed or malformed session read never counts as signed in.
 
+An unreadable local sign-in document is an unconfirmed session, not a confirmed logout. Welcome shows its storage recovery state without inventing a signed-in identity; restoring readable storage lets the next read enter the original account without replacing its credentials.
+
 The welcome window reads the shared `locale.preference` before it appears. An explicit supported language choice wins; otherwise Desktop picks the first supported OS language and falls back to English. The main UI reads the same preference and OS language order through its isolated preload before mounting. Language changes in Settings update the shell’s current dictionary and menu; automatic selection writes no preference. The welcome window has no language selector.
 
 Welcome uses system typography for the 32px product wordmark and 14px button label, and locally bundled Montserrat Light with system fallbacks for introductory text. The phone sign-in button is 240px wide; the helper and retry message share reserved space beneath it.

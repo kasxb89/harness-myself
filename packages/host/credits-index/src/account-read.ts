@@ -21,6 +21,29 @@ export interface AccountReadResult {
   readonly body: Record<string, unknown> | undefined
 }
 
+/** The account service's current quota conversion parameters. */
+export interface AccountQuotaRate {
+  readonly quotaPerUnit: number
+  readonly usdExchangeRate: number
+}
+
+/**
+ * Read the conversion parameters required by the balance view.
+ * @param value - Decoded public status response, without account credentials.
+ * @returns Positive finite rates, or undefined when the response cannot determine a balance.
+ */
+export function accountQuotaRate(value: unknown): AccountQuotaRate | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)
+    || !('success' in value) || value.success !== true || !('data' in value)) return undefined
+  const data = value.data
+  if (data === null || typeof data !== 'object' || Array.isArray(data)
+    || !('quota_per_unit' in data) || !('usd_exchange_rate' in data)) return undefined
+  const quotaPerUnit = data.quota_per_unit, usdExchangeRate = data.usd_exchange_rate
+  if (typeof quotaPerUnit !== 'number' || !Number.isFinite(quotaPerUnit) || quotaPerUnit <= 0
+    || typeof usdExchangeRate !== 'number' || !Number.isFinite(usdExchangeRate) || usdExchangeRate <= 0) return undefined
+  return { quotaPerUnit, usdExchangeRate }
+}
+
 /**
  * Resolve Retry-After against the server's Date when available.
  * @param headers - Response headers from the exact rejected GET.

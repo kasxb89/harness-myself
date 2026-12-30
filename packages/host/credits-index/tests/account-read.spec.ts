@@ -1,12 +1,22 @@
 /** Account GET admission, error facts and clock-independent shared cooldowns. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AccountReadError, AccountReadScheduler, accountRetryAfter, readAccountResponse } from '../src/account-read.ts'
+import { AccountReadError, AccountReadScheduler, accountQuotaRate, accountRetryAfter, readAccountResponse } from '../src/account-read.ts'
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 const signal = () => new AbortController().signal
 const body = () => Response.json({ success: true, data: { id: 7 } })
 
 describe('account GET reads', () => {
+  it('uses only complete positive account conversion data without guessing rates', () => {
+    expect(accountQuotaRate({ success: true, data: { quota_per_unit: 500000, usd_exchange_rate: 7.3 } }))
+      .toEqual({ quotaPerUnit: 500000, usdExchangeRate: 7.3 })
+    for (const value of [undefined, {}, [], { success: false }, { success: true, data: {} },
+      { success: true, data: { quota_per_unit: '500000', usd_exchange_rate: 7.3 } },
+      { success: true, data: { quota_per_unit: 0, usd_exchange_rate: 7.3 } },
+      { success: true, data: { quota_per_unit: 500000, usd_exchange_rate: Infinity } }]) {
+      expect(accountQuotaRate(value)).toBeUndefined()
+    }
+  })
   it.each([401, 403, 429, 503])('retains HTTP %s without leaking its response body', async (status) => {
     await expect(readAccountResponse(async () => new Response('private upstream diagnostic', {
       status, headers: { 'retry-after': '12' },

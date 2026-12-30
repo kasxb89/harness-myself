@@ -184,6 +184,23 @@ describe('desktop welcome Web operations', () => {
     } finally { backend.dispose() }
   })
 
+  it('keeps unreadable local credentials unconfirmed without inventing a signed-in identity', async () => {
+    const host = transport('zh')
+    const send = host.send.getMockImplementation()!
+    let unavailable = true
+    host.send.mockImplementation((input, init) => new URL(input).pathname === '/credits/api/session' && unavailable
+      ? Promise.resolve(Response.json({ ok: false, code: 'ACCOUNT_STORAGE_UNAVAILABLE', liveness: 'unknown',
+        failure: { reason: 'storage', stage: 'account-read' } })) : send(input, init))
+    const backend = connectDesktopWelcome(url, cookie, host.send)
+    try {
+      expect(await backend.read()).toMatchObject({ loggedIn: false, sessionIssue: 'storage', localePreference: 'zh' })
+      unavailable = false
+      host.productSession.signedIn = true
+      expect(await backend.read()).toMatchObject({ loggedIn: true })
+      expect(host.send.mock.calls.some(([input]) => /logout|challenge|verify/u.test(input))).toBe(false)
+    } finally { backend.dispose() }
+  })
+
   it('accepts the legacy unknown-session response while refusing contradictory authentication claims', async () => {
     const host = transport()
     const send = host.send.getMockImplementation()!

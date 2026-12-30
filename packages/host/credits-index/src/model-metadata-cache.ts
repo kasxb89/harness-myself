@@ -10,6 +10,14 @@ export class ModelMetadataSizeError extends SyntaxError {
   }
 }
 
+/** Consumer-owned JSON acceptance before a conditional representation becomes reusable. */
+export interface MetadataValidation {
+  /** Stable identity for this acceptance policy; different policies never share bodies or flights. */
+  readonly key: string
+  /** Runs synchronously once per HTTP 200, before delivery; exceptions reject the read, and no callback is retained afterward. */
+  readonly accept: (value: unknown) => boolean
+}
+
 interface Representation {
   readonly status: number
   readonly statusText: string
@@ -67,15 +75,17 @@ export class ModelMetadataCache {
    * @param signal - This observer's cancellation, independent of other observers.
    * @param fresh - Start after earlier ordinary reads rather than joining their in-flight result.
    * @param maximumBytes - Existing consumer byte ceiling; absent retains its unbounded legacy read.
+   * @param validation - When present, reject invalid JSON or a failed acceptance check before retaining or delivering HTTP 200.
+   * Absent preserves opaque reads. Matching 304 reuses an already accepted body without calling it again.
    * @returns A private response copy; domain parsing and revision checks remain with its consumer.
    */
   async read(scope: string, path: string, headers: HeadersInit,
     send: (headers: Headers, signal: AbortSignal) => Promise<Response>, signal: AbortSignal,
-    fresh = false, maximumBytes = Infinity): Promise<Response> {
+    fresh = false, maximumBytes = Infinity, validation?: MetadataValidation): Promise<Response> {
     signal.throwIfAborted()
     if (this.closed) throw new Error('Metadata owner disposed')
     const supplied = new Headers(headers)
-    const key = JSON.stringify([scope, path, [...supplied].sort(([a], [b]) => a.localeCompare(b)), maximumBytes])
+    const key = JSON.stringify([scope, path, [...supplied].sort(([a], [b]) => a.localeCompare(b)), maximumBytes, validation?.key])
     let flight = fresh ? undefined : this.flights.get(key)
     if (flight?.controller.signal.aborted) flight = undefined
     if (flight === undefined) {
@@ -84,7 +94,7 @@ export class ModelMetadataCache {
       const owned = flight
       this.flights.set(key, owned)
       this.operations.add(owned)
-      void this.load(key, owned, supplied, send, maximumBytes).then(pending.resolve, (error: unknown) => {
+      void this.load(key, owned, supplied, send, maximumBytes, validation).then(pending.resolve, (error: unknown) => {
         if (this.flights.get(key) === owned) this.entries.delete(key)
         pending.reject(error)
       }).finally(() => {
@@ -115,7 +125,8 @@ export class ModelMetadataCache {
   }
 
   private async load(key: string, flight: Flight, headers: Headers,
-    send: (headers: Headers, signal: AbortSignal) => Promise<Response>, maximumBytes: number): Promise<Representation> {
+    send: (headers: Headers, signal: AbortSignal) => Promise<Response>, maximumBytes: number,
+    validation: MetadataValidation | undefined): Promise<Representation> {
     const previous = this.entries.get(key)
     if (previous !== undefined) headers.set('if-none-match', previous.etag)
     const response = await send(headers, flight.controller.signal)
@@ -152,6 +163,16 @@ export class ModelMetadataCache {
       }
     }
     flight.controller.signal.throwIfAborted()
+    if (response.status === 200 && validation !== undefined) {
+      let decoded: unknown
+      try { decoded = JSON.parse(new TextDecoder().decode(body ?? undefined)) }
+      catch (_invalidJson) {
+        throw /* plain-error: Metadata consumers classify invalid wire JSON through SyntaxError without exposing response text. */ new SyntaxError('Metadata response is not valid JSON')
+      }
+      if (!validation.accept(decoded)) {
+        throw /* plain-error: Metadata consumers classify rejected wire representations through SyntaxError. */ new SyntaxError('Metadata response does not match its consumer contract')
+      }
+    }
     const decodedHeaders = new Headers(response.headers)
     // Fetch has already decoded gzip; a locally reconstructed response carries the decoded bytes.
     decodedHeaders.delete('content-encoding')

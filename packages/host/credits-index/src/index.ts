@@ -38,7 +38,7 @@ import QRCode from 'qrcode'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { withFileLock } from '@deepseek-ai/dsh-atomic-write'
 import type { HarnessAccount } from '@deepseek-ai/dsh-llm-pi-ai'
-import { LlmError } from '@deepseek-ai/dsh-llm'
+import { HarnessError, LlmError } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { apiUrl, normalizeApiBaseUrl } from './api-url.ts'
 import { readPhoneBody, phoneFailure, phoneRetryAfter, type PhoneApiBody } from './phone-auth.ts'
@@ -86,7 +86,7 @@ import { ClientToolErrorReporter, type ClientToolErrorAccount } from './client-t
 import { parseUsageWindow, readAccountUsage } from './usage.ts'
 import { ChatUsageReader, parseChatUsageQuery } from './chat-usage-reader.ts'
 import { isAccountBalanceRejectionText } from './account-balance.ts'
-import { AccountReadScheduler, AccountReadError, accountRetryAfter, type AccountGetRequest } from './account-read.ts'
+import { AccountReadScheduler, AccountReadError, accountRetryAfter, accountQuotaRate, type AccountGetRequest } from './account-read.ts'
 import { chatReceiptProjection, selectChatReceipts } from './chat-usage-projection.ts'
 export type { ChatReceiptState } from './chat-usage-projection.ts'
 import { assistPrompt, parsePromptAssist, promptAssistFailure } from './prompt-assist.ts'
@@ -116,7 +116,7 @@ import { ImageResultStore, type ImageResultRef } from './image-result-store.ts'
 import { ImageJobs } from './image-jobs.ts'
 import { GenerationPerformance } from './generation-performance.ts'
 import { MediaCatalogCache, MediaCatalogReadError } from './media-catalog-cache.ts'
-import { ModelMetadataCache, ModelMetadataSizeError } from './model-metadata-cache.ts'
+import { ModelMetadataCache, ModelMetadataSizeError, type MetadataValidation } from './model-metadata-cache.ts'
 import { transferMedia, readMediaBytes, MediaTransferLimitError } from './media-transfer.ts'
 import { ImageConcurrency, imageConcurrencyCeiling } from './image-concurrency.ts'
 import { imageServerArtifactUrl, imageServerResultRecovery, imageServerSubmissionRequiresUpdate, loadImageRecoverySources } from './image-server-recovery.ts'
@@ -551,6 +551,14 @@ class SessionInvalidationUnavailableError extends Error {
   }
 }
 
+/** Storage has not established whether a private login is present or absent. */
+class SessionStorageUnavailableError extends HarnessError {
+  constructor(cause?: unknown) {
+    super('Local account session cannot be read; retry after local storage recovers.', 'SESSION_STORAGE_UNAVAILABLE', { cause })
+    this.name = 'SessionStorageUnavailableError'
+  }
+}
+
 /** Session storage: credential store when mounted, `0600` file otherwise. */
 class SessionStore {
   private cached: StoredSession | null | undefined
@@ -566,11 +574,18 @@ class SessionStore {
   /** Already committed login snapshot; never starts storage or credential I/O. */
   peek(): StoredSession | null | undefined { return this.cached }
 
-  /** Read the stored session, or null when signed out. */
+  /** Read one private document; only absence or an explicit empty document establishes sign-out. */
   async read(): Promise<StoredSession | null> {
     const generation = this.generation
     try {
-      const parsed = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Partial<StoredSession>, 'upstream' | 'relay'> & {
+      const value: unknown = JSON.parse(await readFile(this.file, 'utf8'))
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new SessionStorageUnavailableError()
+      if (generation !== this.generation) return await this.read()
+      if (Object.keys(value).length === 0) {
+        this.cached = null
+        return null
+      }
+      const parsed = value as Omit<Partial<StoredSession>, 'upstream' | 'relay'> & {
         upstream?: StoredSession['upstream'] | null
         relay?: StoredSession['relay'] | null
       }
@@ -578,9 +593,8 @@ class SessionStore {
       const account = readAccount(parsed.account)
       const expiresAt = typeof parsed.expiresAt === 'string' ? parsed.expiresAt : null
       if (generation !== this.generation) return await this.read()
-      if (token === null || account === null || expiresAt === null) {
-        this.cached = null
-        return null
+      if (token === null || account === null || expiresAt === null || !Number.isFinite(Date.parse(expiresAt))) {
+        throw new SessionStorageUnavailableError()
       }
       const upstream = parsed.upstream === null || typeof parsed.upstream !== 'object' ? undefined : parsed.upstream
       const relay = parsed.relay === null || typeof parsed.relay !== 'object' ? undefined : parsed.relay
@@ -594,10 +608,15 @@ class SessionStore {
         ...relay === undefined ? {} : { relay },
       }
       return this.cached
-    } catch (_unreadableSession: unknown) {
+    } catch (error: unknown) {
       if (generation !== this.generation) return await this.read()
-      this.cached = null
-      return null
+      this.cached = undefined
+      if (error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+        this.cached = null
+        return null
+      }
+      if (error instanceof SessionStorageUnavailableError) throw error
+      throw new SessionStorageUnavailableError(error)
     }
   }
 
@@ -978,7 +997,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }
   /** Recheck a captured login after every awaited financial dependency and before publishing its order. */
   const rechargeOwnerCurrent = async (session: StoredSession, version: number): Promise<boolean> => {
-    const current = await store.read()
+    let current: StoredSession | null
+    try { current = await store.read() }
+    catch (error) {
+      if (error instanceof SessionStorageUnavailableError) return false
+      throw error
+    }
     return version === identityVersion && current?.token !== undefined && current.token === session.token
       && current.account.id === session.account.id && productOwner(current) === productOwner(session)
   }
@@ -1073,11 +1097,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   /** Revalidate fixed metadata GETs under the exact login, without caching any task or financial operation. */
   const readModelMetadata = async (owner: string,
     path: '/api/status' | '/api/pricing' | '/v1/models' | '/v1/media-v2/models', headers: HeadersInit,
-    signal?: AbortSignal, fresh = false, maximumBytes = Infinity): Promise<Response> =>
+    signal?: AbortSignal, fresh = false, maximumBytes = Infinity, validation?: MetadataValidation): Promise<Response> =>
     await modelMetadataCache.read(JSON.stringify([apiBaseUrl, owner, identityVersion]), path, headers,
       async (conditional, shared) => await apiFetch(path, { headers: conditional,
         signal: AbortSignal.any([shared, AbortSignal.timeout(resolved.timeoutMs)]) }),
-      AbortSignal.any([publicStatusLife.signal, ...signal === undefined ? [] : [signal]]), fresh, maximumBytes)
+      AbortSignal.any([publicStatusLife.signal, ...signal === undefined ? [] : [signal]]), fresh, maximumBytes, validation)
   const surveyLife = new AbortController()
   const surveyOperations = new Set<Promise<void>>()
   ctx.effect(() => async () => {
@@ -2491,14 +2515,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const session = await store.read()
     const status = await accountReads.read({ scope: accountScope(session), path: '/api/status', authenticated: false,
       signal: accountReadLife.signal, request: accountRequest(session) })
-    const body = status.body as { success?: unknown; data?: { quota_per_unit?: unknown; usd_exchange_rate?: unknown } } | undefined
-    const quotaPerUnit = body?.data?.quota_per_unit
-    const usdExchangeRate = body?.data?.usd_exchange_rate
-    if (body?.success !== true || typeof quotaPerUnit !== 'number' || !Number.isFinite(quotaPerUnit) || quotaPerUnit <= 0
-      || typeof usdExchangeRate !== 'number' || !Number.isFinite(usdExchangeRate) || usdExchangeRate <= 0) {
-      throw new AccountReadError('protocol', status.status)
-    }
-    return { quotaPerUnit, usdExchangeRate }
+    const rate = accountQuotaRate(status.body)
+    if (rate === undefined) throw new AccountReadError('protocol', status.status)
+    return rate
   }
 
   /** Convert signed account quota or a validated top-up amount at the current rates. */
@@ -2902,7 +2921,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     if (body === undefined && path === '/api/status') {
       try {
         return await readModelMetadata(session === null ? 'signed-out' : productOwner(session), path,
-          init.headers, bounded, false, 1024 * 1024)
+          init.headers, bounded, false, 1024 * 1024,
+          { key: 'account-conversion-v1', accept: value => accountQuotaRate(value) !== undefined })
       } catch (error) {
         if (!(error instanceof ModelMetadataSizeError)) throw error
         if (error.status >= 400) return new Response(null, { status: error.status, headers: error.headers })
@@ -2912,23 +2932,31 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     return await apiFetch(path, { ...init, signal: bounded })
   }
   /** Safe account diagnostics keep the observed status and server-directed delay. */
-  const accountReadFailure = (error: unknown): SessionFailure => error instanceof AccountReadError
-    ? { reason: error.reason === 'rate_limited' ? 'rate_limited' : error.reason === 'protocol' ? 'protocol'
-      : error.reason === 'upstream' ? 'upstream_unavailable' : error.reason === 'timeout' ? 'timeout'
-        : error.reason === 'auth' || error.reason === 'access' ? 'upstream_rejected' : 'network', stage: 'account-read',
-    ...error.httpStatus === undefined ? {} : { status: error.httpStatus },
-    ...error.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: error.retryAfterSeconds } }
-    : sessionTransportFailure(error, 'account-read')
+  const accountReadFailure = (error: unknown): SessionFailure => {
+    if (error instanceof SessionStorageUnavailableError) return { reason: 'storage', stage: 'account-read' }
+    return error instanceof AccountReadError
+      ? { reason: error.reason === 'rate_limited' ? 'rate_limited' : error.reason === 'protocol' ? 'protocol'
+        : error.reason === 'upstream' ? 'upstream_unavailable' : error.reason === 'timeout' ? 'timeout'
+          : error.reason === 'auth' || error.reason === 'access' ? 'upstream_rejected' : 'network', stage: 'account-read',
+      ...error.httpStatus === undefined ? {} : { status: error.httpStatus },
+      ...error.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: error.retryAfterSeconds } }
+      : sessionTransportFailure(error, 'account-read')
+  }
   const readFailureFields = (prefix: 'BALANCE' | 'ACCOUNT' | 'USAGE' | 'CHAT_USAGE', failure: SessionFailure): {
     code: string
     httpStatus?: number
     retryAfterSeconds?: number
     failure: SessionFailure
-  } => ({ code: `${prefix}_${failure.status === 401 ? 'AUTH_REQUIRED' : failure.status === 403 ? 'ACCESS_DENIED'
-    : failure.reason === 'rate_limited' ? 'RATE_LIMITED' : failure.reason === 'timeout' ? 'TIMEOUT'
-      : failure.reason === 'network' ? 'NETWORK_ERROR' : failure.reason === 'protocol' ? 'INVALID_RESPONSE' : 'UNAVAILABLE'}`,
-  ...failure.status === undefined ? {} : { httpStatus: failure.status },
-  ...failure.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: failure.retryAfterSeconds }, failure })
+  } => {
+    if (failure.reason === 'storage') return { code: `${prefix}_STORAGE_UNAVAILABLE`, failure,
+      ...failure.status === undefined ? {} : { httpStatus: failure.status },
+      ...failure.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: failure.retryAfterSeconds } }
+    return { code: `${prefix}_${failure.status === 401 ? 'AUTH_REQUIRED' : failure.status === 403 ? 'ACCESS_DENIED'
+      : failure.reason === 'rate_limited' ? 'RATE_LIMITED' : failure.reason === 'timeout' ? 'TIMEOUT'
+        : failure.reason === 'network' ? 'NETWORK_ERROR' : failure.reason === 'protocol' ? 'INVALID_RESPONSE' : 'UNAVAILABLE'}`,
+    ...failure.status === undefined ? {} : { httpStatus: failure.status },
+    ...failure.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: failure.retryAfterSeconds }, failure }
+  }
 
   /** Diagnostic reads never renew a login or change account state. */
   const diagnosticAccount = (): ClientToolErrorAccount | undefined => {
@@ -5396,10 +5424,20 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       } catch (error) {
         if (route === '/api/session' && method === 'GET' && error instanceof SessionInvalidationUnavailableError) {
           const failure: SessionFailure = { reason: 'storage', stage: 'account-read' }
-          json(response, 200, { ok: false, code: 'ACCOUNT_UNAVAILABLE', signedIn: true, liveness: 'unknown', failure,
+          json(response, 200, { ok: false, ...readFailureFields('ACCOUNT', failure), signedIn: true, liveness: 'unknown',
             message: '无法保存登录状态变更，请检查本地存储后重试；暂未确认退出登录。',
             payload: { signedIn: true, liveness: 'unknown', account: error.session.account,
               expiresAt: error.session.expiresAt, failure } }); return
+        }
+        if (error instanceof SessionStorageUnavailableError) {
+          const failure: SessionFailure = { reason: 'storage', stage: 'account-read' }
+          let prefix: 'BALANCE' | 'ACCOUNT' | 'USAGE' | 'CHAT_USAGE' = 'ACCOUNT'
+          if (route === '/api/summary') prefix = 'BALANCE'
+          else if (route === '/api/usage') prefix = 'USAGE'
+          else if (route === '/api/chat-usage') prefix = 'CHAT_USAGE'
+          json(response, 200, { ok: false, ...readFailureFields(prefix, failure), liveness: 'unknown',
+            message: '本地登录状态暂时无法读取，请检查本地存储后重试；暂未确认退出登录。',
+            ...route === '/api/summary' ? { balance: null, payload: null } : {} }); return
         }
         if (route === '/api/session/challenge' || route === '/api/session/verify'
           || route === '/api/session/verify-security' || route === '/api/session/phone-recovery') {
